@@ -65,7 +65,7 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 
 ## What it does
 
-- **Audits** the old Mac for what a capture cannot save: unpushed commits, repositories with no remote, stashes, secret-looking files that git ignores, hand-installed apps, launch agents, crontab and Docker volumes.
+- **Audits** the old Mac for what a capture cannot save: uncommitted changes, unpushed commits (including ones only a detached HEAD or a local tag keeps), repositories with no remote, stashes, secret-looking files that git ignores, hand-installed apps, launch agents, crontab and Docker volumes.
 - **Captures** dotfiles, `~/.config`, a Homebrew `Brewfile`, editor settings and extensions, language toolchains (node, python, ruby, global packages), app preference plists, macOS system defaults, and browser bookmarks. Secrets (SSH/GPG keys, tokens, and any dotfile that holds a credential) go into an AES-256 encrypted disk image, never plaintext.
 - **Verifies** the data folder before you trust it: complete, unchanged (`SHA256SUMS` plus a short fingerprint you note down), bundle encrypted, no plaintext credentials.
 - **Restores** without destroying anything: `--plan` shows every file it would add or change, an overwritten file is backed up on the new Mac first, and identical files are left alone.

@@ -152,8 +152,8 @@
 <a class="skiplink" href="#main">Skip to content</a>
 
 <nav class="nav" aria-label="Main"><div class="nav-in">
-  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
-  <div class="nav-links" id="nav-links"><a href="index.html" aria-current="page">Home</a><a href="builder.html">Builder</a><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
+  <a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="./" aria-current="page">Home</a><a href="builder">Builder</a><a href="docs">Docs</a><a href="manifest">Manifest</a><a href="demo">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
   <div class="nav-right">
     <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
     <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
@@ -169,7 +169,7 @@
     <div>
       <p class="lede">Capture your setup, carry one folder, and provision the new Mac from a manifest you can read.</p>
       <div class="cmd"><span class="pr">$</span><code><span class="nw">curl -fsSL https://migration-machine.callmesukhi.com/install.sh</span> <span class="nw">| bash</span></code><button class="copy" type="button" data-copy="curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash">copy</button></div>
-      <a class="lnk" href="builder.html">Build your manifest <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
+      <a class="lnk" href="builder">Build your manifest <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
     </div>
     <figure class="h-term">
       <div class="sheet"><pre aria-label="Output of migrate provision with --dry-run on the example manifest"><span class="tl" style="--i:0"><span class="t-p">$</span> migrate --data /tmp/migration provision \</span><span class="tl" style="--i:1">    -m manifests/example-homebrew.json --dry-run --ui cli</span><span class="tl" style="--i:3">Migration Machine  (8 steps)</span><span class="tl" style="--i:3"><span class="t-c">Log: /tmp/migration/logs/provision-20261227-194543.log</span></span><span class="tl" style="--i:4"> </span><span class="tl" style="--i:5">[1/8] Xcode Command Line Tools</span><span class="tl" style="--i:6">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:7">[2/8] Homebrew</span><span class="tl" style="--i:8">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:9">[3/8] SSH &amp; GPG keys</span><span class="tl" style="--i:10">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:11">[4/8] Packages &amp; apps</span><span class="tl" style="--i:12">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:13">[5/8] Dotfiles</span><span class="tl" style="--i:14">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:15">[6/8] macOS system settings</span><span class="tl" style="--i:16">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:17">[7/8] App preferences &amp; config</span><span class="tl" style="--i:18">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:19">[8/8] TouchID for sudo</span><span class="tl" style="--i:20">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:21"> </span><span class="tl" style="--i:22">All done. Open a fresh terminal, then finish the manual checklist in the README.</span></pre></div>
@@ -182,7 +182,7 @@
   <div class="act"><div class="wrap act-in">
     <h2>Audit</h2>
     <div class="act-body">
-      <p>On the old Mac, before you wipe it: commits you never pushed, repositories with no remote, secret-looking files that git ignores, apps no Brewfile knows about. It only reads, and it never prints a file's contents.</p>
+      <p>On the old Mac, before you wipe it: uncommitted changes, commits you never pushed, repositories with no remote, secret-looking files that git ignores, apps no Brewfile knows about. It only reads, and it never prints a file's contents.</p>
       <div class="h-cli">migrate audit</div>
     </div>
   </div></div>
@@ -358,7 +358,7 @@
         </div>
       </div>
     </div>
-    <p class="h-viewer-note">After a step runs, its validation runs again. A step that ran but still does not validate is reported as a warning, and re-running is always safe. <a class="lnk" href="manifest.html">Full manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></p>
+    <p class="h-viewer-note">After a step runs, its validation runs again. A step that ran but still does not validate is reported as a warning, and re-running is always safe. <a class="lnk" href="manifest">Full manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></p>
   </div>
 </section>
 
@@ -368,7 +368,7 @@
       <div class="h-trust-lead">
         <h2 id="trust-h">It won't run what it can't vouch for.</h2>
         <p class="lede">A migration tool touches your keys and your shell, so the boring safety checks are built in, not bolted on.</p>
-        <a class="lnk" href="docs.html#safety">How the safety checks work <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
+        <a class="lnk" href="docs#safety">How the safety checks work <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
         <div><div class="h-stamp" data-stamp aria-hidden="true">Refused<small>Nothing was installed</small></div></div>
       </div>
       <div>
@@ -447,10 +447,10 @@ trust where it came from, run again with --trust.</pre></div>
 
 <footer><div class="wrap foot">
   <div>
-    <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+    <a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
     <small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small>
   </div>
-  <nav aria-label="Footer"><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/callmesukhi/migration-machine/issues" target="_blank" rel="noopener">Issues</a></nav>
+  <nav aria-label="Footer"><a href="docs">Docs</a><a href="manifest">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/callmesukhi/migration-machine/issues" target="_blank" rel="noopener">Issues</a></nav>
 </div></footer>
 
 <script src="app.js"></script>

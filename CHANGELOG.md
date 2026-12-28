@@ -127,6 +127,11 @@ All notable changes to this project are documented here. The format is based on
   differs; the change is journaled and undo puts the old permissions back.
 - Retrying undo (`undo --force RUN_ID`) no longer replays preference rollbacks that
   already succeeded, so it cannot delete settings an app wrote in between.
+- The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
+  `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
+  serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean
+  URL as canonical, an old `.html` link is shown as the clean URL, and
+  `tests/check-site.sh` refuses a `.html` page link.
 
 ## [0.1.0] - 2026-05-27
 

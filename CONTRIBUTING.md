@@ -42,7 +42,12 @@ bash tests/lifecycle.sh
 
 # if you touched site/, validate its links and assets
 bash tests/check-site.sh
+
+# preview the site the way GitHub Pages serves it (/docs is docs.html)
+npx serve site
 ```
+
+Site links use clean URLs (`./`, `docs`, `builder`), not `index.html` or `docs.html`, so the address bar stays tidy; `check-site.sh` refuses a `.html` page link. A plain `python3 -m http.server` does not map `/docs` to `docs.html`, so preview with a server that does, like `serve` above.
 
 Run `tests/lifecycle.sh` with both `/bin/bash` (3.2 on a Mac) and a newer bash if you have one. Differences between them (an empty array under `set -u`, no associative arrays) have caused real bugs here.
 

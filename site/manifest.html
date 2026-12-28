@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Manifest reference: migration-machine</title>
 <meta name="description" content="The JSON manifest schema for migration-machine: config keys, step fields, trust and safety rules, the execution model, and the step script contract.">
+<link rel="canonical" href="https://migration-machine.callmesukhi.com/manifest">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -14,8 +15,8 @@
 <body>
 <a class="skiplink" href="#main">Skip to content</a>
 <nav class="nav" aria-label="Main"><div class="nav-in">
-  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
-  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html">Builder</a><a href="docs.html">Docs</a><a href="manifest.html" aria-current="page">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
+  <a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="./">Home</a><a href="builder">Builder</a><a href="docs">Docs</a><a href="manifest" aria-current="page">Manifest</a><a href="demo">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
   <div class="nav-right">
     <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
     <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
@@ -28,13 +29,13 @@
   <aside class="sidebar" aria-label="Manifest reference">
     <section><h4>Schema</h4><a href="#shape">Shape</a><a href="#config">config</a><a href="#steps">steps</a></section>
     <section><h4>Behaviour</h4><a href="#trust">Trust and safety</a><a href="#model">Execution model</a><a href="#contract">Step script contract</a><a href="#example">Example step</a></section>
-    <section><h4>More</h4><a href="builder.html">Manifest builder <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a><a href="docs.html">Docs <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
+    <section><h4>More</h4><a href="builder">Manifest builder <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a><a href="docs">Docs <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
   </aside>
 
   <article id="main">
     <span class="eyebrow">Manifest</span>
     <h1>Manifest reference.</h1>
-    <p class="intro">A manifest is a JSON file that tells the engine what to do: some config, and an ordered list of steps. Copy an example, rename it <code>local-&lt;name&gt;.json</code> (gitignored), and edit it, or generate one in the <a href="builder.html">builder</a>.</p>
+    <p class="intro">A manifest is a JSON file that tells the engine what to do: some config, and an ordered list of steps. Copy an example, rename it <code>local-&lt;name&gt;.json</code> (gitignored), and edit it, or generate one in the <a href="builder">builder</a>.</p>
 
     <h2 id="shape">Shape</h2>
     <div class="cb"><div class="hd"><span>json</span><button class="copy" data-copy='{
@@ -133,7 +134,7 @@
   <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#shape" class="on">Shape</a><a href="#config">config</a><a href="#steps">steps</a><a href="#trust">Trust and safety</a><a href="#model">Execution model</a><a href="#contract">Step script contract</a><a href="#example">Example step</a></aside>
 </div>
 
-<footer><div class="wrap foot"><div><a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="index.html">Home</a><a href="docs.html">Docs</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
+<footer><div class="wrap foot"><div><a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="./">Home</a><a href="docs">Docs</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
 <script src="app.js"></script>
 </body>
 </html>

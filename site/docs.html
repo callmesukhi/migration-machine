@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Docs: migration-machine</title>
 <meta name="description" content="Install, commands, quick start, the safety model, and the manual checklist for migration-machine.">
+<link rel="canonical" href="https://migration-machine.callmesukhi.com/docs">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -14,8 +15,8 @@
 <body>
 <a class="skiplink" href="#main">Skip to content</a>
 <nav class="nav" aria-label="Main"><div class="nav-in">
-  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
-  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html">Builder</a><a href="docs.html" aria-current="page">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
+  <a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="./">Home</a><a href="builder">Builder</a><a href="docs" aria-current="page">Docs</a><a href="manifest">Manifest</a><a href="demo">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
   <div class="nav-right">
     <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
     <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
@@ -28,7 +29,7 @@
   <aside class="sidebar" aria-label="Documentation">
     <section><h4>Start</h4><a href="#wizard">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a></section>
     <section><h4>Runbook</h4><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a></section>
-    <section><h4>Reference</h4><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a><a href="manifest.html">Manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
+    <section><h4>Reference</h4><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a><a href="manifest">Manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
   </aside>
 
   <article id="main">
@@ -63,7 +64,7 @@ migrate wizard</pre></div>
     <h2 id="old-mac">On the old Mac</h2>
     <ol>
       <li>Give your terminal <b>Full Disk Access</b> (System Settings → Privacy &amp; Security). Without it, some files are unreadable and silently skipped.</li>
-      <li><b>Audit first.</b> This only reads. It lists work that exists only on this Mac and that a capture cannot save: commits that are on no remote, repositories with no remote, stashes, secret-looking files that git ignores (names only), apps in no Brewfile, launch agents, crontab and Docker volumes. Fix what it lists and run it until it is quiet.</li>
+      <li><b>Audit first.</b> This only reads. It lists work that exists only on this Mac and that a capture cannot save: uncommitted changes, commits that are on no remote (including ones only a detached HEAD or a local tag keeps), repositories with no remote, stashes, secret-looking files that git ignores (names only), apps in no Brewfile, launch agents, crontab and Docker volumes. Fix what it lists and run it until it is quiet.</li>
     </ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate audit">copy</button></div>
 <pre>./migrate audit        # add --root ~/clients for code outside the usual folders</pre></div>
@@ -86,7 +87,7 @@ migrate wizard</pre></div>
     <p>Restore. Whatever it replaces is copied to <code>~/.migration-machine-state/restores/</code> on this Mac first (kept apart from the install folder, so updating the tool never deletes it), and the run can be undone:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration restore">copy</button></div>
 <pre>./migrate --data ~/Sync/migration restore</pre></div>
-    <p>Prefer a manifest (packages, your dotfiles repo, macOS settings, TouchID for sudo)? Pick the one that matches your package manager, copy it and point it at your dotfiles repo. The <a href="builder.html">manifest builder</a> writes the file for you.</p>
+    <p>Prefer a manifest (packages, your dotfiles repo, macOS settings, TouchID for sudo)? Pick the one that matches your package manager, copy it and point it at your dotfiles repo. The <a href="builder">manifest builder</a> writes the file for you.</p>
     <div class="cb" data-tabs>
       <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-t="brew">Homebrew</button><button role="tab" aria-selected="false" data-t="port">MacPorts</button></div>
       <div class="tabpanel" data-p="brew"><pre>cp manifests/example-homebrew.json manifests/local-mymac.json
@@ -174,7 +175,7 @@ MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash i
   <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#wizard" class="on">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a></aside>
 </div>
 
-<footer><div class="wrap foot"><div><a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="index.html">Home</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
+<footer><div class="wrap foot"><div><a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="./">Home</a><a href="manifest">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
 <script src="app.js"></script>
 </body>
 </html>
