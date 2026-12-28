@@ -143,10 +143,11 @@ h3 { font-family: var(--display); margin: 0; letter-spacing: -.01em; }
 /* code tokens */
 .k { color: var(--code-key); } .s { color: var(--code-str); } .n { color: var(--code-num); } .pn { color: var(--code-pun); }
 
-/* reveal */
-.rv { opacity: 0; transform: translateY(16px); transition: opacity .7s ease, transform .7s cubic-bezier(.2,.7,.2,1); }
-.rv.in { opacity: 1; transform: none; }
-@media (prefers-reduced-motion: reduce) { .rv { opacity: 1; transform: none; transition: none; } }
+/* reveal: content is visible by default; it is only hidden (and revealed on scroll)
+   when the page script has marked <html class="js"> and then actually loaded. */
+.js .rv { opacity: 0; transform: translateY(16px); transition: opacity .7s ease, transform .7s cubic-bezier(.2,.7,.2,1); }
+.js .rv.in { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) { .js .rv { opacity: 1; transform: none; transition: none; } }
 
 .copy { font: 11.5px var(--mono); color: var(--muted); background: transparent; border: 1px solid var(--line-2); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
 .copy:hover { color: var(--text); border-color: var(--g); }

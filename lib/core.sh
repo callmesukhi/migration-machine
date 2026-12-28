@@ -46,6 +46,8 @@ validate() {
 
 # canonical_path <path> -> physical absolute path, resolving symlinks.
 # Pure bash (macOS has no GNU realpath); the file or its parent must exist.
+# Fails (rc 1) if the symlink chain is longer than 20 hops: an unresolved link
+# would otherwise be reported at its own location, not its target's.
 canonical_path() {
   local p="$1" link dir n=0
   while [ -h "$p" ] && [ "$n" -lt 20 ]; do
@@ -56,6 +58,7 @@ canonical_path() {
     esac
     n=$((n + 1))
   done
+  [ -h "$p" ] && return 1
   if [ -d "$p" ]; then
     ( cd -P "$p" 2>/dev/null && pwd -P )
     return

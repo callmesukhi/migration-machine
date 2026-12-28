@@ -12,7 +12,7 @@
 <link rel="canonical" href="https://migration-machine.callmesukhi.com/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
-<script>try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+<script>document.documentElement.classList.add("js");setTimeout(function(){if(!window.mmReady)document.documentElement.classList.remove("js")},3000);try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 <style>
   .hero { padding-block: 64px 70px; display: grid; grid-template-columns: 1.24fr .76fr; gap: 48px; align-items: center; }
   .hero h1 { font-size: clamp(44px, 5.1vw, 74px); margin: 22px 0 22px; }

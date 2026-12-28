@@ -193,6 +193,46 @@ printf '#!/bin/sh\n' > "$T14/kit/steps/real.sh"
 step_run_error "$T14/kit" "steps/link.sh" >/dev/null && no "S14 step_run_error accepted a symlink escape" \
   || ok "S14 step_run_error rejects a symlink escape"
 
+# --- Scenario 14b: a symlink chain longer than the resolver's hop limit is rejected,
+# not left half-resolved (the last link reached would sit inside the kit). Paths are
+# physical (pwd -P) so each hop costs one link: macOS /var -> /private/var would
+# otherwise double the cost and trip the kernel's ELOOP limit before ours. ---
+# mkchain <target> <dir> <prefix> <ext> <n>: n links, each pointing at the previous one.
+mkchain() {
+  local prev="$1" dir="$2" prefix="$3" ext="$4" n="$5" i=0
+  while [ "$i" -lt "$n" ]; do
+    ln -s "$prev" "$dir/$prefix$i$ext"
+    prev="$dir/$prefix$i$ext"
+    i=$((i + 1))
+  done
+}
+T14B="$(cd -P "$(mktemp -d)" && pwd -P)"
+mkdir -p "$T14B/kit/steps" "$T14B/outside"
+printf '#!/bin/sh\n' > "$T14B/outside/x.sh"
+mkchain "$T14B/outside/x.sh" "$T14B/kit/steps" l .sh 22
+if [ ! -f "$T14B/kit/steps/l21.sh" ]; then
+  no "S14b setup: the 22-link chain does not resolve to a file"
+else
+  path_within "$T14B/kit/steps/l21.sh" "$T14B/kit" && no "S14b long symlink chain counted as within the kit" \
+    || ok "S14b long symlink chain is not 'within' the kit"
+  step_run_error "$T14B/kit" "steps/l21.sh" >/dev/null && no "S14b step_run_error accepted a long symlink chain" \
+    || ok "S14b step_run_error rejects a long symlink chain"
+fi
+newtmp
+DATAP="$(cd -P "$DATA" && pwd -P)"
+OUT="$(cd -P "$(mktemp -d)" && pwd -P)"
+printf '%s' '{"name":"t","config":{},"steps":[
+ {"id":"ext","title":"Ext","run":"tests/fixtures/steps/ok.sh","validation":"","required":false}]}' > "$OUT/external.json"
+mkchain "$OUT/external.json" "$DATAP" m .json 22
+if [ ! -f "$DATAP/m21.json" ]; then
+  no "S14b setup: the manifest symlink chain does not resolve to a file"
+else
+  run_provision -m "$DATAP/m21.json" >/tmp/_mm_s14b 2>&1
+  rc=$?
+  { [ $rc -eq 2 ] && [ ! -f "$MARKER_DIR/ran_ext" ] && grep -q -- '--trust' /tmp/_mm_s14b; } \
+    && ok "S14b external manifest behind a long symlink chain is refused" || no "S14b rc=$rc (chain escaped the trust check)"
+fi
+
 # --- Scenario 15: installer verifies the download (macOS only: install.sh requires Darwin) ---
 if [ "$(uname -s)" = "Darwin" ]; then
   T15="$(mktemp -d)"

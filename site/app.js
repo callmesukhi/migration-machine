@@ -2,6 +2,7 @@
 // Everything here is optional; the pages are readable with JavaScript off.
 (function () {
   "use strict";
+  window.mmReady = true; // tells the inline <head> script that app.js loaded (see the .js .rv rules in style.css)
   var $ = function (id) { return document.getElementById(id); };
   var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -45,7 +46,9 @@
     if (t == null) {
       var pre = b.closest(".cb, .term, .codewrap");
       pre = pre && pre.querySelector("pre, .term-body");
-      t = pre ? pre.innerText : "";
+      // Nothing to copy (e.g. the Builder's download button shares .copy for styling): leave the clipboard alone.
+      if (!pre) return;
+      t = pre.innerText;
     }
     copyText(t.trim()).then(function () {
       var prev = b.textContent; b.textContent = "copied"; b.classList.add("done");
