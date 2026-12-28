@@ -38,7 +38,7 @@ nfields="$(emit_steps "$REPO/$FIX/test-ok.json" | head -1 | awk -F'\037' '{print
 newtmp
 run_provision -m "$REPO/$FIX/test-ok.json" >/tmp/_mm_s1 2>&1
 rc=$?
-[ $rc -eq 0 ] && ok "S1 exit 0" || no "S1 exit $rc"
+[ $rc -eq 3 ] && ok "S1 exit 3 (finished, optional step failed)" || no "S1 exit $rc (want 3)"
 [ -f "$MARKER_DIR/ran_stepA" ] && ok "S1 stepA ran" || no "S1 stepA did not run"
 [ ! -f "$MARKER_DIR/ran_stepB" ] && ok "S1 stepB skipped by validation" || no "S1 stepB ran (should skip)"
 [ -f "$MARKER_DIR/cmarker" ] && ok "S1 stepC ran and validated" || no "S1 stepC failed"

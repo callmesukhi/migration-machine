@@ -2,136 +2,313 @@
 #
 # restore.sh - Reapply captured Mac configuration on a NEW machine.
 #
-# RUN THIS ON YOUR NEW MAC, after OneDrive has fully synced the migration folder.
+# RUN THIS ON YOUR NEW MAC, after the data folder has fully arrived.
 #
 # Safety model:
-#   - Non-destructive. Any existing file it would overwrite is first copied into
-#     a timestamped backup folder (backups/restore-<stamp>/).
-#   - Supports a dry run so you can see exactly what it will touch first.
-#   - Asks before each phase. Use --yes to accept all.
+#   - Look before you leap: `--plan` lists every file it would add (NEW) or
+#     change (CHG) and every preference domain it would import. It changes nothing.
+#   - Non-destructive: a file it would overwrite is first copied to a backup
+#     kept on THIS Mac (~/.migration-machine/restores/<run>/backup), never in the
+#     data folder (which may sync to the cloud). The first backup of a file wins,
+#     so the original survives even when two phases touch the same file.
+#   - Reversible: every change is written to a journal, and `migrate undo`
+#     rolls a run back.
+#   - Idempotent: identical files are left alone ("SAME"), so a re-run only does
+#     what is left to do.
+#   - Honest: the exit code is 0 only when everything worked, 3 when it finished
+#     with warnings, 1 when something important failed (for example a wrong
+#     secrets passphrase).
 #
 # Usage:
-#   bash restore.sh --dry-run     # show what would happen, change nothing
-#   bash restore.sh               # interactive, confirm each phase
-#   bash restore.sh --yes         # run all phases without prompting
+#   migrate restore --plan        # show what would change; change nothing
+#   migrate restore --plan --diff # also show text diffs (files with credentials excluded)
+#   migrate restore               # interactive, confirm each phase
+#   migrate restore --yes         # run all phases without prompting
+#   migrate restore --only PHASE  # one phase:
+#       brew dotfiles config editors apps macos browser fonts extras toolchains secrets
 #
-# You can also run a single phase:
-#   bash restore.sh --only brew|dotfiles|config|editors|apps|macos|browser|secrets|fonts
+# `--dry-run` is accepted as an alias for `--plan`.
 #
 set -o pipefail
 
-DRY_RUN=0
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+ALL_PHASES="brew dotfiles config editors apps macos browser fonts extras toolchains secrets"
+
+PLAN=0
+DIFF=0
 ASSUME_YES=0
 ONLY=""
 
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dry-run) DRY_RUN=1 ;;
-    --yes|-y)  ASSUME_YES=1 ;;
-    --only)    shift; ONLY="$1" ;;
-    -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "Unknown arg: $1"; exit 2 ;;
+    --plan|--dry-run) PLAN=1 ;;
+    --diff)           DIFF=1 ;;
+    --yes|-y)         ASSUME_YES=1 ;;
+    --only)
+      shift
+      ONLY="${1:-}"
+      case " $ALL_PHASES " in
+        *" $ONLY "*) ;;
+        *) echo "Unknown phase '${ONLY}'. Choose one of: $ALL_PHASES" >&2; exit 2 ;;
+      esac ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
+[ "$DIFF" = "1" ] && PLAN=1
 
-# ----------------------------------------------------------------------------
-# Resolve paths. Reads from the migration DATA directory (decoupled from the
-# tool repo). Set MIGRATION_DATA (or pass --data via the `migrate` dispatcher).
-# ----------------------------------------------------------------------------
 : "${MIGRATION_DATA:=$HOME/migration-data}"
 BASE="$MIGRATION_DATA"
-
 PAYLOAD="$BASE/payload"
 MANIFEST="$BASE/manifest"
 SECRETS_DIR="$BASE/secrets"
 LOGS="$BASE/logs"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-LOG="$LOGS/restore-$STAMP.log"
-BACKUP="$BASE/backups/restore-$STAMP"
 
-mkdir -p "$LOGS" "$BACKUP"
+if mkdir -p "$LOGS" 2>/dev/null; then LOG="$LOGS/restore-$STAMP.log"; else LOG=/dev/null; fi
 
-log()  { printf '%s\n' "$*" | tee -a "$LOG"; }
-warn() { printf 'WARN: %s\n' "$*" | tee -a "$LOG" >&2; }
-section() { printf '\n==== %s ====\n' "$*" | tee -a "$LOG"; }
+# shellcheck source=common.sh
+. "$LIB_DIR/common.sh"
+# shellcheck source=scan.sh
+. "$LIB_DIR/scan.sh"
+
+install_traps
+
+N_NEW=0
+N_CHG=0
+N_SAME=0
+N_DEF=0
+
+RUN_DIR=""
+BACKUP=""
+JOURNAL=""
+
+# A run folder + journal exist only when something will actually be changed.
+init_run() {
+  [ "$PLAN" = "1" ] && return 0
+  [ -n "$RUN_DIR" ] && return 0
+  local root n=1 d
+  ensure_private_state
+  root="$(state_dir)/restores"
+  mkdir -p "$root" && chmod 700 "$root" 2>/dev/null
+  d="$root/restore-$STAMP"
+  while [ -e "$d" ]; do n=$((n + 1)); d="$root/restore-$STAMP-$n"; done
+  mkdir -p "$d/backup" || { fail "cannot create $d"; return 1; }
+  chmod 700 "$d" "$d/backup" 2>/dev/null
+  RUN_DIR="$d"
+  BACKUP="$d/backup"
+  JOURNAL="$d/journal.tsv"
+  : > "$JOURNAL"
+}
 
 confirm() {
+  [ "$PLAN" = "1" ] && return 0
   [ "$ASSUME_YES" = "1" ] && return 0
+  local a=""
   printf '%s [y/N] ' "$1"
-  local a; read -r a
-  case "$a" in [yY]|[yY][eE][sS]) return 0;; *) return 1;; esac
+  read -r a || true
+  case "$a" in [yY]|[yY][eE][sS]) return 0 ;; *) return 1 ;; esac
 }
 
-# Decide whether a given phase should run, honoring --only.
-should_run() {
-  [ -z "$ONLY" ] && return 0
-  [ "$ONLY" = "$1" ] && return 0
-  return 1
-}
+should_run() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 
-# Copy a file/dir to a destination, backing up anything it would overwrite.
-# Directories are merged into the destination (not nested inside it), which is
-# why we use rsync / "src/." semantics rather than a plain cp -R src dest.
-backup_then_copy() {
-  local src="$1" dest="$2"
-  [ -e "$src" ] || return 0
-  if [ -e "$dest" ]; then
-    local rel="${dest#"$HOME"/}"
-    if [ "$DRY_RUN" = "1" ]; then
-      log "  DRY: backup existing $dest"
-    else
-      mkdir -p "$(dirname "$BACKUP/$rel")"
-      cp -pR "$dest" "$BACKUP/$rel" 2>>"$LOG"
-    fi
+plan_line() { printf '  %-4s %s%s\n' "$1" "$2" "${3:+  $3}" | tee -a "$LOG"; }
+
+# ----------------------------------------------------------------------------
+# The engine: place SRC at DEST, never losing what is already there.
+# ----------------------------------------------------------------------------
+same_content() {
+  if [ -L "$1" ]; then
+    [ -L "$2" ] && [ "$(readlink "$1")" = "$(readlink "$2")" ]
+    return
   fi
-  if [ "$DRY_RUN" = "1" ]; then
-    log "  DRY: copy $src -> $dest"
+  [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2"
+}
+
+# plan_detail SRC DEST -> "+N -M lines" for text files (never prints content).
+plan_detail() {
+  local src="$1" dest="$2" adds dels
+  [ -f "$src" ] && [ -f "$dest" ] || return 0
+  grep -qI . "$src" 2>/dev/null || { printf '(binary)'; return 0; }
+  adds="$(diff "$dest" "$src" 2>/dev/null | grep -c '^>')"
+  dels="$(diff "$dest" "$src" 2>/dev/null | grep -c '^<')"
+  printf '(+%s -%s lines)' "$adds" "$dels"
+}
+
+place_file() {
+  local src="$1" dest="$2" kind b tmp sha rel
+  case "$dest" in *"$TAB"*|*"$NL"*) warn "skipping a path that contains a tab or newline: $dest"; return 0 ;; esac
+  if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+    warn "cannot place $(tilde "$dest"): a folder is in the way"
     return 0
   fi
-  if [ -d "$src" ]; then
-    mkdir -p "$dest"
-    if command -v rsync >/dev/null 2>&1; then
-      # --ignore-times: the captured payload is authoritative, so overwrite
-      # destination files even when size + mtime happen to match.
-      rsync -a --ignore-times "$src"/ "$dest"/ 2>>"$LOG" && log "  restored $dest/" || warn "  failed $dest"
-    else
-      cp -pR "$src"/. "$dest"/ 2>>"$LOG" && log "  restored $dest/" || warn "  failed $dest"
+
+  if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then kind=NEW
+  elif same_content "$src" "$dest"; then kind=SAME
+  else kind=CHG; fi
+
+  if [ "$kind" = "SAME" ]; then N_SAME=$((N_SAME + 1)); return 0; fi
+
+  if [ "$PLAN" = "1" ]; then
+    plan_line "$kind" "$(tilde "$dest")" "$([ "$kind" = CHG ] && plan_detail "$src" "$dest")"
+    if [ "$kind" = "NEW" ]; then N_NEW=$((N_NEW + 1)); else N_CHG=$((N_CHG + 1)); fi
+    if [ "$DIFF" = "1" ] && [ "$kind" = "CHG" ] && [ -f "$src" ] && [ -f "$dest" ] \
+       && grep -qI . "$src" 2>/dev/null; then
+      if file_has_secret "$src" || file_has_secret "$dest"; then
+        printf '       (diff hidden: one side looks like it holds a credential)\n'
+      else
+        diff -u "$dest" "$src" 2>/dev/null | sed -n '3,60p' | sed 's/^/       /'
+      fi
     fi
+    return 0
+  fi
+
+  init_run || return 1
+  rel="$(home_rel "$dest")"
+  if [ "$kind" = "CHG" ]; then
+    b="$BACKUP/$rel"
+    if [ ! -e "$b" ] && [ ! -L "$b" ]; then
+      if ! { mkdir -p "$(dirname "$b")" && cp -pP "$dest" "$b" 2>>"$LOG"; }; then
+        fail "could not back up $(tilde "$dest"); left unchanged"
+        return 1
+      fi
+    fi
+  fi
+  if ! mkdir -p "$(dirname "$dest")" 2>>"$LOG"; then
+    fail "could not create the folder for $(tilde "$dest")"
+    return 1
+  fi
+  tmp="$dest.migrate-tmp.$$"
+  if cp -pP "$src" "$tmp" 2>>"$LOG" && mv -f "$tmp" "$dest" 2>>"$LOG"; then
+    sha="$(sha256_of "$dest")"
+    if [ "$kind" = "NEW" ]; then
+      printf 'NEW\t%s\t%s\n' "$sha" "$dest" >> "$JOURNAL"
+      N_NEW=$((N_NEW + 1))
+    else
+      printf 'CHG\t%s\t%s\t%s\n' "$sha" "$dest" "$rel" >> "$JOURNAL"
+      N_CHG=$((N_CHG + 1))
+    fi
+    log "  $kind  $(tilde "$dest")"
   else
-    mkdir -p "$(dirname "$dest")"
-    if cp -pR "$src" "$dest" 2>>"$LOG"; then log "  restored $dest"; else warn "  failed $dest"; fi
+    rm -f "$tmp"
+    fail "could not write $(tilde "$dest")"
+    return 1
+  fi
+}
+
+# place SRC DEST: a file, symlink or whole folder (merged file by file).
+place() {
+  local src="$1" dest="$2" f rel
+  if [ ! -e "$src" ] && [ ! -L "$src" ]; then return 0; fi
+  if [ -d "$src" ] && [ ! -L "$src" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      rel="${f#"$src"/}"
+      is_junk_name "$(basename "$f")" && continue
+      place_file "$f" "$dest/$rel"
+    done < <(find "$src" \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort)
+  else
+    place_file "$src" "$dest"
+  fi
+  return 0
+}
+
+ensure_private_dir() {
+  [ "$PLAN" = "1" ] && return 0
+  mkdir -p "$1" && chmod 700 "$1" 2>/dev/null
+}
+
+# ----------------------------------------------------------------------------
+# Preference domains (defaults import), journaled so undo can put them back.
+# ----------------------------------------------------------------------------
+plist_key_count() { plutil -p "$1" 2>/dev/null | grep -cE '^  "'; }
+
+import_domain() {
+  local kind="$1" domain="$2" plist="$3" had=0
+  if defaults read "$domain" >/dev/null 2>&1; then had=1; fi
+  if [ "$PLAN" = "1" ]; then
+    plan_line "IMPORT" "$domain" "($(plist_key_count "$plist") keys; $([ "$had" = 1 ] && echo 'merges into existing settings' || echo 'new domain'))"
+    N_DEF=$((N_DEF + 1))
+    return 0
+  fi
+  init_run || return 1
+  if [ "$had" = "1" ]; then
+    mkdir -p "$BACKUP/.defaults"
+    if ! defaults export "$domain" "$BACKUP/.defaults/$domain.plist" 2>>"$LOG"; then
+      fail "could not back up the current '$domain' preferences; not importing it"
+      return 1
+    fi
+  fi
+  if defaults import "$domain" "$plist" 2>>"$LOG"; then
+    printf 'DEF\t%s\t%s\t%s\n' "$kind" "$domain" "$had" >> "$JOURNAL"
+    N_DEF=$((N_DEF + 1))
+    log "  imported $domain"
+  else
+    warn "could not import '$domain' ($plist)"
   fi
 }
 
 # ----------------------------------------------------------------------------
 # PHASE: Homebrew + Brewfile
 # ----------------------------------------------------------------------------
+brew_env() {
+  # Tests set MIGRATE_BREW_PATHS="" so they can never reach a real Homebrew.
+  has_cmd brew && return 0
+  local b
+  for b in ${MIGRATE_BREW_PATHS-/opt/homebrew/bin/brew /usr/local/bin/brew}; do
+    [ -x "$b" ] && eval "$("$b" shellenv)"
+  done
+  return 0
+}
+
 phase_brew() {
   should_run brew || return 0
   section "Homebrew + packages"
-  [ -f "$MANIFEST/Brewfile" ] || { log "No Brewfile found; skipping."; return 0; }
-  confirm "Install Homebrew (if missing) and everything in the Brewfile?" || { log "Skipped."; return 0; }
-
-  if ! command -v brew >/dev/null 2>&1; then
-    if [ "$DRY_RUN" = "1" ]; then
-      log "  DRY: would install Homebrew"
+  if [ ! -f "$MANIFEST/Brewfile" ]; then
+    if [ -f "$MANIFEST/brew-version.txt" ]; then
+      fail "the capture saw Homebrew but there is no Brewfile in the data folder, so no packages can be installed. Re-run capture on the old Mac."
     else
-      log "  Installing Homebrew..."
-      /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+      log "No Brewfile in the data folder (the old Mac had no Homebrew); skipping."
     fi
+    return 0
   fi
-  # Put brew on PATH for both Apple Silicon and Intel layouts.
-  [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
-  [ -x /usr/local/bin/brew ]    && eval "$(/usr/local/bin/brew shellenv)"
+  local entries
+  entries="$(grep -cE '^(tap|brew|cask|mas|vscode|whalebrew) ' "$MANIFEST/Brewfile")"
+  brew_env
 
-  if [ "$DRY_RUN" = "1" ]; then
-    log "  DRY: brew bundle install --file=$MANIFEST/Brewfile"
-  elif command -v brew >/dev/null 2>&1; then
-    log "  Running brew bundle (this can take a while)..."
-    brew bundle install --file="$MANIFEST/Brewfile" 2>&1 | tee -a "$LOG"
+  if [ "$PLAN" = "1" ]; then
+    if has_cmd brew; then
+      plan_line "BREW" "$entries entries in the Brewfile"
+      brew bundle check --file="$MANIFEST/Brewfile" --verbose 2>/dev/null | sed 's/^/       /' | head -40
+    else
+      plan_line "BREW" "would install Homebrew, then $entries entries from the Brewfile"
+    fi
+    return 0
+  fi
+
+  confirm "Install Homebrew (if missing) and everything in the Brewfile ($entries entries)?" || { log "Skipped."; return 0; }
+  if ! has_cmd brew; then
+    log "  Installing Homebrew (official installer)..."
+    if ! NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; then
+      fail "Homebrew could not be installed. Install it from https://brew.sh and run: migrate restore --only brew"
+      return 1
+    fi
+    brew_env
+  fi
+  if ! has_cmd brew; then
+    fail "Homebrew is installed but not on PATH. Open a new terminal and run: migrate restore --only brew"
+    return 1
+  fi
+  log "  Running brew bundle (this can take a while)..."
+  brew bundle install --file="$MANIFEST/Brewfile" 2>&1 | tee -a "$LOG"
+  if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+    fail "brew bundle did not finish cleanly: some packages failed to install (see above). Re-run: migrate restore --only brew"
   else
-    warn "  brew still not on PATH; open a new terminal and re-run with --only brew"
+    log "  All Brewfile entries are installed."
   fi
 }
 
@@ -144,21 +321,17 @@ phase_dotfiles() {
   [ -d "$PAYLOAD/dotfiles" ] || { log "No dotfiles captured; skipping."; return 0; }
   confirm "Restore shell/git/etc dotfiles into your home folder?" || { log "Skipped."; return 0; }
 
-  local item base
-  for item in "$PAYLOAD"/dotfiles/.*; do
-    base="$(basename "$item")"
-    case "$base" in .|..|ssh) continue;; esac
-    [ -e "$item" ] && backup_then_copy "$item" "$HOME/$base"
+  local item
+  for item in "$PAYLOAD"/dotfiles/.[!.]*; do
+    [ -e "$item" ] && place "$item" "$HOME/$(basename "$item")"
   done
 
-  # SSH public config (private keys come from the secrets phase).
   if [ -d "$PAYLOAD/dotfiles/ssh" ]; then
-    mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh" 2>/dev/null
-    [ -f "$PAYLOAD/dotfiles/ssh/config" ]      && backup_then_copy "$PAYLOAD/dotfiles/ssh/config" "$HOME/.ssh/config"
-    [ -f "$PAYLOAD/dotfiles/ssh/known_hosts" ] && backup_then_copy "$PAYLOAD/dotfiles/ssh/known_hosts" "$HOME/.ssh/known_hosts"
+    ensure_private_dir "$HOME/.ssh"
+    place "$PAYLOAD/dotfiles/ssh/config"      "$HOME/.ssh/config"
+    place "$PAYLOAD/dotfiles/ssh/known_hosts" "$HOME/.ssh/known_hosts"
   fi
-
-  [ -d "$PAYLOAD/shell-frameworks/custom" ] && backup_then_copy "$PAYLOAD/shell-frameworks/custom" "$HOME/.oh-my-zsh/custom"
+  place "$PAYLOAD/shell-frameworks/custom" "$HOME/.oh-my-zsh/custom"
 }
 
 # ----------------------------------------------------------------------------
@@ -169,48 +342,56 @@ phase_config() {
   section "Tool configs under ~/.config"
   [ -d "$PAYLOAD/config" ] || { log "No ~/.config captured; skipping."; return 0; }
   confirm "Restore ~/.config tool directories?" || { log "Skipped."; return 0; }
-  mkdir -p "$HOME/.config"
-  local item base
+  local item
   for item in "$PAYLOAD"/config/*; do
-    [ -e "$item" ] || continue
-    base="$(basename "$item")"
-    backup_then_copy "$item" "$HOME/.config/$base"
+    [ -e "$item" ] && place "$item" "$HOME/.config/$(basename "$item")"
   done
 }
 
 # ----------------------------------------------------------------------------
 # PHASE: editors
 # ----------------------------------------------------------------------------
+restore_editor() {
+  local appdir="$1" cli="$2" userdir listfile ext have="" missing=0 done_n=0 skip_n=0 bad=0
+  userdir="$HOME/Library/Application Support/$appdir/User"
+  if [ -d "$PAYLOAD/editors/$appdir" ]; then
+    place "$PAYLOAD/editors/$appdir/settings.json"    "$userdir/settings.json"
+    place "$PAYLOAD/editors/$appdir/keybindings.json" "$userdir/keybindings.json"
+    place "$PAYLOAD/editors/$appdir/snippets"         "$userdir/snippets"
+  fi
+  listfile="$MANIFEST/$cli-extensions.txt"
+  [ -s "$listfile" ] || return 0
+  if ! has_cmd "$cli"; then
+    warn "$appdir extensions not installed: the '$cli' command is not on PATH. Install $appdir (the Brewfile may do it), then: migrate restore --only editors"
+    return 0
+  fi
+  have="$("$cli" --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+  while IFS= read -r ext || [ -n "$ext" ]; do
+    [ -z "$ext" ] && continue
+    if printf '%s\n' "$have" | grep -qxF "$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')"; then
+      skip_n=$((skip_n + 1)); continue
+    fi
+    missing=$((missing + 1))
+    if [ "$PLAN" = "1" ]; then
+      plan_line "EXT" "$cli: $ext"
+    elif "$cli" --install-extension "$ext" >>"$LOG" 2>&1; then
+      done_n=$((done_n + 1)); log "  ext $ext"
+    else
+      bad=$((bad + 1)); warn "could not install $cli extension $ext"
+    fi
+  done < "$listfile"
+  [ "$PLAN" = "1" ] || log "  $appdir: $done_n installed, $skip_n already present, $bad failed"
+  return 0
+}
+
 phase_editors() {
   should_run editors || return 0
-  section "Editors (VS Code / Cursor / VSCodium)"
+  section "Editors (VS Code / Cursor / VSCodium / Sublime)"
   confirm "Restore editor settings and reinstall extensions?" || { log "Skipped."; return 0; }
-
   restore_editor "Code"     "code"
   restore_editor "Cursor"   "cursor"
   restore_editor "VSCodium" "codium"
-}
-
-restore_editor() {
-  local appdir="$1" cli="$2"
-  local userdir="$HOME/Library/Application Support/$appdir/User"
-  if [ -d "$PAYLOAD/editors/$appdir" ]; then
-    [ -f "$PAYLOAD/editors/$appdir/settings.json" ]    && backup_then_copy "$PAYLOAD/editors/$appdir/settings.json" "$userdir/settings.json"
-    [ -f "$PAYLOAD/editors/$appdir/keybindings.json" ] && backup_then_copy "$PAYLOAD/editors/$appdir/keybindings.json" "$userdir/keybindings.json"
-    [ -d "$PAYLOAD/editors/$appdir/snippets" ]          && backup_then_copy "$PAYLOAD/editors/$appdir/snippets" "$userdir/snippets"
-  fi
-  local listfile="$MANIFEST/$cli-extensions.txt"
-  if command -v "$cli" >/dev/null 2>&1 && [ -f "$listfile" ]; then
-    local ext
-    while IFS= read -r ext; do
-      [ -z "$ext" ] && continue
-      if [ "$DRY_RUN" = "1" ]; then log "  DRY: $cli --install-extension $ext"; else
-        "$cli" --install-extension "$ext" >>"$LOG" 2>&1 && log "  ext $ext" || warn "  failed ext $ext"
-      fi
-    done < "$listfile"
-  elif [ -f "$listfile" ]; then
-    log "  $cli CLI not on PATH; install $appdir first, then: cat '$listfile' | xargs -L1 $cli --install-extension"
-  fi
+  place "$PAYLOAD/editors/sublime/User" "$HOME/Library/Application Support/Sublime Text/Packages/User"
 }
 
 # ----------------------------------------------------------------------------
@@ -225,17 +406,12 @@ phase_apps() {
   for plist in "$MANIFEST"/app-prefs-*.plist; do
     [ -e "$plist" ] || continue
     domain="$(basename "$plist")"; domain="${domain#app-prefs-}"; domain="${domain%.plist}"
-    if [ "$DRY_RUN" = "1" ]; then
-      log "  DRY: defaults import $domain $plist"
-    else
-      defaults import "$domain" "$plist" 2>>"$LOG" && log "  imported $domain" || warn "  failed import $domain"
-    fi
+    import_domain app "$domain" "$plist"
   done
-
-  [ -d "$PAYLOAD/app-support/Alfred" ]      && backup_then_copy "$PAYLOAD/app-support/Alfred" "$HOME/Library/Application Support/Alfred"
-  [ -d "$PAYLOAD/app-support/hammerspoon" ] && backup_then_copy "$PAYLOAD/app-support/hammerspoon" "$HOME/.hammerspoon"
-  [ -d "$PAYLOAD/app-support/espanso" ]     && backup_then_copy "$PAYLOAD/app-support/espanso" "$HOME/Library/Application Support/espanso"
-  log "  Note: quit an app before importing its prefs, or it may overwrite them on quit."
+  place "$PAYLOAD/app-support/Alfred"      "$HOME/Library/Application Support/Alfred"
+  place "$PAYLOAD/app-support/hammerspoon" "$HOME/.hammerspoon"
+  place "$PAYLOAD/app-support/espanso"     "$HOME/Library/Application Support/espanso"
+  [ "$PLAN" = "1" ] || log "  Note: quit an app before importing its prefs, or it may overwrite them on quit."
 }
 
 # ----------------------------------------------------------------------------
@@ -251,20 +427,14 @@ phase_macos() {
   for plist in "$MANIFEST"/macos-defaults/*.plist; do
     [ -e "$plist" ] || continue
     domain="$(basename "$plist")"; domain="${domain%.plist}"
-    if [ "$DRY_RUN" = "1" ]; then
-      log "  DRY: defaults import $domain $plist"
-    else
-      defaults import "$domain" "$plist" 2>>"$LOG" && log "  imported $domain" || warn "  failed import $domain"
-    fi
+    import_domain sys "$domain" "$plist"
   done
-
-  if [ "$DRY_RUN" != "1" ]; then
+  if [ "$PLAN" != "1" ]; then
     log "  Restarting Dock, Finder, SystemUIServer to apply..."
-    killall Dock 2>/dev/null
-    killall Finder 2>/dev/null
-    killall SystemUIServer 2>/dev/null
+    killall Dock Finder SystemUIServer 2>/dev/null
+    log "  Some settings only take effect after logout/restart."
   fi
-  log "  Some settings only take effect after logout/restart."
+  return 0
 }
 
 # ----------------------------------------------------------------------------
@@ -273,17 +443,18 @@ phase_macos() {
 phase_browser() {
   should_run browser || return 0
   section "Browsers"
-  log "Recommended: sign into Chrome/Arc/Firefox accounts first; that restores"
-  log "bookmarks, history, and extensions cleanly. Below just restores bookmark files."
+  [ -d "$PAYLOAD/browser" ] || { log "No browser files captured; skipping."; return 0; }
+  log "Tip: signing into Chrome/Arc/Firefox restores bookmarks, history and extensions"
+  log "more reliably. This phase only restores bookmark files."
   confirm "Restore captured browser bookmark files?" || { log "Skipped."; return 0; }
 
-  backup_then_copy "$PAYLOAD/browser/chrome/Default/Bookmarks" "$HOME/Library/Application Support/Google/Chrome/Default/Bookmarks"
-  backup_then_copy "$PAYLOAD/browser/brave/Default/Bookmarks"  "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/Default/Bookmarks"
-  backup_then_copy "$PAYLOAD/browser/edge/Default/Bookmarks"   "$HOME/Library/Application Support/Microsoft Edge/Default/Bookmarks"
-  backup_then_copy "$PAYLOAD/browser/safari/Bookmarks.plist"   "$HOME/Library/Safari/Bookmarks.plist"
-
+  place "$PAYLOAD/browser/chrome/Default/Bookmarks" "$HOME/Library/Application Support/Google/Chrome/Default/Bookmarks"
+  place "$PAYLOAD/browser/brave/Default/Bookmarks"  "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/Default/Bookmarks"
+  place "$PAYLOAD/browser/edge/Default/Bookmarks"   "$HOME/Library/Application Support/Microsoft Edge/Default/Bookmarks"
+  place "$PAYLOAD/browser/safari/Bookmarks.plist"   "$HOME/Library/Safari/Bookmarks.plist"
   [ -f "$MANIFEST/chrome-extension-ids.txt" ] && \
-    log "  Chrome extension IDs are listed in manifest/chrome-extension-ids.txt (reinstall via sign-in or the Web Store)."
+    log "  Chrome extension IDs are in manifest/chrome-extension-ids.txt (reinstall via sign-in or the Web Store)."
+  return 0
 }
 
 # ----------------------------------------------------------------------------
@@ -294,53 +465,162 @@ phase_fonts() {
   section "Fonts"
   [ -d "$PAYLOAD/fonts/Fonts" ] || { log "No fonts captured; skipping."; return 0; }
   confirm "Install captured user fonts?" || { log "Skipped."; return 0; }
-  mkdir -p "$HOME/Library/Fonts"
-  local f
-  for f in "$PAYLOAD"/fonts/Fonts/*; do
-    [ -e "$f" ] && backup_then_copy "$f" "$HOME/Library/Fonts/$(basename "$f")"
-  done
+  place "$PAYLOAD/fonts/Fonts" "$HOME/Library/Fonts"
 }
 
 # ----------------------------------------------------------------------------
-# PHASE: secrets (mount encrypted DMG, restore, fix permissions)
+# PHASE: extras (IDE settings and anything listed in capture-extra-paths.txt)
 # ----------------------------------------------------------------------------
-phase_secrets() {
-  should_run secrets || return 0
-  section "Secrets (encrypted bundle)"
-  local dmg="$SECRETS_DIR/secrets.dmg"
-  [ -f "$dmg" ] || { log "No secrets bundle found; skipping."; return 0; }
-  confirm "Mount the encrypted secrets bundle and restore keys/credentials?" || { log "Skipped."; return 0; }
+phase_extras() {
+  should_run extras || return 0
+  section "Extra settings (Xcode, JetBrains, build tools, your own paths)"
+  [ -d "$PAYLOAD/extra" ] || { log "No extra settings captured; skipping."; return 0; }
+  confirm "Restore the extra captured settings into your home folder?" || { log "Skipped."; return 0; }
+  place "$PAYLOAD/extra" "$HOME"
+}
 
-  if [ "$DRY_RUN" = "1" ]; then
-    log "  DRY: would mount $dmg and copy SSH/GPG/credentials into \$HOME, then fix permissions."
-    return 0
+# ----------------------------------------------------------------------------
+# PHASE: language toolchains (read back from manifest/toolchains/)
+# ----------------------------------------------------------------------------
+# tc_install LABEL ITEM... : run the remaining args, count a failure as a warning.
+tc_run() {
+  local label="$1"; shift
+  if "$@" >>"$LOG" 2>&1; then log "  + $label"; return 0; fi
+  warn "could not install $label (see $LOG)"
+  return 1
+}
+
+find_nvm_sh() {
+  local d p
+  for d in "${NVM_DIR:-}" "$HOME/.nvm"; do
+    [ -n "$d" ] && [ -s "$d/nvm.sh" ] && { printf '%s\n' "$d/nvm.sh"; return 0; }
+  done
+  if has_cmd brew; then
+    p="$(brew --prefix nvm 2>/dev/null)"
+    [ -n "$p" ] && [ -s "$p/nvm.sh" ] && { printf '%s\n' "$p/nvm.sh"; return 0; }
+  fi
+  return 1
+}
+
+# tc_list FILE -> the non-empty, non-comment lines of a toolchain list.
+tc_list() { [ -s "$1" ] && grep -vE '^[[:space:]]*(#|$)' "$1"; }
+
+phase_toolchains() {
+  should_run toolchains || return 0
+  section "Language toolchains"
+  local t="$MANIFEST/toolchains" any=0 f
+  for f in nvm-node pyenv rbenv npm-global pipx cargo asdf-plugins; do
+    [ -s "$t/$f.txt" ] && any=1
+  done
+  [ "$any" = "1" ] || { log "No toolchain lists captured; skipping."; return 0; }
+  confirm "Reinstall the captured language toolchains (node, python, ruby, global packages)?" || { log "Skipped."; return 0; }
+  brew_env
+
+  local v nvmsh have missing
+
+  # Node via nvm
+  if [ -s "$t/nvm-node.txt" ]; then
+    if nvmsh="$(find_nvm_sh)"; then
+      while IFS= read -r v; do
+        if [ "$PLAN" = "1" ]; then plan_line "NODE" "v$v via nvm"; continue; fi
+        # shellcheck disable=SC2016
+        tc_run "node v$v (nvm)" /bin/bash -c '. "$1" && nvm install "$2"' _ "$nvmsh" "$v"
+      done < <(tc_list "$t/nvm-node.txt")
+      if [ -s "$t/nvm-default.txt" ] && [ "$PLAN" != "1" ]; then
+        v="$(cat "$t/nvm-default.txt")"
+        # shellcheck disable=SC2016
+        /bin/bash -c '. "$1" && nvm alias default "$2"' _ "$nvmsh" "$v" >>"$LOG" 2>&1 && log "  + nvm default = $v"
+      fi
+    else
+      warn "node versions were captured but nvm is not installed. Install nvm (brew install nvm), then: migrate restore --only toolchains"
+    fi
   fi
 
-  printf 'Passphrase for secrets bundle: '
-  stty -echo 2>/dev/null; local pw; read -r pw; stty echo 2>/dev/null; printf '\n'
-
-  local mnt="/Volumes/MigrationSecrets"
-  if ! printf '%s' "$pw" | hdiutil attach "$dmg" -stdinpass -mountpoint "$mnt" -nobrowse >>"$LOG" 2>&1; then
-    warn "  Could not mount the bundle (wrong passphrase?). Aborting secrets phase."
-    return 1
-  fi
-
-  log "  Mounted. Copying secret material into your home folder..."
-  # The bundle preserves paths relative to the old home (e.g. .ssh, .gnupg, .aws).
-  local item base
-  for item in "$mnt"/.* "$mnt"/*; do
-    base="$(basename "$item")"
-    case "$base" in .|..) continue;; esac
-    [ -e "$item" ] || continue
-    backup_then_copy "$item" "$HOME/$base"
+  # Python / Ruby via pyenv / rbenv
+  local tool
+  for tool in pyenv rbenv; do
+    [ -s "$t/$tool.txt" ] || continue
+    if ! has_cmd "$tool"; then
+      warn "$tool versions were captured but $tool is not installed (brew install $tool), then: migrate restore --only toolchains"
+      continue
+    fi
+    while IFS= read -r v; do
+      if [ "$PLAN" = "1" ]; then plan_line "${tool%env}" "$v via $tool"; continue; fi
+      tc_run "$tool $v" "$tool" install -s "$v"
+    done < <(tc_list "$t/$tool.txt")
   done
 
-  hdiutil detach "$mnt" >>"$LOG" 2>&1 || warn "  Could not detach $mnt; eject it manually."
+  # npm globals
+  if [ -s "$t/npm-global.txt" ]; then
+    if has_cmd npm; then
+      have="$(npm ls -g --depth=0 --parseable 2>/dev/null | sed 's#.*/node_modules/##')"
+      missing=""
+      while IFS= read -r v; do
+        printf '%s\n' "$have" | grep -qxF "$v" || missing="$missing $v"
+      done < <(tc_list "$t/npm-global.txt")
+      if [ -z "$missing" ]; then log "  npm global packages: all present"
+      elif [ "$PLAN" = "1" ]; then plan_line "NPM" "install -g$missing"
+      else
+        # shellcheck disable=SC2086
+        tc_run "npm global packages:$missing" npm install -g $missing
+      fi
+    else
+      warn "npm global packages were captured but npm is not installed (install node first), then: migrate restore --only toolchains"
+    fi
+  fi
 
-  log "  Fixing permissions..."
+  # pipx
+  if [ -s "$t/pipx.txt" ]; then
+    if has_cmd pipx; then
+      have="$(pipx list --short 2>/dev/null | awk '{print $1}')"
+      while IFS= read -r v; do
+        printf '%s\n' "$have" | grep -qxF "$v" && continue
+        if [ "$PLAN" = "1" ]; then plan_line "PIPX" "$v"; continue; fi
+        tc_run "pipx $v" pipx install "$v"
+      done < <(tc_list "$t/pipx.txt")
+    else
+      warn "pipx tools were captured but pipx is not installed (brew install pipx), then: migrate restore --only toolchains"
+    fi
+  fi
+
+  # cargo (compiles from source: slow, so it is reported clearly)
+  if [ -s "$t/cargo.txt" ]; then
+    if has_cmd cargo; then
+      have="$(cargo install --list 2>/dev/null | awk '/^[^ ]/ {print $1}')"
+      while IFS= read -r v; do
+        printf '%s\n' "$have" | grep -qxF "$v" && continue
+        if [ "$PLAN" = "1" ]; then plan_line "CARGO" "$v (compiles from source)"; continue; fi
+        tc_run "cargo $v (compiling, this can be slow)" cargo install "$v"
+      done < <(tc_list "$t/cargo.txt")
+    else
+      warn "cargo installs were captured but cargo is not installed (install rustup), then: migrate restore --only toolchains"
+    fi
+  fi
+
+  # asdf: plugins only; versions come from ~/.tool-versions (run: asdf install)
+  if [ -s "$t/asdf-plugins.txt" ]; then
+    if has_cmd asdf; then
+      have="$(asdf plugin list 2>/dev/null)"
+      while IFS= read -r v; do
+        printf '%s\n' "$have" | grep -qxF "$v" && continue
+        if [ "$PLAN" = "1" ]; then plan_line "ASDF" "plugin $v"; continue; fi
+        tc_run "asdf plugin $v" asdf plugin add "$v"
+      done < <(tc_list "$t/asdf-plugins.txt")
+      [ "$PLAN" = "1" ] || log "  asdf plugins added. Run 'asdf install' in your home folder to fetch the versions in ~/.tool-versions."
+    else
+      warn "asdf plugins were captured but asdf is not installed (brew install asdf), then: migrate restore --only toolchains"
+    fi
+  fi
+  return 0
+}
+
+# ----------------------------------------------------------------------------
+# PHASE: secrets (open the encrypted bundle privately, restore, fix permissions)
+# ----------------------------------------------------------------------------
+fix_secret_permissions() {
   if [ -d "$HOME/.ssh" ]; then
     chmod 700 "$HOME/.ssh"
-    find "$HOME/.ssh" -type f ! -name '*.pub' -exec chmod 600 {} \; 2>/dev/null
+    find "$HOME/.ssh" -type f ! -name '*.pub' ! -name 'known_hosts*' -exec chmod 600 {} \; 2>/dev/null
     find "$HOME/.ssh" -type f -name '*.pub' -exec chmod 644 {} \; 2>/dev/null
   fi
   if [ -d "$HOME/.gnupg" ]; then
@@ -348,8 +628,75 @@ phase_secrets() {
     find "$HOME/.gnupg" -type d -exec chmod 700 {} \; 2>/dev/null
     find "$HOME/.gnupg" -type f -exec chmod 600 {} \; 2>/dev/null
   fi
-  [ -f "$HOME/.netrc" ] && chmod 600 "$HOME/.netrc"
-  log "  Secrets restored. Verify with: ssh-add -l   and   gpg --list-secret-keys"
+  local f
+  for f in .netrc .git-credentials .npmrc .pypirc; do
+    [ -f "$HOME/$f" ] && chmod 600 "$HOME/$f"
+  done
+  [ -d "$HOME/.aws" ] && chmod 700 "$HOME/.aws" && [ -f "$HOME/.aws/credentials" ] && chmod 600 "$HOME/.aws/credentials"
+  return 0
+}
+
+phase_secrets() {
+  should_run secrets || return 0
+  section "Secrets (encrypted bundle)"
+  local dmg="$SECRETS_DIR/secrets.dmg"
+  if [ ! -f "$dmg" ]; then
+    if grep -q 'encrypted bundle: ok' "$MANIFEST/capture-report.txt" 2>/dev/null; then
+      fail "the capture made an encrypted bundle but $dmg is missing. Copy the whole data folder (including secrets/) and try again."
+    else
+      log "No secrets bundle found; skipping."
+    fi
+    return 0
+  fi
+  if [ "$PLAN" = "1" ]; then
+    plan_line "SECRETS" "encrypted bundle $(human_size "$dmg"); you will be asked for its passphrase; its contents are listed only after it is opened"
+    return 0
+  fi
+  confirm "Open the encrypted secrets bundle and restore keys/credentials?" || { log "Skipped."; return 0; }
+  if ! has_cmd hdiutil; then
+    fail "hdiutil is not available (this needs macOS); the secrets bundle was NOT restored"
+    return 1
+  fi
+
+  local mnt pw="" try=0 opened=0 item errs_before="$N_ERROR"
+  make_private_mountpoint mnt || { fail "could not create a private mount point"; return 1; }
+  while [ "$try" -lt 3 ]; do
+    try=$((try + 1))
+    read_secret pw "Passphrase for secrets bundle: " || { fail "no passphrase was provided; secrets NOT restored"; return 1; }
+    if printf '%s' "$pw" | hdiutil attach "$dmg" -stdinpass -readonly -nobrowse -noverify \
+         -noautoopen -mountpoint "$mnt" >>"$LOG" 2>&1; then
+      opened=1; break
+    fi
+    hint "That passphrase did not open the bundle."
+  done
+  pw=""
+  if [ "$opened" -ne 1 ]; then
+    fail "could not open the secrets bundle (wrong passphrase, or the file is damaged). Nothing was restored from it."
+    return 1
+  fi
+
+  log "  Bundle opened. Restoring secret material into your home folder..."
+  ensure_private_dir "$HOME/.ssh"
+  for item in "$mnt"/.[!.]* "$mnt"/*; do
+    [ -e "$item" ] || [ -L "$item" ] || continue
+    is_junk_name "$(basename "$item")" && continue
+    place "$item" "$HOME/$(basename "$item")"
+  done
+
+  if hdiutil detach "$mnt" >>"$LOG" 2>&1 || hdiutil detach -force "$mnt" >>"$LOG" 2>&1; then
+    cleanup_forget_mountpoint "$mnt"
+    rmdir "$mnt" 2>/dev/null
+  else
+    warn "could not detach the bundle; it will be retried on exit"
+  fi
+  log "  Fixing permissions..."
+  fix_secret_permissions
+  if [ "$N_ERROR" -eq "$errs_before" ]; then
+    receipt_write secrets "restored from $dmg"
+    log "  Secrets restored. Verify with: ssh-add -l   and   gpg --list-secret-keys"
+  else
+    fail "some secret files could not be restored (see the errors above)"
+  fi
 }
 
 # ----------------------------------------------------------------------------
@@ -357,27 +704,42 @@ phase_secrets() {
 # ----------------------------------------------------------------------------
 main() {
   log "Migration restore started $(date)"
-  log "Source base: $BASE"
-  [ "$DRY_RUN" = "1" ] && log "*** DRY RUN: no changes will be made ***"
-  log "Backups of overwritten files go to: $BACKUP"
+  log "Data folder: $BASE"
+  if [ ! -d "$BASE" ]; then
+    fail "the data folder does not exist: $BASE (pass --data PATH, or copy it here first)"
+    exit "$EXIT_FAIL"
+  fi
+  if [ ! -d "$PAYLOAD" ] && [ ! -d "$MANIFEST" ]; then
+    fail "nothing to restore: $BASE has no payload/ or manifest/ folder. Run 'migrate capture' on the old Mac first."
+    exit "$EXIT_FAIL"
+  fi
+  if [ "$PLAN" = "1" ]; then
+    log "*** PLAN ONLY: nothing will be changed ***"
+  else
+    log "Anything overwritten is backed up on this Mac, and the run can be undone with: migrate undo"
+  fi
 
-  phase_brew
-  phase_dotfiles
-  phase_config
-  phase_editors
-  phase_apps
-  phase_macos
-  phase_browser
-  phase_fonts
-  phase_secrets
+  for ph in $ALL_PHASES; do
+    "phase_$ph"
+  done
 
-  section "Done"
-  log "Restore complete. Review the manual checklist in RUNBOOK.md:"
-  log "  - Grant Full Disk Access / Accessibility / Screen Recording per app"
-  log "  - Sign into apps and re-enter license keys"
-  log "  - Open a fresh terminal so shell + brew changes take effect"
+  section "Summary"
+  if [ "$PLAN" = "1" ]; then
+    log "Plan: $N_NEW new file(s), $N_CHG changed, $N_SAME already identical, $N_DEF preference domain(s) to import."
+    log "No changes were made. Run again without --plan to apply."
+  else
+    log "Applied: $N_NEW new file(s), $N_CHG changed, $N_SAME already identical, $N_DEF preference domain(s) imported."
+    if [ -n "$RUN_DIR" ]; then
+      log "Overwritten originals and the undo journal: $RUN_DIR"
+      log "Undo this run with: migrate undo"
+    fi
+    log "Result: $(result_word)  ($N_WARN warning(s), $N_ERROR error(s))"
+    log "Manual checklist: Full Disk Access / Accessibility / Screen Recording per app, sign into apps,"
+    log "and open a fresh terminal so shell and brew changes take effect. See docs/RUNBOOK.md."
+  fi
   log "Full log: $LOG"
-  [ "$DRY_RUN" != "1" ] && log "Overwritten originals backed up in: $BACKUP"
+  finish_code
+  exit $?
 }
 
-main "$@"
+main

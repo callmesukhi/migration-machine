@@ -157,12 +157,13 @@
   var CATALOG = [
     { id: "xcode-clt", title: "Xcode Command Line Tools", sub: "git and python3, which every later step relies on.", run: "steps/xcode-clt.sh", val: "/usr/bin/xcode-select -p >/dev/null 2>&1", req: true, tags: ["sudo", "net"], t: 240 },
     { id: "package-manager", title: "Package manager", sub: "Installs Homebrew or MacPorts if it is missing.", run: "steps/package-manager.sh", val: null, req: true, tags: ["sudo", "net"], t: 90 },
-    { id: "secrets", title: "SSH & GPG keys", sub: "Mounts the encrypted bundle; asks for the passphrase once.", run: "steps/secrets.sh", val: "ls $HOME/.ssh/id_* >/dev/null 2>&1", req: false, tags: ["pw"], t: 15 },
+    { id: "secrets", title: "SSH & GPG keys", sub: "Mounts the encrypted bundle; asks for the passphrase once.", run: "steps/secrets.sh", val: 'test -f "$HOME/.migration-machine/receipts/secrets"', req: false, tags: ["pw"], t: 15 },
     { id: "packages", title: "Packages & apps", sub: "brew bundle from your captured Brewfile.", run: "steps/packages.sh", val: "", req: false, tags: ["net"], t: 600 },
     { id: "dotfiles", title: "Dotfiles", sub: "Clones your repo and runs its installer.", run: "steps/dotfiles.sh", val: "test -e $HOME/.config/dotfiles", req: false, tags: ["net"], t: 20 },
     { id: "macos-defaults", title: "macOS system settings", sub: "Re-applies captured defaults (Dock, Finder, keyboard).", run: "steps/macos-defaults.sh", val: "", req: false, tags: [], t: 10 },
     { id: "restore-config", title: "App preferences & config", sub: "Imports plists, editor settings and ~/.config.", run: "steps/restore-config.sh", val: "", req: false, tags: [], t: 30 },
-    { id: "touchid-sudo", title: "TouchID for sudo", sub: "Adds pam_tid to /etc/pam.d/sudo_local.", run: "steps/touchid-sudo.sh", val: "grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null", req: false, tags: ["sudo"], t: 5 }
+    { id: "touchid-sudo", title: "TouchID for sudo", sub: "Adds pam_tid to /etc/pam.d/sudo_local.", run: "steps/touchid-sudo.sh", val: "grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null", req: false, tags: ["sudo"], t: 5 },
+    { id: "toolchains", title: "Language toolchains", sub: "Reinstalls node, python and ruby versions and global tools.", run: "steps/toolchains.sh", val: "", req: false, tags: ["net"], t: 120 }
   ];
   var state = { pm: "brew", name: "local-mymac", repo: "git@github.com:you/dotfiles.git", pkg: "", data: "~/Sync/migration",
     order: CATALOG.map(function (s) { return s.id; }), on: {} };

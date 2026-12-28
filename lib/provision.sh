@@ -19,6 +19,10 @@
 # used as-is; one from anywhere else is refused unless you pass --trust, so
 # read it first.
 #
+# Exit codes: 0 everything worked | 1 a required step failed | 2 bad usage or an
+# unsafe manifest was refused | 3 finished, but an optional step failed or a step
+# reported warnings. A step script exits 0 (ok), 3 (ok with warnings) or other (failed).
+#
 set -o pipefail
 
 # ----------------------------------------------------------------------------
@@ -173,6 +177,8 @@ ui_init "${S_TITLE[@]}"
 
 fails=0
 failed_list=""
+warns=0
+warned_list=""
 ran=0
 skipped=0
 
@@ -183,7 +189,7 @@ abort() {
 }
 
 print_summary() {
-  info "Summary: ran=$ran skipped=$skipped failed=$fails [$failed_list ]"
+  info "Summary: ran=$ran skipped=$skipped warned=$warns failed=$fails [$failed_list ]"
 }
 
 i=0
@@ -218,13 +224,18 @@ while [ "$i" -lt "$n" ]; do
   info "step $id: running $run"
   STEP_ID="$id" /bin/bash "$KIT_DIR/$run" 2>&1 | tee -a "$MIGRATE_LOG"
   step_rc=${PIPESTATUS[0]}
-  if [ "$step_rc" -eq 0 ]; then
+  # A step exits 0 (ok), 3 (ok, with warnings to review) or anything else (failed).
+  if [ "$step_rc" -eq 0 ] || [ "$step_rc" -eq 3 ]; then
     ran=$((ran + 1))
     if [ -n "$val" ] && ! validate "$val"; then
       ui_step_end "$idx" warn "Ran, but did not validate"
       warn "step $id ran but validation still fails"
       failed_list="$failed_list $id"; fails=$((fails + 1))
       [ "$req" = "1" ] && abort "$title"
+    elif [ "$step_rc" -eq 3 ]; then
+      ui_step_end "$idx" warn "Done, with warnings"
+      warn "step $id finished with warnings"
+      warned_list="$warned_list $id"; warns=$((warns + 1))
     else
       ui_step_end "$idx" success "Done"
     fi
@@ -240,10 +251,13 @@ while [ "$i" -lt "$n" ]; do
   fi
 done
 
-if [ "$fails" -eq 0 ]; then
+# Exit 0 only when every step really worked; 3 when it finished but something
+# needs your attention (an optional step failed, or a step reported warnings).
+if [ "$fails" -eq 0 ] && [ "$warns" -eq 0 ]; then
   ui_finish "All done. Open a fresh terminal, then finish the manual checklist in the README."
-else
-  ui_finish "Finished with $fails issue(s):$failed_list . See log: $MIGRATE_LOG"
+  print_summary
+  exit 0
 fi
+ui_finish "Finished with $((fails + warns)) item(s) to review:$failed_list$warned_list . See log: $MIGRATE_LOG"
 print_summary
-exit 0
+exit 3

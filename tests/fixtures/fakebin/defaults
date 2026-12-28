@@ -1,0 +1,23 @@
+#!/bin/bash
+# Fake `defaults` for the lifecycle tests. The real one talks to the logged-in
+# user's preferences daemon and ignores $HOME, so a test that used it would change
+# the real Mac's settings. This one only ever touches files under $FAKE_PREFS.
+d="${FAKE_PREFS:?FAKE_PREFS must point at a throwaway folder}"
+mkdir -p "$d"
+echo "defaults $*" >> "${FAKE_LOG:-/dev/null}"
+
+case "$1" in
+  export)
+    if [ -f "$d/$2.plist" ]; then
+      cp "$d/$2.plist" "$3"
+    else
+      # What the real tool writes for a domain that does not exist: a tiny empty plist.
+      head -c 42 /dev/zero | tr '\0' 'x' > "$3"
+    fi
+    ;;
+  import)  cp "$3" "$d/$2.plist" ;;
+  read)    [ -f "$d/$2.plist" ] ;;
+  delete)  rm -f "$d/$2.plist" ;;
+  domains) ls "$d" | sed 's/\.plist$//' | paste -sd, - ;;
+  *)       exit 1 ;;
+esac

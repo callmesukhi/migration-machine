@@ -8,7 +8,12 @@ case "${CFG_PACKAGEMANAGER:-brew}" in
   brew)
     bf="$BASE/${CFG_BREWFILE:-manifest/Brewfile}"
     if [ ! -f "$bf" ]; then
-      echo "No Brewfile at $bf; nothing to install. (Run capture.sh on the old Mac first.)"
+      if [ -f "$BASE/manifest/brew-version.txt" ]; then
+        echo "ERROR: the old Mac had Homebrew but there is no Brewfile at $bf."
+        echo "Run 'migrate capture' again on the old Mac; packages were NOT installed."
+        exit 1
+      fi
+      echo "No Brewfile at $bf; nothing to install. (Run 'migrate capture' on the old Mac first.)"
       exit 0
     fi
     [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
