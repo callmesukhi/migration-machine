@@ -1268,6 +1268,79 @@ else
   skip "I5 needs macOS (hdiutil)"
 fi
 
+printf '\n== review follow-ups, round 5 ==\n'
+
+# --- J1: a bundle that failed is not "no bundle" --------------------------------
+# A stand-in hdiutil that always fails, so this runs on any OS.
+sandbox j1; seed_home; seed_token
+mkdir -p "$SB/nohd"; printf '#!/bin/sh\necho "hdiutil: create failed (stand-in)" >&2\nexit 1\n' > "$SB/nohd/hdiutil"; chmod +x "$SB/nohd/hdiutil"
+XENV=(PATH="$SB/nohd:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "$GOODIN" capture
+check "J1 a capture whose bundle could not be built fails (exit 1)" rc_is 1
+check "J1 and its report says the bundle failed" file_has "$D/manifest/capture-report.txt" "encrypted bundle: failed"
+check "J1 the credential file is not in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+newhome_for_restore; XENV=()
+run "" restore --yes --only secrets
+check "J1 restoring its secrets fails instead of skipping (exit 1)" rc_is 1
+check "J1 the reason is given" out_has "could not build the encrypted secrets bundle"
+check "J1 restore reports FAILED, not COMPLETE" out_has "Result: FAILED"
+run "" verify
+check "J1 verify names the failed bundle" out_has "could not build the encrypted secrets bundle"
+run "" doctor
+check "J1 doctor names the failed bundle" out_has "could not build the encrypted secrets bundle"
+out="$(env -i HOME="$H" PATH="/usr/bin:/bin" MIGRATION_DATA="$D" MIGRATE_ROOT="$REPO" MIGRATE_STATE_DIR="$S" "$BASH" "$REPO/steps/secrets.sh" 2>&1)"; rc=$?
+check "J1 the provision step fails too (exit 1)" test "$rc" = 1
+check "J1 and says why" bash -c 'printf "%s\n" "$1" | grep -qF "could not build the encrypted secrets bundle"' _ "$out"
+
+# --- K1: an opened bundle whose volume unmounted but whose disk stayed attached ----
+# Seen on a busy Mac: detaching the opened bundle by its mount point failed after the
+# volume had gone, restore warned, and the unlocked disk stayed attached after exit
+# because nothing detached it by disk. The stand-in hdiutil does that on every detach
+# by mount point: it unmounts the volume, leaves the disk, and reports it busy.
+k1_attached() { hdiutil info 2>/dev/null | grep -qF -- "$SB/"; }
+if [ "$MAC" = 1 ]; then
+  sandbox k1; seed_home; seed_token
+  mkdir -p "$SB/hdu"
+  cat > "$SB/hdu/hdiutil" <<'HDU'
+#!/bin/bash
+if [ "$1" = detach ]; then
+  t="${@: -1}"
+  case "$t" in
+    /dev/*) ;;
+    *) /usr/sbin/diskutil unmount "$t" >/dev/null 2>&1 && echo "unmounted $t" >> "$HDU_LOG"
+       echo "hdiutil: couldn't eject \"disk\" - Resource busy" >&2; exit 16 ;;
+  esac
+fi
+exec /usr/bin/hdiutil "$@"
+HDU
+  chmod +x "$SB/hdu/hdiutil"
+  XENV=(PATH="$SB/hdu:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HDU_LOG="$SB/hdu.log")
+  run "$GOODIN" capture
+  check "K1 capture keeps its checked bundle (exit 3)" rc_is 3
+  check "K1 the stand-in really unmounted the checked bundle and reported it busy" file_has "$SB/hdu.log" "unmounted"
+  check "K1 capture leaves nothing of it attached" bash -c '! hdiutil info 2>/dev/null | grep -qF -- "$1"' _ "$SB/"
+  newhome_for_restore; XENV=(PATH="$SB/hdu:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HDU_LOG="$SB/hdu.log")
+  : > "$SB/hdu.log"
+  run "$PASS1\n" restore --yes --only secrets
+  check "K1 the stand-in really left the opened bundle's disk attached" file_has "$SB/hdu.log" "unmounted"
+  check "K1 restore ejects the disk and completes (exit 0)" rc_is 0
+  check "K1 the secrets were restored" file_has "$H/.ssh/id_ed25519" "BEGIN OPENSSH"
+  check "K1 restore leaves nothing of the bundle attached" bash -c '! hdiutil info 2>/dev/null | grep -qF -- "$1"' _ "$SB/"
+  run "$PASS1\n" verify --secrets
+  check "K1 verify --secrets opens the bundle" out_has "passphrase opened the bundle"
+  check "K1 and does not warn that it stayed open" bash -c '! printf "%s\n" "$1" | grep -qF "could not detach"' _ "$OUT"
+  check "K1 verify leaves nothing of it attached" bash -c '! hdiutil info 2>/dev/null | grep -qF -- "$1"' _ "$SB/"
+  XENV=()
+  # Never leave a test image attached on the machine running the tests.
+  if k1_attached; then
+    hdiutil info 2>/dev/null | awk -v sb="$SB/" '/^image-path/ {ip = $0; seen = 0; next}
+      !seen && index(ip, sb) && $1 ~ /^\/dev\/disk[0-9]+$/ {print $1; seen = 1}' |
+      while read -r dev; do hdiutil detach -force "$dev" >/dev/null 2>&1; done
+  fi
+else
+  skip "K1 needs macOS (hdiutil)"
+fi
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do

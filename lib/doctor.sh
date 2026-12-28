@@ -175,7 +175,11 @@ doctor_secrets() {
     elif receipt_has secrets; then check_warn "this Mac's secrets receipt ($(cut -d' ' -f1 "$(receipt_dir)/secrets")) is for a different encrypted bundle than the one in this data folder, so this one has not been restored. Run: migrate restore --only secrets"
     else check_warn "an encrypted secrets bundle was captured but has not been restored. Run: migrate restore --only secrets"; fi
   else
-    check_info "no encrypted secrets bundle in the data folder"
+    case "$(bundle_state "$MANIFEST")" in
+      ok)     check_fail "the capture made an encrypted bundle but secrets/secrets.dmg is not in the data folder: copy the whole folder, including secrets/" ;;
+      failed) check_fail "$(bundle_failed_reason "$MANIFEST")" ;;
+      *)      check_info "no encrypted secrets bundle in the data folder" ;;
+    esac
   fi
 
   if [ -d "$HOME/.ssh" ]; then

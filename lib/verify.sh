@@ -137,11 +137,11 @@ check_content() {
 check_bundle() {
   local dmg="$SECRETS_DIR/secrets.dmg" mnt n arc=0
   if [ ! -f "$dmg" ]; then
-    if grep -q 'encrypted bundle: ok' "$MANIFEST/capture-report.txt" 2>/dev/null; then
-      check_fail "the capture made an encrypted bundle but secrets/secrets.dmg is missing: copy the whole folder, including secrets/"
-    else
-      check_info "no encrypted secrets bundle (none was made)"
-    fi
+    case "$(bundle_state "$MANIFEST")" in
+      ok)     check_fail "the capture made an encrypted bundle but secrets/secrets.dmg is missing: copy the whole folder, including secrets/" ;;
+      failed) check_fail "$(bundle_failed_reason "$MANIFEST")" ;;
+      *)      check_info "no encrypted secrets bundle (none was made)" ;;
+    esac
     return
   fi
   if [ ! -s "$dmg" ]; then check_fail "secrets/secrets.dmg is empty"; return; fi

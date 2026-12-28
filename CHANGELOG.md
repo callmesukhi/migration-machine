@@ -159,6 +159,16 @@ All notable changes to this project are documented here. The format is based on
   it exited. Capture now detaches the new image before checking it and asks again, says
   "could not confirm" when hdiutil never answers, and its exit cleanup detaches the
   image whatever happened.
+- A capture whose encrypted bundle failed still publishes the rest of the data folder,
+  and restore treated the missing bundle as "none was made": `restore --only secrets`
+  skipped the step and reported COMPLETE while the keys and withheld credential files
+  were never carried. Restore, `verify`, `doctor` and the provision step now tell a
+  failed bundle apart from an absent one and report it as a failure.
+- On a busy Mac, closing the opened secrets bundle could unmount its volume but leave its
+  disk, already unlocked, attached. Restore then warned, and since the bundle was only
+  ever detached by mount point, it stayed attached after the command ended. Restore,
+  `verify --secrets` and capture's own check now remember which disk the bundle opened
+  as and eject that disk too, while it is still the same image.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

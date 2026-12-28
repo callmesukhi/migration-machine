@@ -196,6 +196,7 @@
     ["Home", "Page", "./"],
     ["A file is missing from capture (Full Disk Access)", "Fix", "docs#troubleshooting"],
     ["restore says the data folder is incomplete or changed", "Fix", "docs#troubleshooting"],
+    ["The capture could not build the encrypted secrets bundle", "Fix", "docs#troubleshooting"],
     ["undo kept a file I edited", "Fix", "docs#troubleshooting"],
     ["undo kept a preference domain (a later restore)", "Fix", "docs#troubleshooting"],
     ["An app ignored its restored preferences", "Fix", "docs#troubleshooting"],

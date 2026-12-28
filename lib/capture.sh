@@ -662,8 +662,7 @@ verify_bundle() {
   local dmg="$1" src="$2" pass="$3" mnt out rc=0
   make_private_mountpoint mnt || { fail "could not create a mount point to verify the bundle"; return 1; }
   cleanup_image "$dmg"
-  if ! printf '%s' "$pass" | hdiutil attach "$dmg" -stdinpass -readonly -nobrowse -noverify \
-        -noautoopen -mountpoint "$mnt" >>"$LOG" 2>&1; then
+  if ! mount_bundle "$dmg" "$mnt" "$pass"; then
     eject_image "$dmg"
     fail "the encrypted bundle was created but could not be re-opened to verify it"
     return 1
@@ -671,10 +670,7 @@ verify_bundle() {
   cleanup_forget_image "$dmg"
   out="$(diff -rq -x .fseventsd -x .Spotlight-V100 -x .Trashes -x .DS_Store -x .TemporaryItems \
            -x .DocumentRevisions-V100 -x .VolumeIcon.icns "$src" "$mnt" 2>&1)" || rc=$?
-  if hdiutil detach "$mnt" >>"$LOG" 2>&1 || hdiutil detach -force "$mnt" >>"$LOG" 2>&1; then
-    cleanup_forget_mountpoint "$mnt"
-    rmdir "$mnt" 2>/dev/null
-  fi
+  detach_bundle "$mnt" || warn "could not detach the bundle after checking it; it will be retried on exit"
   if [ "$rc" -ne 0 ]; then
     fail "the encrypted bundle does not match what went into it:"
     printf '%s\n' "$out" | head -5 | tee -a "$LOG" >&2

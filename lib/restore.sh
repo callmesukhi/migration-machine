@@ -745,11 +745,11 @@ phase_secrets() {
   section "Secrets (encrypted bundle)"
   local dmg="$SECRETS_DIR/secrets.dmg"
   if [ ! -f "$dmg" ]; then
-    if grep -q 'encrypted bundle: ok' "$MANIFEST/capture-report.txt" 2>/dev/null; then
-      fail "the capture made an encrypted bundle but $dmg is missing. Copy the whole data folder (including secrets/) and try again."
-    else
-      log "No secrets bundle found; skipping."
-    fi
+    case "$(bundle_state "$MANIFEST")" in
+      ok)     fail "the capture made an encrypted bundle but $dmg is missing. Copy the whole data folder (including secrets/) and try again." ;;
+      failed) fail "$(bundle_failed_reason "$MANIFEST")" ;;
+      *)      log "No secrets bundle found; skipping." ;;
+    esac
     return 0
   fi
   if [ "$PLAN" = "1" ]; then

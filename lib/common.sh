@@ -146,6 +146,10 @@ _tty_restore() {
 cleanup_all() {
   local i m d
   _tty_restore
+  # Bundles still open are closed by mount point and by disk (see detach_bundle).
+  for d in ${_OPEN_BUNDLES[@]+"${_OPEN_BUNDLES[@]}"}; do
+    detach_bundle "${d%%"$TAB"*}"
+  done
   # Detach first, then remove. A mountpoint is only ever rmdir'd, never rm -rf'd:
   # if a detach failed, deleting the folder would delete what is mounted on it.
   i=${#_CLEAN_MOUNTS[@]}
@@ -295,8 +299,7 @@ attach_bundle() {
   while [ "$_ab_try" -lt 3 ]; do
     _ab_try=$((_ab_try + 1))
     read_secret _ab_pw "Passphrase for secrets bundle: " || return 1
-    if printf '%s' "$_ab_pw" | hdiutil attach "$_ab_dmg" -stdinpass -readonly -nobrowse -noverify \
-         -noautoopen -mountpoint "$_ab_dir" >>"$LOG" 2>&1; then
+    if mount_bundle "$_ab_dmg" "$_ab_dir" "$_ab_pw"; then
       _ab_pw=""
       cleanup_forget_image "$_ab_dmg"
       printf -v "$_ab_var" '%s' "$_ab_dir"
@@ -309,14 +312,68 @@ attach_bundle() {
   return 2
 }
 
-# detach_bundle MNT -> detach and remove the private mount point.
-detach_bundle() {
-  if hdiutil detach "$1" >>"$LOG" 2>&1 || hdiutil detach -force "$1" >>"$LOG" 2>&1; then
-    cleanup_forget_mountpoint "$1"
-    rmdir "$1" 2>/dev/null
-    return 0
-  fi
+# Bundles this run opened, one "mountpoint<TAB>disk<TAB>image" entry each.
+_OPEN_BUNDLES=()
+
+# image_disk DMG -> the whole disk (/dev/diskN) DMG is attached as, if it is.
+image_disk() {
+  local want ip dev
+  want="$(canon_path "$1")"
+  while IFS="$TAB" read -r ip dev; do
+    [ -n "$dev" ] || continue
+    if [ "$ip" = "$1" ] || [ "$(canon_path "$ip")" = "$want" ]; then printf '%s\n' "$dev"; return 0; fi
+  done <<EOF
+$(hdiutil info 2>/dev/null | awk '
+  /^image-path/ { sub(/^image-path[ ]*:[ ]*/, ""); ip = $0; seen = 0; next }
+  ip != "" && !seen && $1 ~ /^\/dev\/disk[0-9]+$/ { printf "%s\t%s\n", ip, $1; seen = 1 }')
+EOF
   return 1
+}
+
+# mount_bundle DMG MNT PASSPHRASE -> open DMG read-only at MNT and remember which disk
+# it got, so it can still be ejected if its volume goes away without it.
+mount_bundle() {
+  local out dev
+  out="$(printf '%s' "$3" | hdiutil attach "$1" -stdinpass -readonly -nobrowse -noverify \
+           -noautoopen -mountpoint "$2" 2>>"$LOG")" || { printf '%s\n' "$out" >>"$LOG"; return 1; }
+  printf '%s\n' "$out" >>"$LOG"
+  dev="$(printf '%s\n' "$out" | awk '$1 ~ /^\/dev\/disk[0-9]+$/ {print $1; exit}')"
+  [ -n "$dev" ] || dev="$(image_disk "$1")"
+  _OPEN_BUNDLES+=("$2$TAB$dev$TAB$(canon_path "$1")")
+  return 0
+}
+
+# detach_bundle MNT -> close what mount_bundle opened at MNT and remove the mount point.
+# 0 once nothing of it is attached. Detaching by mount point is not enough on its own:
+# on a busy Mac the volume can unmount while its disk, already unlocked, stays attached,
+# and the mount point no longer leads to it. So the disk recorded when it was opened is
+# ejected as well, as long as it is still that same image.
+detach_bundle() {
+  local mnt="$1" e rest dev="" img="" keep=() tries=0 cur log="${LOG:-/dev/null}"
+  for e in ${_OPEN_BUNDLES[@]+"${_OPEN_BUNDLES[@]}"}; do
+    case "$e" in
+      "$mnt$TAB"*) rest="${e#"$mnt$TAB"}"; dev="${rest%%"$TAB"*}"; img="${rest#*"$TAB"}" ;;
+    esac
+  done
+  if ! { hdiutil detach "$mnt" >>"$log" 2>&1 || hdiutil detach -force "$mnt" >>"$log" 2>&1; }; then
+    [ -n "$dev" ] || return 1
+  fi
+  if [ -n "$dev" ]; then
+    while cur="$(image_disk "$img")" && [ "$cur" = "$dev" ]; do
+      [ "$tries" -lt 3 ] || return 1
+      [ "$tries" -eq 0 ] || sleep 1
+      tries=$((tries + 1))
+      hdiutil detach "$dev" >>"$log" 2>&1 || hdiutil detach -force "$dev" >>"$log" 2>&1
+    done
+  fi
+  for e in ${_OPEN_BUNDLES[@]+"${_OPEN_BUNDLES[@]}"}; do
+    case "$e" in "$mnt$TAB"*) ;; *) keep+=("$e") ;; esac
+  done
+  _OPEN_BUNDLES=()
+  for e in ${keep[@]+"${keep[@]}"}; do _OPEN_BUNDLES+=("$e"); done
+  cleanup_forget_mountpoint "$mnt"
+  rmdir "$mnt" 2>/dev/null
+  return 0
 }
 
 # ----------------------------------------------------------------------------
@@ -344,6 +401,22 @@ receipt_write() {
 }
 
 receipt_has() { [ -f "$(receipt_dir)/$1" ]; }
+
+# bundle_state MANIFEST_DIR -> what capture recorded for the encrypted bundle: ok,
+# failed, or none (also for a missing or older report). "failed" is not "none": that
+# capture found keys and credentials it could not carry, and still published the rest.
+bundle_state() {
+  local s
+  s="$(sed -n 's/.*(encrypted bundle: \([a-z]*\)).*/\1/p' "$1/capture-report.txt" 2>/dev/null | head -1)"
+  case "$s" in ok|failed) printf '%s\n' "$s" ;; *) printf 'none\n' ;; esac
+}
+
+# bundle_failed_reason MANIFEST_DIR -> one sentence for a capture whose bundle failed.
+bundle_failed_reason() {
+  local n
+  n="$(sed -n 's/^  secret files: *\([0-9][0-9]*\) (encrypted bundle: failed).*/\1/p' "$1/capture-report.txt" 2>/dev/null | head -1)"
+  printf 'the capture could not build the encrypted secrets bundle, so the %s secret file(s) it found (keys, and credential files kept out of plaintext) are NOT in this data folder. Re-run capture on the old Mac (manifest/capture-report.txt says what failed) and copy the data folder again.\n' "${n:-?}"
+}
 
 # The secrets receipt reads "DATE SHA256 restored from PATH": it names the bundle it
 # came from, so restoring one bundle never vouches for a different one captured

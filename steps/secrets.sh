@@ -33,6 +33,11 @@ if [ ! -f "$dmg" ]; then
     echo "Copy the whole data folder (including secrets/) to this Mac and try again."
     exit 1
   fi
+  if grep -q 'encrypted bundle: failed' "$MIGRATION_DATA/manifest/capture-report.txt" 2>/dev/null; then
+    echo "ERROR: the capture could not build the encrypted secrets bundle, so the keys and credentials it found are NOT in this data folder."
+    echo "Re-run capture on the old Mac (manifest/capture-report.txt says what failed) and copy the data folder again."
+    exit 1
+  fi
   echo "No secrets bundle at $dmg."
   echo "Either run 'migrate capture' on the old Mac, or skip this step if you carry keys another way."
   exit 0
