@@ -37,7 +37,18 @@ shellcheck --severity=warning migrate lib/*.sh steps/*.sh tests/*.sh
 bash tests/check-site.sh
 ```
 
-The engine's control flow (validation skip/confirm, required vs optional, dry-run, `--only`) is the part most worth testing. You can verify it on any Linux or macOS box with fake step scripts.
+The engine's control flow (validation skip/confirm, required vs optional, dry-run, `--only`) is the part most worth testing. You can verify it on any Linux or macOS box with fake step scripts. CI runs the same suite on Linux and on real macOS (Apple silicon and Intel); a few checks (installer checksum, the `osascript` parser) only run on macOS.
+
+## Cutting a release
+
+The one-line installer pins a release and verifies its sha256, so a release needs two extra steps after the tag exists:
+
+1. Tag the release (e.g. `v0.1.1`) and bump `VERSION` in `migrate`, `CHANGELOG.md`, and the Homebrew formula as before.
+2. Compute the tarball hash and update **both** `PINNED_REF` and `PINNED_SHA256` at the top of `site/install.sh`:
+   ```bash
+   curl -fsSL https://github.com/callmesukhi/migration-machine/archive/v0.1.1.tar.gz | shasum -a 256
+   ```
+   The installer is served from the site, so it takes effect when the site is deployed. Until then, users keep getting the previous verified release.
 
 ## Commit and PR
 

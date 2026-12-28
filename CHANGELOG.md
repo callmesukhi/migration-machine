@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+- The installer (`site/install.sh`) now installs a pinned release instead of the
+  moving `main` branch and verifies its sha256 before extracting anything. A
+  mismatch installs nothing. Custom refs still work via
+  `MIGRATION_MACHINE_REF`, with a warning unless `MIGRATION_MACHINE_SHA256` is set.
+- Manifest safety: a step's `run` must be a relative script inside the install
+  folder (no absolute paths, `..`, or symlinks that escape), and every step is
+  checked before any step runs. Config keys must be plain names, and a newline in
+  a config value can no longer inject an extra environment variable.
+- A manifest from outside the install or data folder is refused unless you pass
+  `--trust` (or set `MIGRATE_TRUST=1`), including for `--dry-run`.
+
+### Changed
+- CI now runs the engine tests on real macOS (Apple silicon and Intel, system
+  bash 3.2), dry-runs both shipped manifests there, and shellchecks `site/install.sh`.
+
+### Added
+- Tests for the new safety checks, installer checksum verification, and that the
+  `osascript` and `python3` manifest parsers agree.
+- Redesigned project site (see `site/`).
+
 ## [0.1.0] - 2026-05-27
 
 First tagged release.

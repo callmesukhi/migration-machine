@@ -40,15 +40,17 @@ less install.sh
 bash install.sh
 ```
 
+The installer downloads a **pinned release** (not the moving `main` branch) and checks it against a built-in sha256 before extracting or running anything. If the download doesn't match, nothing is installed. To install something else, set `MIGRATION_MACHINE_REF` (a tag, branch, or commit); add `MIGRATION_MACHINE_SHA256` to keep the check, otherwise the installer warns that the download is unverified.
+
 The hands-on path below is unchanged for anyone who would rather drive it from the command line.
 
 ## Status &amp; testing
 
 Early (`0.1.x`). Use it with eyes open.
 
-What is tested: the engine's control flow is covered by `tests/run.sh` and runs in CI on every push (manifest parsing, validation skip/confirm, dry-run, `--only`, optional vs. required failure, abort). This logic is OS-independent, so the tests run on Linux.
+What is tested: `tests/run.sh` runs in CI on every push and pull request, on Linux and on real macOS (Apple silicon and Intel, with the system bash 3.2 that Macs actually ship). It covers the engine's control flow (manifest parsing, validation skip/confirm, dry-run, `--only`, optional vs. required failure, abort), the manifest safety checks (step scripts can't escape the install folder, bad config keys are rejected, manifests from outside the install or data folder need `--trust`), the installer's checksum verification, and that the `osascript` JSON parser used on a bare Mac gives the same result as the `python3` one. CI also does a `--dry-run` of both shipped manifests on macOS.
 
-What is NOT yet verified: the macOS-specific commands have conventional implementations but have not been exercised on real hardware end to end. That includes the Xcode CLT install, Homebrew/MacPorts install, `hdiutil` encrypt/mount of the secrets bundle, `defaults` import, the `pam_tid` sudo edit, and the swiftDialog UI. Always run `--dry-run` first and treat your first real run as a rehearsal on a spare Mac or VM.
+What is NOT yet verified: the macOS-specific commands that change your system have conventional implementations but have not been exercised on real hardware end to end. That includes the Xcode CLT install, Homebrew/MacPorts install, `hdiutil` encrypt/mount of the secrets bundle, `defaults` import, the `pam_tid` sudo edit, and the swiftDialog UI. Always run `--dry-run` first and treat your first real run as a rehearsal on a spare Mac or VM.
 
 Tested on (verified end to end):
 

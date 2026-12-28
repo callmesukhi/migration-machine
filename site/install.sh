@@ -12,22 +12,57 @@
 #   less install.sh
 #   bash install.sh
 #
+# By default it installs a PINNED release and refuses to continue unless the
+# download matches the sha256 recorded below, so a changed or tampered archive
+# is rejected before anything is extracted or run.
+#
 # Overrides (optional):
-#   MIGRATION_MACHINE_REF=v0.1.0   # branch or tag to install (default: main)
-#   MIGRATION_MACHINE_HOME=DIR     # where to install (default: ~/.migration-machine)
-#   MM_NO_LAUNCH=1                 # download only, do not start the wizard
+#   MIGRATION_MACHINE_REF=v0.1.0      # branch, tag, or commit to install
+#                                     # (default: the pinned release below)
+#   MIGRATION_MACHINE_SHA256=HASH     # expected sha256 of that archive; with a
+#                                     # custom ref, set this to keep verification
+#   MIGRATION_MACHINE_HOME=DIR        # where to install (default: ~/.migration-machine)
+#   MIGRATION_MACHINE_TARBALL_URL=URL # download from a mirror or local file:// URL
+#   MM_NO_LAUNCH=1                    # download only, do not start the wizard
 #
 set -eu
 
 REPO="callmesukhi/migration-machine"
-REF="${MIGRATION_MACHINE_REF:-main}"
+
+# Pinned release. Bump BOTH lines when cutting a release (see CONTRIBUTING.md):
+#   curl -fsSL https://github.com/callmesukhi/migration-machine/archive/<tag>.tar.gz | shasum -a 256
+PINNED_REF="v0.1.0"
+PINNED_SHA256="113e9f2eb0eea5c4cd50e76ff03a4d4ca5fe6c61802837968addc213a3237421"
+
+REF="${MIGRATION_MACHINE_REF:-$PINNED_REF}"
 DEST="${MIGRATION_MACHINE_HOME:-$HOME/.migration-machine}"
 # GitHub's bare archive endpoint resolves a branch, tag, or commit SHA, so we
 # do not have to guess what kind of ref MIGRATION_MACHINE_REF is.
-TARBALL="https://github.com/$REPO/archive/$REF.tar.gz"
+TARBALL="${MIGRATION_MACHINE_TARBALL_URL:-https://github.com/$REPO/archive/$REF.tar.gz}"
+
+# Which checksum (if any) must the download match?
+if [ -n "${MIGRATION_MACHINE_SHA256:-}" ]; then
+  EXPECTED_SHA="$MIGRATION_MACHINE_SHA256"
+elif [ "$REF" = "$PINNED_REF" ]; then
+  EXPECTED_SHA="$PINNED_SHA256"
+else
+  EXPECTED_SHA=""
+fi
 
 say() { printf '\033[1m>_\033[0m %s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# Print the sha256 of a file (macOS ships shasum; many Linux systems sha256sum).
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{ print $1 }'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print $1 }'
+  else
+    return 1
+  fi
+}
 
 # Remove temp/staging on exit. If a swap was interrupted after the old install
 # was moved aside, restore it so the user is never left with nothing.
@@ -49,6 +84,18 @@ say "Downloading migration-machine ($REF) into $DEST"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/migration-machine.XXXXXX")" || die "could not create a temporary directory."
 trap cleanup EXIT
 curl -fsSL "$TARBALL" -o "$tmp/mm.tar.gz" || die "download failed: $TARBALL"
+
+# Verify BEFORE extracting or touching the install folder.
+if [ -n "$EXPECTED_SHA" ]; then
+  EXPECTED_SHA="$(printf '%s' "$EXPECTED_SHA" | tr 'A-F' 'a-f')"
+  ACTUAL_SHA="$(sha256_of "$tmp/mm.tar.gz")" || die "neither shasum nor sha256sum is available, so the download cannot be verified."
+  if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+    die "checksum mismatch for $REF (expected $EXPECTED_SHA, got $ACTUAL_SHA). Nothing was installed."
+  fi
+  say "Verified sha256 $(printf '%s' "$ACTUAL_SHA" | cut -c1-12)... ($REF)"
+else
+  warn "installing '$REF' WITHOUT checksum verification. Set MIGRATION_MACHINE_SHA256 to verify it, or omit MIGRATION_MACHINE_REF to install the pinned release ($PINNED_REF)."
+fi
 
 # Refuse dangerous or non-dedicated targets. Canonicalize first so trailing
 # slashes or dot segments ("$HOME/", "$HOME/.", "//") cannot slip past the check.
