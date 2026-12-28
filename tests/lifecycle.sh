@@ -995,6 +995,83 @@ else
   skip "F7-F8 need macOS (hdiutil)"
 fi
 
+printf '\n== review follow-ups, round 2 ==\n'
+
+# --- G1: an ignored credential under a non-ASCII folder name is still found ----
+sandbox g1
+mkrepo intl pushed
+printf 'private/\n' > "$H/code/intl/.gitignore"
+gitq "$H/code/intl" add .gitignore; gitq "$H/code/intl" commit -m ignore; gitq "$H/code/intl" push
+mkdir -p "$H/code/intl/private/配置"
+echo 'TOKEN=SUPERSECRETVALUE' > "$H/code/intl/private/配置/.env"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "G1 a .env under a non-ASCII folder is flagged" out_has "private/配置/.env"
+check "G1 the repository is not reported as safe (exit 3)" rc_is 3
+
+# --- G2: commits kept only by a local tag ------------------------------------
+sandbox g2
+mkrepo tagged pushed
+gitq "$H/code/tagged" checkout --detach
+echo s > "$H/code/tagged/s.txt"; gitq "$H/code/tagged" add s.txt; gitq "$H/code/tagged" commit -m saved
+gitq "$H/code/tagged" tag -a -m save local-save
+gitq "$H/code/tagged" checkout main
+mkrepo released pushed
+gitq "$H/code/released" tag v1.0
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "G2 a commit kept only by a local tag is flagged" out_has "1 commit(s) that only a tag keeps"
+check "G2 the tag is named" out_has "local-save"
+check "G2 a tag on a pushed commit is not flagged" out_lacks "~/code/released"
+
+# --- G4: an identical file that lost its executable bit is restored -----------
+sandbox g4; seed_home
+mkdir -p "$H/bin"; printf '#!/bin/sh\necho hi\n' > "$H/bin/tool"; chmod 755 "$H/bin/tool"
+printf '%s\n' '~/bin/tool' > "$D/capture-extra-paths.txt"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+newhome_for_restore
+mkdir -p "$H/bin"; printf '#!/bin/sh\necho hi\n' > "$H/bin/tool"; chmod 644 "$H/bin/tool"
+run "" restore --plan --only extras
+check "G4 the plan lists the permission change" out_has "(permissions only)"
+run "" restore --yes --only extras
+check "G4 restore makes the tool executable again" test -x "$H/bin/tool"
+run "" restore --plan --only extras
+check "G4 a second plan has nothing to change for it" out_lacks "bin/tool"
+run "" undo --yes
+check "G4 undo puts the old permissions back" test ! -x "$H/bin/tool"
+check "G4 and leaves the contents alone" file_has "$H/bin/tool" "echo hi"
+
+# --- G5: retrying undo does not replay preference rollbacks that already ran ---
+sandbox g5; seed_home
+XENV=(CAPTURE_SECRETS=0); run "" capture
+newhome_for_restore
+run "" restore --yes
+G5RUN="$(basename "$(ls -d "$S"/restores/restore-* | head -1)")"
+check "G5 the restore imported the dock domain" exists "$P/com.apple.dock.plist"
+echo '# my edit' >> "$H/.zshrc"
+run "" undo --yes
+check "G5 the first undo keeps the edited file (exit 3)" rc_is 3
+check "G5 and deletes the domain that did not exist before" absent "$P/com.apple.dock.plist"
+printf '<plist><dict><key>orientation</key><string>left</string></dict></plist>' > "$P/com.apple.dock.plist"
+run "" undo --yes --force "$G5RUN"
+check "G5 the forced retry finishes the edited file" absent "$H/.zshrc"
+check "G5 and leaves the domain the app recreated since" file_has "$P/com.apple.dock.plist" "orientation"
+
+if [ "$MAC" = 1 ] && command -v plutil >/dev/null 2>&1; then
+  # --- G3: verify looks inside binary preference plists ----------------------
+  sandbox g3; seed_home
+  printf '<?xml version="1.0"?><plist version="1.0"><dict><key>GitHubToken</key><string>%s</string></dict></plist>\n' "$FAKE_TOKEN" > "$P/com.googlecode.iterm2.plist"
+  plutil -convert binary1 "$P/com.googlecode.iterm2.plist"
+  XENV=(CAPTURE_SECRETS=0 CAPTURE_SCAN=0); run "" capture
+  check "G3 the binary export was captured in plaintext (scan off)" exists "$D/manifest/app-prefs-com.googlecode.iterm2.plist"
+  run "" verify
+  check "G3 verify flags the binary plist that holds a token (exit 3)" rc_is 3
+  check "G3 and names it" out_has "manifest/app-prefs-com.googlecode.iterm2.plist"
+  check "G3 without saying nothing was found" out_lacks "no credentials found in the plaintext files"
+else
+  skip "G3 needs macOS (plutil)"
+fi
+
 printf '\n== manifests ==\n'
 for m in example-homebrew example-macports; do
   check "M1 $m looks for the receipt in the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/manifests/$m.json"

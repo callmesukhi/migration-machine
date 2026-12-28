@@ -168,9 +168,10 @@ undo_file() {
     osha="$(sha256_of "$b")"
   fi
 
-  # Already back to what it was before the restore.
+  # Already back to what it was before the restore (for a replaced file that includes
+  # the executable bit: a restore may have changed only that).
   if [ "$origin" = "NEW" ] && [ -z "$cur" ]; then N_SAME=$((N_SAME + 1)); return; fi
-  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ]; then N_SAME=$((N_SAME + 1)); return; fi
+  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ] && same_exec "$dest" "$b"; then N_SAME=$((N_SAME + 1)); return; fi
 
   [ -n "$cur" ] && [ "$cur" != "$lsha" ] && edited=1
   if [ "$edited" = "1" ] && [ "$FORCE" != "1" ]; then
@@ -209,8 +210,14 @@ undo_file() {
 }
 
 # undo_pref KIND DOMAIN HAD
+# A domain that an earlier undo of this run already put back is skipped: a retry
+# (undo --force RUN_ID, to finish files that were kept) must not delete or overwrite
+# preferences an app has written since.
 undo_pref() {
-  local kind="$1" domain="$2" had="$3" bp
+  local kind="$1" domain="$2" had="$3" bp done_list="$RUN/undo-prefs.done"
+  if [ -f "$done_list" ] && grep -qxF -- "$domain" "$done_list"; then
+    N_SAME=$((N_SAME + 1)); return
+  fi
   case "$domain" in
     ''|NSGlobalDomain|"Apple Global Domain"|.GlobalPreferences)
       if [ "$had" != "1" ]; then
@@ -226,6 +233,7 @@ undo_pref() {
     if [ "$ACTION" = "dry" ]; then say "PREFS" "$domain" "(put back what it was)"; N_PREFS=$((N_PREFS + 1)); return; fi
     if defaults import "$domain" "$bp" 2>>"$LOG"; then
       say "PREFS" "$domain" "(put back what it was)"; N_PREFS=$((N_PREFS + 1))
+      printf '%s\n' "$domain" >> "$done_list"
       [ "$kind" = "sys" ] && RESTART_UI=1
     else
       fail "could not put back preference domain '$domain'"; N_FAILED=$((N_FAILED + 1))
@@ -234,6 +242,7 @@ undo_pref() {
     if [ "$ACTION" = "dry" ]; then say "PREFS" "$domain" "(did not exist before; would be deleted)"; N_PREFS=$((N_PREFS + 1)); return; fi
     if defaults delete "$domain" 2>>"$LOG"; then
       say "PREFS" "$domain" "(did not exist before; deleted)"; N_PREFS=$((N_PREFS + 1))
+      printf '%s\n' "$domain" >> "$done_list"
       [ "$kind" = "sys" ] && RESTART_UI=1
     else
       fail "could not delete preference domain '$domain'"; N_FAILED=$((N_FAILED + 1))

@@ -595,12 +595,7 @@ scan_and_withhold() {
   [ "$CAPTURE_SCAN" = "1" ] || { log "Credential scan disabled (CAPTURE_SCAN=0)"; return 0; }
   section "Credential scan"
   local f flagged="$STAGE/flagged.txt"
-  list_files_with_secrets "$S_PAYLOAD" "$S_MANIFEST" > "$flagged"
-  # Preference plists are often binary, so convert before looking.
-  while IFS= read -r f; do
-    if plist_has_secret "$f"; then printf '%s\n' "$f" >> "$flagged"; fi
-  done < <(find "$S_PAYLOAD" "$S_MANIFEST" -type f -name '*.plist' 2>/dev/null)
-  LC_ALL=C sort -u "$flagged" -o "$flagged"
+  list_credential_files "$S_PAYLOAD" "$S_MANIFEST" > "$flagged"
 
   if [ ! -s "$flagged" ]; then
     log "  no credentials found in the plaintext files"

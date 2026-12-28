@@ -324,6 +324,13 @@ NL="
 
 has_cmd() { command -v "$1" >/dev/null 2>&1; }
 
+# same_exec A B -> 0 when A and B agree on being executable for this user. A symlink
+# has no mode of its own, so a pair with a symlink in it always agrees.
+same_exec() {
+  if [ -L "$1" ] || [ -L "$2" ]; then return 0; fi
+  if [ -x "$1" ]; then [ -x "$2" ]; else [ ! -x "$2" ]; fi
+}
+
 # npm_read ARGS -> npm for read-only listing: no debug log file under $HOME and no
 # network version check, so capture, plan and doctor leave nothing behind.
 npm_read() { NPM_CONFIG_UPDATE_NOTIFIER=false npm_config_logs_max=0 npm "$@"; }

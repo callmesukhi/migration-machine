@@ -80,7 +80,7 @@ find_repos() {
 
 # audit_repo DIR -> prints findings, one per line (nothing when the repo is safe).
 audit_repo() {
-  local repo="$1" n b c ref secrets
+  local repo="$1" n b c ref secrets tags
   n="$(git -C "$repo" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
   [ "${n:-0}" -gt 0 ] && echo "$n uncommitted file(s)"
 
@@ -111,13 +111,31 @@ audit_repo() {
     fi
   fi
 
+  # Commits that only a local tag keeps (work tagged, then left behind on a detached
+  # HEAD). Tags have no remote-tracking copy, so a tag pushed with `git push --tags`
+  # looks the same from here; the finding says so. One rev-list covers every tag, and
+  # tags are only named one by one when something was found.
+  if c="$(git -C "$repo" rev-list --count --tags --not --remotes --branches 2>/dev/null)"; then
+    if [ "${c:-0}" -gt 0 ]; then
+      tags="$(git -C "$repo" for-each-ref --format='%(refname)' refs/tags 2>/dev/null | while IFS= read -r ref; do
+          n="$(git -C "$repo" rev-list --count "$ref" --not --remotes --branches 2>/dev/null)" || continue
+          [ "${n:-0}" -gt 0 ] && printf '%s\n' "${ref#refs/tags/}"
+        done | head -5 | paste -sd, - | sed 's/,/, /g')"
+      echo "$c commit(s) that only a tag keeps (on no remote branch and no local branch): ${tags:-?}; safe only if those tags were pushed"
+    fi
+  else
+    echo "tags: could not be checked"
+  fi
+
   n="$(git -C "$repo" stash list 2>/dev/null | wc -l | tr -d ' ')"
   [ "${n:-0}" -gt 0 ] && echo "$n stash(es) (stashes are never pushed)"
 
   # Every ignored file is listed (no --directory), so a credential inside an ignored
   # folder such as private/.env is seen. Dependency folders are skipped: they hold
-  # thousands of files with names like .env.example that are not yours.
-  secrets="$(git -C "$repo" ls-files --others --ignored --exclude-standard 2>/dev/null \
+  # thousands of files with names like .env.example that are not yours. -z gives the
+  # raw path: without it git quotes and escapes non-ASCII names ("\351\205\215/.env"),
+  # and the trailing quote would hide the file name from the pattern.
+  secrets="$(git -C "$repo" ls-files -z --others --ignored --exclude-standard 2>/dev/null | tr '\0' '\n' \
     | grep -vE "$DEPENDENCY_DIRS" | grep -E "$SECRET_NAMES" | head -6 | paste -sd, - | sed 's/,/, /g')"
   [ -n "$secrets" ] && echo "git-ignored files that look like secrets (so on no remote): $secrets"
   return 0

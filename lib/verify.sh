@@ -184,7 +184,7 @@ check_plaintext() {
     esac
     n=$((n + 1))
     if [ "$shown" -lt 5 ]; then check_info "looks like a credential: $rel"; shown=$((shown + 1)); fi
-  done < <(list_files_with_secrets "$PAYLOAD" "$MANIFEST" 2>/dev/null)
+  done < <(list_credential_files "$PAYLOAD" "$MANIFEST" 2>/dev/null)
   if [ "$n" -eq 0 ]; then
     check_pass "no credentials found in the plaintext files"
   else

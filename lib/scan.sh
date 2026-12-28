@@ -39,3 +39,16 @@ plist_has_secret() {
   plutil -convert xml1 -o - "$1" 2>/dev/null | tr '\n\t' '  ' \
     | grep -qEIi -e "$SECRET_ERE|$SECRET_ASSIGN_ERE|<key>[^<]*(token|secret|password|api_?key)[^<]*</key>[[:space:]]*<string>[^<]{8,}</string>"
 }
+
+# list_credential_files PATH... -> list_files_with_secrets plus the preference plists
+# that hold a credential. Those are often binary, which the grep above skips, so each
+# one is converted first. Capture and verify both use this, so they agree.
+list_credential_files() {
+  local f
+  {
+    list_files_with_secrets "$@"
+    while IFS= read -r f; do
+      plist_has_secret "$f" && printf '%s\n' "$f"
+    done < <(find "$@" -type f -name '*.plist' 2>/dev/null)
+  } | LC_ALL=C sort -u
+}

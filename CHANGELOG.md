@@ -118,6 +118,15 @@ All notable changes to this project are documented here. The format is based on
   under `~/.migration-machine/`.
 - The secrets receipt is no longer written when a bundled secret file or preference
   domain was skipped; the run fails and says what was skipped.
+- `audit` reads git's raw (`-z`) file list, so an ignored credential under a
+  non-ASCII folder name (git quotes those) is no longer missed.
+- `audit` reports commits that only a local tag keeps, which no branch check sees.
+- `verify` converts binary preference plists before scanning them, like capture
+  does, instead of reporting "no credentials found" for a token inside one.
+- Restore no longer treats a file as already restored when only its executable bit
+  differs; the change is journaled and undo puts the old permissions back.
+- Retrying undo (`undo --force RUN_ID`) no longer replays preference rollbacks that
+  already succeeded, so it cannot delete settings an app wrote in between.
 
 ## [0.1.0] - 2026-05-27
 

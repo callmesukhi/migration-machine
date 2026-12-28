@@ -139,13 +139,16 @@ same_content() {
     [ -L "$2" ] && [ "$(readlink "$1")" = "$(readlink "$2")" ]
     return
   fi
-  [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2"
+  # A script that lost its executable bit is not "already restored", even when its
+  # bytes match; it goes through the journaled replace like any other change.
+  [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2" && same_exec "$1" "$2"
 }
 
 # plan_detail SRC DEST -> "+N -M lines" for text files (never prints content).
 plan_detail() {
   local src="$1" dest="$2" adds dels
   [ -f "$src" ] && [ -f "$dest" ] || return 0
+  if cmp -s "$src" "$dest"; then printf '(permissions only)'; return 0; fi
   grep -qI . "$src" 2>/dev/null || { printf '(binary)'; return 0; }
   adds="$(diff "$dest" "$src" 2>/dev/null | grep -c '^>')"
   dels="$(diff "$dest" "$src" 2>/dev/null | grep -c '^<')"
