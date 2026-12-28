@@ -261,7 +261,7 @@ capture_toolchains() {
       && log "  + rbenv versions"
   fi
   if has_cmd npm; then
-    npm ls -g --depth=0 --parseable 2>>"$LOG" | grep '/node_modules/' \
+    npm_read ls -g --depth=0 --parseable 2>>"$LOG" | grep '/node_modules/' \
       | sed 's#.*/node_modules/##' | grep -vE '^(npm|corepack)$' | write_list "$t/npm-global.txt" \
       && log "  + npm global packages"
   fi
@@ -628,8 +628,10 @@ stage_all_secrets() {
 verify_bundle() {
   local dmg="$1" src="$2" pass="$3" mnt out rc=0
   make_private_mountpoint mnt || { fail "could not create a mount point to verify the bundle"; return 1; }
+  cleanup_image "$dmg"
   if ! printf '%s' "$pass" | hdiutil attach "$dmg" -stdinpass -readonly -nobrowse -noverify \
         -noautoopen -mountpoint "$mnt" >>"$LOG" 2>&1; then
+    eject_image "$dmg"
     fail "the encrypted bundle was created but could not be re-opened to verify it"
     return 1
   fi

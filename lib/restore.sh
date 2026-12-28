@@ -573,7 +573,7 @@ phase_toolchains() {
   # npm globals
   if [ -s "$t/npm-global.txt" ]; then
     if has_cmd npm; then
-      have="$(npm ls -g --depth=0 --parseable 2>/dev/null | sed 's#.*/node_modules/##')"
+      have="$(npm_read ls -g --depth=0 --parseable 2>/dev/null | sed 's#.*/node_modules/##')"
       missing=""
       while IFS= read -r v; do
         printf '%s\n' "$have" | grep -qxF "$v" || missing="$missing $v"

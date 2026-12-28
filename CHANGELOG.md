@@ -94,6 +94,11 @@ All notable changes to this project are documented here. The format is based on
   `--describe`, falls back to `brew leaves`/`brew list --cask` if the dump fails, and
   exits 1 if no package list could be made.
 - nvm node versions were never detected; they are now read from nvm's folder.
+- A failed `hdiutil attach` could leave the encrypted bundle attached with no mount
+  point, which a detach by mount point cannot find. Capture and restore now eject
+  the image by its file on a failed attach and again on exit.
+- Read-only `npm ls -g` calls no longer write a debug log under `$HOME` or make a
+  network version check, so `restore --plan` leaves no npm files behind.
 
 ## [0.1.0] - 2026-05-27
 

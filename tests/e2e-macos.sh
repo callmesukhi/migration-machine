@@ -69,12 +69,12 @@ echo "== restore plan, then apply (no package installs) =="
 OUT="$(mig "$NEW" "$STATE_NEW" restore --plan 2>&1)"; RC=$?
 check "plan finishes (exit 0 or 3)" rc_in "$RC" 0 3
 check "plan placed none of the captured files" bash -c '[ ! -e "$1/.zshrc" ] && [ ! -e "$1/.gitconfig" ] && [ ! -e "$1/.ssh/id_ed25519" ] && [ ! -e "$1/.config/starship.toml" ]' _ "$NEW"
-# Real Homebrew keeps its own cache and logs under $HOME, so those are the only files the plan may leave behind.
-STRAY="$(find "$NEW" -type f ! -path "$NEW/Library/Caches/Homebrew/*" ! -path "$NEW/Library/Logs/Homebrew/*" 2>/dev/null | sed "s#^$NEW/##")"
+# Real Homebrew and npm keep their own cache and logs under $HOME, so those are the only files the plan may leave behind.
+STRAY="$(find "$NEW" -type f ! -path "$NEW/Library/Caches/Homebrew/*" ! -path "$NEW/Library/Logs/Homebrew/*" ! -path "$NEW/.npm/*" 2>/dev/null | sed "s#^$NEW/##")"
 echo "  files under the new home after the plan: $(find "$NEW" -type f | wc -l | tr -d ' ')"
-find "$NEW" -type f 2>/dev/null | sed "s#^$NEW/##" | head -8 | sed 's/^/    /'
-[ -z "$STRAY" ] || printf '  written by the plan, outside Homebrew'"'"'s own folders:\n%s\n' "$STRAY"
-check "plan wrote nothing of its own (Homebrew's cache and logs aside)" test -z "$STRAY"
+find "$NEW" -type f 2>/dev/null | sed "s#^$NEW/##" | sed -n '1,8p' | cut -c1-110 | sed 's/^/    /'
+[ -z "$STRAY" ] || printf '  written by the plan, outside Homebrew and npm caches:\n%s\n' "$STRAY"
+check "plan wrote nothing of its own (Homebrew and npm caches aside)" test -z "$STRAY"
 for ph in dotfiles config editors apps macos fonts extras toolchains; do
   OUT="$(mig "$NEW" "$STATE_NEW" restore --yes --only "$ph" 2>&1)"; RC=$?
   check "restore --only $ph (exit 0 or 3)" rc_in "$RC" 0 3

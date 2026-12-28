@@ -70,10 +70,31 @@ checks_code() {
 # ----------------------------------------------------------------------------
 _CLEAN_DIRS=()
 _CLEAN_MOUNTS=()
+_CLEAN_IMAGES=()
 _TTY_SAVED=""
 
 cleanup_dir()        { _CLEAN_DIRS+=("$1"); }
 cleanup_mountpoint() { _CLEAN_MOUNTS+=("$1"); }
+cleanup_image()      { _CLEAN_IMAGES+=("$1"); }
+
+# eject_image DMG -> detach a disk image by its file, even if it never mounted.
+# A failed "hdiutil attach" can leave the image attached with no mount point, and
+# a detach by mount point cannot find it. Does nothing if the image is not attached.
+eject_image() {
+  local dev
+  has_cmd hdiutil || return 0
+  dev="$(hdiutil info 2>/dev/null | awk -v want="$1" '
+    BEGIN { n = split(want, w, "/"); tail = w[n - 1] "/" w[n] }
+    /^image-path/ {
+      sub(/^image-path[ ]*:[ ]*/, "")
+      hit = (length($0) >= length(tail) && substr($0, length($0) - length(tail) + 1) == tail)
+      seen = 0
+      next
+    }
+    hit && !seen && $1 ~ /^\/dev\/disk[0-9]+$/ { print $1; seen = 1 }')"
+  [ -n "$dev" ] || return 0
+  hdiutil detach "$dev" >/dev/null 2>&1 || hdiutil detach -force "$dev" >/dev/null 2>&1
+}
 
 # Forget a mountpoint after it was detached on purpose.
 cleanup_forget_mountpoint() {
@@ -110,6 +131,9 @@ cleanup_all() {
     m="${_CLEAN_MOUNTS[$i]}"
     hdiutil detach "$m" >/dev/null 2>&1 || hdiutil detach -force "$m" >/dev/null 2>&1
     rmdir "$m" 2>/dev/null
+  done
+  for d in ${_CLEAN_IMAGES[@]+"${_CLEAN_IMAGES[@]}"}; do
+    eject_image "$d"
   done
   for d in "${_CLEAN_DIRS[@]}"; do
     [ -n "$d" ] && [ -e "$d" ] && rm -rf "$d"
@@ -238,6 +262,7 @@ prompt_new_passphrase() {
 attach_bundle() {
   local _ab_dmg="$1" _ab_var="$2" _ab_dir _ab_pw="" _ab_try=0
   make_private_mountpoint _ab_dir || { fail "could not create a private mount point"; return 1; }
+  cleanup_image "$_ab_dmg"
   while [ "$_ab_try" -lt 3 ]; do
     _ab_try=$((_ab_try + 1))
     read_secret _ab_pw "Passphrase for secrets bundle: " || return 1
@@ -247,6 +272,7 @@ attach_bundle() {
       printf -v "$_ab_var" '%s' "$_ab_dir"
       return 0
     fi
+    eject_image "$_ab_dmg"
     hint "That passphrase did not open the bundle."
   done
   _ab_pw=""
@@ -297,6 +323,10 @@ NL="
 "
 
 has_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+# npm_read ARGS -> npm for read-only listing: no debug log file under $HOME and no
+# network version check, so capture, plan and doctor leave nothing behind.
+npm_read() { NPM_CONFIG_UPDATE_NOTIFIER=false npm_config_logs_max=0 npm "$@"; }
 
 # sha256_of PATH -> hex digest of a file; for a symlink, of its target text.
 sha256_of() {

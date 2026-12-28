@@ -205,6 +205,21 @@ PY
   else
     skip "C11 Ctrl-C test needs python3"
   fi
+
+  # An image that is attached but never mounted (what a failed attach can leave
+  # behind) is invisible to a detach by mount point; it must still be ejected.
+  sandbox c12; LEAK="$TM/leak.dmg"
+  hdiutil create -size 2m -fs HFS+ -volname leak "$LEAK" >/dev/null 2>&1
+  LEAKDEV="$(hdiutil attach -nomount "$LEAK" 2>/dev/null | awk 'NR==1 {print $1}')"
+  attached() { hdiutil info 2>/dev/null | grep -qF "$TM/leak.dmg"; }
+  check "C12 the test image starts out attached without a mount point" attached
+  env -i HOME="$H" PATH="/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash -c '. "$1/lib/common.sh"; eject_image "$2"' _ "$REPO" "$LEAK"
+  check "C12 eject_image detaches an image that never mounted" bash -c '! hdiutil info 2>/dev/null | grep -qF "$1"' _ "$LEAK"
+  check "C12 eject_image on an image that is not attached is a no-op (exit 0)" env -i PATH="/usr/bin:/bin" /bin/bash -c '. "$1/lib/common.sh"; eject_image "$2"' _ "$REPO" "$LEAK"
+  hdiutil attach -nomount "$LEAK" >/dev/null 2>&1
+  env -i HOME="$H" PATH="/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash -c '. "$1/lib/common.sh"; cleanup_image "$2"; cleanup_all' _ "$REPO" "$LEAK"
+  check "C12 the exit cleanup ejects a registered image" bash -c '! hdiutil info 2>/dev/null | grep -qF "$1"' _ "$LEAK"
+  [ -n "$LEAKDEV" ] && hdiutil detach -force "$LEAKDEV" >/dev/null 2>&1
 else
   skip "C8-C11 encrypted bundle tests need macOS (hdiutil)"
 fi
@@ -834,6 +849,12 @@ sandbox st1
 sd="$(env -i HOME="$H" /bin/bash -c '. "$1/lib/common.sh"; state_dir' _ "$REPO" 2>/dev/null)"
 check "ST1 the default state folder is not the installer's folder" bash -c '[ -n "$1" ] && [ "$1" != "$2/.migration-machine" ]' _ "$sd" "$H"
 check "ST1 and is not inside it" bash -c 'case "$1/" in "$2/.migration-machine/"*) exit 1;; esac; exit 0' _ "$sd" "$H"
+
+# Read-only npm listings must not leave a debug log under $HOME or make a network version check.
+mkdir -p "$T/npmstub"; printf '#!/bin/sh\necho "$NPM_CONFIG_UPDATE_NOTIFIER $npm_config_logs_max $*"\n' > "$T/npmstub/npm"; chmod +x "$T/npmstub/npm"
+out="$(env -i HOME="$H" PATH="$T/npmstub:/usr/bin:/bin" /bin/bash -c '. "$1/lib/common.sh"; npm_read ls -g --depth=0' _ "$REPO" 2>&1)"
+check "NPM1 read-only npm calls turn off the log file and the update check" test "$out" = "false 0 ls -g --depth=0"
+check "NPM1 capture and restore use it for the global package listing" bash -c 'grep -q "npm_read ls -g" "$1/lib/capture.sh" && grep -q "npm_read ls -g" "$1/lib/restore.sh" && ! grep -qE "(^|[^_a-z])npm ls -g" "$1/lib/capture.sh" "$1/lib/restore.sh"' _ "$REPO"
 
 printf '\n== manifests ==\n'
 for m in example-homebrew example-macports; do
