@@ -191,6 +191,20 @@ All notable changes to this project are documented here. The format is based on
 - A restore whose undo journal could not be written (disk full, permissions) still
   counted the change as done, so undo could not reverse it. Every journal write is
   checked: the unrecorded change is put back and nothing else is changed in that run.
+- A captured file whose name contained a line break was split into names that do not
+  exist by the credential scan, so a token in it was published in plaintext. Capture
+  now leaves out (and names) every file whose name has a line break or a tab, removes
+  any an earlier capture left in the data folder, and stops publication if the scan
+  flags a file it cannot find.
+- Undo called a file "already as before" when a restore had changed only its
+  permissions (a dotfile made private, same bytes), so the old permissions stayed
+  lost. Undo now compares the whole mode and puts the backup back.
+- Doctor read the permissions of a link instead of what it points to, so a `~/.ssh`,
+  `~/.gnupg` or key kept elsewhere and linked in failed with a `chmod` that would not
+  help. It now checks the target.
+- Audit did not search a folder of code that is a link (`~/code` on another disk, or
+  a linked `--root`), so its uncommitted and unpushed work was never reported. Links
+  given as roots are now followed; links inside them still are not.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

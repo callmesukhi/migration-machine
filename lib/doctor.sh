@@ -43,8 +43,10 @@ install_traps
 HAVE_DATA=0
 if [ -d "$MANIFEST" ] || [ -d "$BASE/payload" ]; then HAVE_DATA=1; fi
 
-# perm_of PATH -> octal-ish permission string such as -rw------- (via ls, no stat flags)
-perm_of() { ls -ld "$1" 2>/dev/null | cut -c1-10; }
+# perm_of PATH -> permission string such as -rw------- (via ls, no stat flags). A link
+# is followed: what protects ~/.ssh or a key is the mode of what it points to, and that
+# is also what the suggested chmod changes.
+perm_of() { ls -ldL "$1" 2>/dev/null | cut -c1-10; }
 
 # ----------------------------------------------------------------------------
 # Machine basics

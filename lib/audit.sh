@@ -70,7 +70,9 @@ find_repos() {
   local r
   for r in "$@"; do
     [ -d "$r" ] || continue
-    find "$r" -maxdepth "$DEPTH" \
+    # -H: a root that is a link (~/code kept on another disk) is searched where it
+    # points; links inside it are still not followed.
+    find -H "$r" -maxdepth "$DEPTH" \
       \( -name node_modules -o -name Library -o -name .Trash -o -name .cache -o -name .cargo \
          -o -name .rustup -o -name .nvm -o -name .pyenv -o -name .rbenv -o -name .npm -o -name .gem \
          -o -name .oh-my-zsh -o -name Pods -o -name vendor -o -name .terraform -o -name venv -o -name .venv \) -prune \

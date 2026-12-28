@@ -152,6 +152,14 @@ projected_of() {
 }
 project() { PROJECTED="$PROJECTED$1$TAB$2$TAB$3$NL"; }
 
+# same_mode A B -> 0 when A and B have the same permissions. A restore may have changed
+# only those (a script's executable bit, or a key made private), and putting the file
+# back must undo that too. A link has no mode of its own.
+same_mode() {
+  if [ -L "$1" ] || [ -L "$2" ]; then return 0; fi
+  [ "$(mode_of "$1")" = "$(mode_of "$2")" ]
+}
+
 # undo_file ORIGIN LAST-SHA DEST REL
 undo_file() {
   local origin="$1" lsha="$2" dest="$3" rel="$4"
@@ -182,9 +190,9 @@ undo_file() {
   fi
 
   # Already back to what it was before the restore (for a replaced file that includes
-  # the executable bit: a restore may have changed only that).
+  # its permissions: a restore may have changed only those).
   if [ "$origin" = "NEW" ] && [ -z "$cur" ]; then N_SAME=$((N_SAME + 1)); return; fi
-  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ] && same_exec "$src" "$b"; then N_SAME=$((N_SAME + 1)); return; fi
+  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ] && same_mode "$src" "$b"; then N_SAME=$((N_SAME + 1)); return; fi
 
   [ -n "$cur" ] && [ "$cur" != "$lsha" ] && edited=1
   if [ "$edited" = "1" ] && [ "$FORCE" != "1" ]; then

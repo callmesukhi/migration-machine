@@ -621,6 +621,10 @@ take_out() {
 withhold_file() {
   local f="$1" rel origin dest target="" lnk
   rel="${f#"$STAGE"/}"
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    fail "the credential scan flagged $rel, which is not in the plaintext copy, so the file it means cannot be taken out; nothing will be published"
+    return 1
+  fi
   if is_exempt "$rel"; then
     warn "$rel looks like it contains a credential, but it is a package list so it was kept. Please review it."
     return 0
@@ -650,12 +654,32 @@ withhold_file() {
   N_FILES=$((N_FILES - 1))
 }
 
+# drop_odd_names DIR... -> remove every file or folder whose name has a line break or a
+# tab. The credential scan reads paths one per line, so such a file could be split
+# into names that do not exist and published unscanned; restore cannot place one
+# either. Prints how many files went and up to five of the names, escaped.
+drop_odd_names() {
+  local f n=0 shown=""
+  while IFS= read -r -d '' f; do
+    n=$((n + $(find "$f" \( -type f -o -type l \) -print0 2>/dev/null | tr -cd '\000' | wc -c)))
+    [ "$(printf '%s' "$shown" | grep -c .)" -lt 5 ] && shown="$shown$(printf '%q' "${f##*/}")$NL"
+    rm -rf "$f" 2>>"$LOG"
+  done < <(find "$@" \( -name "*$NL*" -o -name "*$TAB*" \) -prune -print0 2>/dev/null)
+  [ "$n" -gt 0 ] || return 0
+  printf '%s\n%s' "$n" "$shown"
+}
+
 # scan_and_withhold -> 1 when a flagged file is still in the plaintext staging copy;
 # the caller must not publish it.
 scan_and_withhold() {
+  local f flagged="$STAGE/flagged.txt" stuck=0 odd
+  odd="$(drop_odd_names "$S_PAYLOAD" "$S_MANIFEST")"
+  if [ -n "$odd" ]; then
+    N_FILES=$((N_FILES - ${odd%%"$NL"*}))
+    warn "left out ${odd%%"$NL"*} file(s) whose name contains a line break or a tab (not supported, and restore could not place them): $(printf '%s' "${odd#*"$NL"}" | tr '\n' ' ')"
+  fi
   [ "$CAPTURE_SCAN" = "1" ] || { log "Credential scan disabled (CAPTURE_SCAN=0)"; return 0; }
   section "Credential scan"
-  local f flagged="$STAGE/flagged.txt" stuck=0
   list_credential_files "$S_PAYLOAD" "$S_MANIFEST" > "$flagged"
 
   if [ ! -s "$flagged" ]; then
@@ -893,6 +917,10 @@ publish() {
 
   if [ ! -f "$STAGE/secrets.dmg" ] && { [ -e "$SECRETS_DIR/secrets.dmg" ] || [ -L "$SECRETS_DIR/secrets.dmg" ]; }; then
     retire_earlier_bundle || rc=1
+  fi
+  # An earlier capture may have left one, and it is not in SHA256SUMS or scanned.
+  if [ -n "$(drop_odd_names "$BASE/payload" "$BASE/manifest")" ]; then
+    warn "removed files whose name contains a line break or a tab that an earlier capture left in $BASE"
   fi
   cp -pRf "$S_PAYLOAD"/. "$BASE/payload"/ 2>>"$LOG" || rc=1
   cp -pRf "$S_MANIFEST"/. "$BASE/manifest"/ 2>>"$LOG" || rc=1

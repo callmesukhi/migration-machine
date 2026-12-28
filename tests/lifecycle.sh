@@ -1478,6 +1478,76 @@ check "N3 an added dotfile it could not record is not left behind" absent "$H/.g
 check "N3 a replaced dotfile it could not record is put back" file_has "$H/.zshrc" "old content"
 check "N3 the home folder is exactly as it was" test "$before_h" = "$(snap "$H")"
 
+printf '\n== review follow-ups, round 8 ==\n'
+
+# --- P1: a file whose name has a line break is never published unscanned ----------
+# The scanner lists paths one per line, so such a name was split into names that do
+# not exist, "withheld" as nothing, and the token went out in plaintext.
+sandbox p1; seed_home
+mkdir -p "$H/.config/nvim" "$D/payload/config/nvim"
+echo 'set number' > "$H/.config/nvim/init.vim"
+printf 'token = "%s"\n' "$FAKE_TOKEN" > "$H/.config/nvim/private"$'\n'"settings"
+echo 'x' > "$H/.config/nvim/tab"$'\t'"name.lua"
+printf 'token = "%s"\n' "$FAKE_TOKEN" > "$D/payload/config/nvim/left"$'\n'"over"
+XENV=(CAPTURE_SECRETS=0)
+run "" capture
+XENV=()
+check "P1 the token is not in the data folder in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "P1 no name with a line break or a tab is published" bash -c '[ -z "$(find "$1" -name "*$2*" -o -name "*$3*")" ]' _ "$D" $'\n' $'\t'
+check "P1 capture says it left them out" out_has "whose name contains a line break or a tab"
+check "P1 one an earlier capture left is removed, and said" out_has "that an earlier capture left in"
+check "P1 an ordinary file beside them is still captured" file_has "$D/payload/config/nvim/init.vim" "set number"
+check "P1 the files on this Mac are untouched" file_has "$H/.config/nvim/private"$'\n'"settings" "$FAKE_TOKEN"
+check "P1 the published folder verifies" bash -c 'cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1' _ "$D"
+
+# --- P2: undo puts back permissions that the restore changed ---------------------
+# Same bytes, only the mode differs: the restore makes ~/.zshrc private as on the old
+# Mac, and undo must make it 644 again rather than call it "already as before".
+sandbox p2; seed_home; chmod 600 "$H/.zshrc"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+newhome_for_restore
+echo 'export EDITOR=vim' > "$H/.zshrc"; chmod 644 "$H/.zshrc"
+run "" restore --yes --only dotfiles
+check "P2 the restore made ~/.zshrc private" mode_is "$H/.zshrc" "-rw-------"
+run "" undo --all --dry-run
+check "P2 the preview says it will be restored" out_has "RESTORE"
+check "P2 the preview leaves the file alone" mode_is "$H/.zshrc" "-rw-------"
+run "" undo --yes
+check "P2 undo exits 0" rc_is 0
+check "P2 undo puts the old permissions back (644)" mode_is "$H/.zshrc" "-rw-r--r--"
+check "P2 with the same content" file_has "$H/.zshrc" "EDITOR=vim"
+check "P2 and does not call it already as before" out_has "0 already as before"
+
+# --- P3: doctor reads the permissions of what a link points to ------------------
+sandbox p3
+mkdir -p "$SB/keys"; chmod 700 "$SB/keys"; ln -s "$SB/keys" "$H/.ssh"
+echo 'k' > "$SB/keys/id_ed25519"; chmod 600 "$SB/keys/id_ed25519"
+echo 'k' > "$SB/rsa-key"; chmod 600 "$SB/rsa-key"; ln -s "$SB/rsa-key" "$SB/keys/id_rsa"
+XENV=(MIGRATION_DATA="$SB/nodata")
+run "" doctor
+check "P3 a linked private ~/.ssh is private" out_has "~/.ssh is private (700)"
+check "P3 linked keys are checked where they point" out_has "2 SSH private key(s), all mode 600"
+check "P3 no permission failure is reported" out_lacks "Run: chmod"
+chmod 644 "$SB/rsa-key"
+run "" doctor
+check "P3 a loose key behind a link still fails (exit 1)" rc_is 1
+check "P3 with the fix" out_has "chmod 600 ~/.ssh/id_rsa"
+XENV=()
+
+# --- P4: audit searches a folder of code that is a link -------------------------
+sandbox p4
+mkdir -p "$SB/disk/clients/proj" "$SB/disk/code/app"
+for r in "$SB/disk/clients/proj" "$SB/disk/code/app"; do
+  gitq "$r" init; echo one > "$r/a.txt"; gitq "$r" add a.txt; gitq "$r" commit -m one; echo new > "$r/wip.txt"
+done
+ln -s "$SB/disk/clients" "$H/clients"; ln -s "$SB/disk/code" "$H/code"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit --root "$H/clients"
+XENV=()
+check "P4 a linked --root is searched" out_has "~/clients/proj"
+check "P4 a linked ~/code is searched" out_has "~/code/app"
+check "P4 their uncommitted work is reported" out_has "1 uncommitted file(s)"
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do
