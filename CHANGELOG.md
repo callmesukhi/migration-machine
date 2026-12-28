@@ -25,7 +25,10 @@ All notable changes to this project are documented here. The format is based on
 ### Added
 - Tests for the new safety checks, installer checksum verification, and that the
   `osascript` and `python3` manifest parsers agree.
-- Redesigned project site (see `site/`).
+- Redesigned project site (see `site/`): a manifest **Builder** (build and preview a
+  manifest in the browser; nothing is uploaded), a clearly labelled simulated **Demo**
+  of a run, site-wide search (⌘K), light/dark themes, a mobile menu, and a Safety
+  section in the docs. The Demo is an illustration, not output from the real engine.
 
 ## [0.1.0] - 2026-05-27
 

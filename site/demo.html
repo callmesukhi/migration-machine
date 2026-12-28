@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What a run looks like — migration-machine</title>
+<meta name="description" content="A simulated replay of a migration-machine run, in your browser: the step list, the log format, and what happens when an optional or required step fails.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<style>
+  .head { padding: 56px 0 30px; display: flex; justify-content: space-between; align-items: end; gap: 30px; flex-wrap: wrap; }
+  .head h1 { font-size: clamp(36px, 4.4vw, 58px); margin-top: 14px; }
+  .ctl { display: flex; gap: 10px; flex-wrap: wrap; }
+
+  .window { border-radius: 20px; border: 1px solid var(--line-2); background: var(--glass-solid); box-shadow: var(--shadow); overflow: hidden; }
+  .titlebar { display: grid; grid-template-columns: 90px 1fr 90px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .lights { display: flex; gap: 8px; } .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .lights i:nth-child(1) { background: #ff5f56; } .lights i:nth-child(2) { background: #ffbd2e; } .lights i:nth-child(3) { background: #27c93f; }
+  .titlebar b { text-align: center; font: 600 13px var(--sans); color: var(--muted); }
+  .body { display: grid; grid-template-columns: 372px 1fr; min-height: 560px; }
+  .left { padding: 28px 26px; border-right: 1px solid var(--line); }
+  .right { padding: 22px 24px; display: flex; flex-direction: column; min-width: 0; }
+
+  .ringwrap { display: flex; align-items: center; gap: 18px; margin-bottom: 26px; }
+  .ring { position: relative; width: 124px; height: 124px; flex: none; }
+  .ring svg { transform: rotate(-90deg); display: block; }
+  .ring .trk { fill: none; stroke: var(--line-2); stroke-width: 9; }
+  .ring .bar { fill: none; stroke: var(--g); stroke-width: 9; stroke-linecap: round; stroke-dasharray: 326.7; stroke-dashoffset: 326.7; transition: stroke-dashoffset .6s cubic-bezier(.16,1,.3,1), stroke .3s; }
+  .ring.bad .bar { stroke: var(--bad); }
+  .ring .pct { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 2px; font: 500 34px var(--serif); padding-left: 6px; }
+  .ring .pct small { font: 600 13px var(--sans); color: var(--muted); align-self: flex-start; margin-top: 40px; }
+  .meta b { display: block; font: 600 15px var(--sans); }
+  .meta span { display: block; font: 12.5px var(--mono); color: var(--faint); margin-top: 3px; }
+
+  .tl { list-style: none; margin: 0; padding: 0; }
+  .tl li { display: grid; grid-template-columns: 26px 1fr auto; gap: 12px; align-items: center; padding: 9px 0; font-size: 14px; color: var(--faint); position: relative; }
+  .tl li:not(:last-child)::after { content: ""; position: absolute; left: 12px; top: 33px; bottom: -9px; width: 1px; background: var(--line); }
+  .ico { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font: 700 11px var(--mono); border: 1px solid var(--line-2); background: var(--bg); position: relative; z-index: 1; }
+  .tl li.run { color: var(--text); } .tl li.run .ico { border-color: var(--g); color: var(--g); }
+  .tl li.run .ico::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--g); border-top-color: transparent; }
+  @media (prefers-reduced-motion: no-preference) { .tl li.run .ico::before { animation: spin .8s linear infinite; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .tl li.ok { color: var(--text); } .tl li.ok .ico { background: var(--g); border-color: var(--g); color: var(--on-accent); }
+  .tl li.skip { color: var(--muted); } .tl li.skip .ico { color: var(--muted); }
+  .tl li.warn { color: var(--text); } .tl li.warn .ico { background: var(--warn); border-color: var(--warn); color: #1a1200; }
+  .tl li.fail { color: var(--text); } .tl li.fail .ico { background: var(--bad); border-color: var(--bad); color: #1a0000; }
+  .tl .tx { font: 11.5px var(--mono); color: var(--faint); }
+  .tl li.warn .tx { color: var(--warn); } .tl li.fail .tx { color: var(--bad); } .tl li.ok .tx { color: var(--g); }
+
+  .rhead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
+  .rhead h3 { font: 600 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+  .filters { display: flex; gap: 6px; }
+  .filters button { font: 600 12px var(--mono); padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); cursor: pointer; }
+  .filters button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .log { flex: 1; min-height: 300px; max-height: 360px; overflow-y: auto; border-radius: 12px; border: 1px solid var(--line); background: #070a0f; padding: 14px 16px; font: 12.5px/1.8 var(--mono); color: #d7dee8; }
+  [data-theme="light"] .log { background: #10151c; }
+  .log div { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .log .ts { color: #6f7c8b; } .log .lv { display: inline-block; width: 5.2ch; } .log .INFO .lv { color: #7d8a99; } .log .WARN .lv { color: #f0b84a; } .log .ERROR .lv { color: #ff6b6b; }
+  .log .ERROR .m { color: #ff9a9a; } .log .WARN .m { color: #f0d08a; }
+  .log.only-WARN div:not(.WARN), .log.only-ERROR div:not(.ERROR) { display: none; }
+  .banner { margin-top: 14px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line-2); display: none; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .banner.show { display: flex; }
+  .banner.good { border-color: color-mix(in srgb, var(--g) 50%, transparent); background: color-mix(in srgb, var(--g) 8%, transparent); }
+  .banner.bad { border-color: color-mix(in srgb, var(--bad) 55%, transparent); background: color-mix(in srgb, var(--bad) 8%, transparent); }
+  .banner b { display: block; font-size: 15px; } .banner span { color: var(--muted); font-size: 13.5px; }
+  .banner code { font-size: 12px; color: var(--c); }
+
+  .after { display: none; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 22px; align-items: start; }
+  .after.show { display: grid; }
+  .card { padding: 24px; }
+  .card h3 { font: 500 26px var(--serif); margin-bottom: 4px; }
+  .card > p { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+  .sum .row { padding: 8px 0; font: 13px var(--mono); }
+  .sum .row b { font-weight: 700; }
+  .chk { list-style: none; margin: 0; padding: 0; }
+  .chk li { border-top: 1px solid var(--line); }
+  .chk li:first-child { border-top: 0; }
+  .chk label { display: grid; grid-template-columns: 22px 1fr; gap: 12px; padding: 11px 0; cursor: pointer; font-size: 14px; }
+  .chk input { appearance: none; width: 20px; height: 20px; border: 1.5px solid var(--line-2); border-radius: 6px; margin: 1px 0 0; display: grid; place-items: center; cursor: pointer; background: var(--bg); }
+  .chk input:checked { background: var(--g); border-color: var(--g); }
+  .chk input:checked::after { content: "✓"; color: var(--on-accent); font: 800 13px var(--sans); }
+  .chk input:checked + span { color: var(--faint); text-decoration: line-through; }
+  .chk small { display: block; color: var(--faint); font-size: 12.5px; text-decoration: none; }
+  .chk code { color: var(--c); font-size: 12px; }
+  @media (max-width: 980px) { .body { grid-template-columns: 1fr; } .left { border-right: 0; border-bottom: 1px solid var(--line); } .after { grid-template-columns: 1fr; } }
+</style>
+<script>try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<a class="skiplink" href="#main">Skip to content</a>
+<div class="ambient"></div>
+<nav class="nav" aria-label="Main"><div class="nav-in">
+  <a class="brand" href="index.html"><span class="mark">&gt;_</span> migration-machine</a>
+  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html">Builder</a><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html" aria-current="page">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub ↗</a></div>
+  <div class="nav-right">
+    <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><span aria-hidden="true">⌕</span><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
+    <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme">◐</button>
+    <a class="btn" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub ↗</a>
+    <button class="iconbtn nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu">≡</button>
+  </div>
+</div></nav>
+
+<main class="wrap" id="main" style="padding-bottom:90px;">
+  <header class="head">
+    <div>
+      <p class="eyebrow">Demo · simulated</p>
+      <h1>What a run looks like.<br>And what happens when it fails.</h1>
+      <p class="lede" style="margin-top:14px">A replay in your browser. Nothing here is running on your Mac. The log lines use the real <code>provision-*.log</code> format, and a required failure stops the run with the exact command to retry that step. The window is an illustration of the guided setup.</p>
+    </div>
+    <div class="ctl">
+      <button class="btn primary" id="b-ok">▶ Replay</button>
+      <button class="btn" id="b-opt">Optional step fails</button>
+      <button class="btn" id="b-req">Required step fails</button>
+    </div>
+  </header>
+
+  <div class="window" id="win">
+    <div class="titlebar"><div class="lights"><i></i><i></i><i></i></div><b>Migration Machine — provisioning new-mbp</b><span></span></div>
+    <div class="body">
+      <div class="left">
+        <div class="ringwrap">
+          <div class="ring" id="ring"><svg width="124" height="124" viewBox="0 0 124 124"><circle class="trk" cx="62" cy="62" r="52"/><circle class="bar" id="bar" cx="62" cy="62" r="52"/></svg><div class="pct"><span id="pct">0</span><small>%</small></div></div>
+          <div class="meta"><b id="stepof">Step 0 of 8</b><span id="elapsed">elapsed 00:00</span><span id="manifest">local-mymac.json</span></div>
+        </div>
+        <ul class="tl" id="tl"></ul>
+      </div>
+      <div class="right">
+        <div class="rhead"><h3>provision-20261227-174404.log</h3>
+          <div class="filters" id="filters"><button aria-pressed="true" data-f="ALL">All</button><button aria-pressed="false" data-f="WARN">Warnings</button><button aria-pressed="false" data-f="ERROR">Errors</button></div></div>
+        <div class="log" id="log" role="log" aria-live="off"></div>
+        <div class="banner" id="banner"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="after" id="after">
+    <section class="glass card sum">
+      <h3>Run receipt</h3>
+      <p>Everything the engine did, in one place. Same numbers as the log summary line.</p>
+      <div class="row"><span>ran</span><i class="lead"></i><b id="r-ran">0</b></div>
+      <div class="row"><span>skipped (already satisfied)</span><i class="lead"></i><b id="r-skip">0</b></div>
+      <div class="row"><span>failed</span><i class="lead"></i><b id="r-fail">0</b></div>
+      <div class="row"><span>elapsed</span><i class="lead"></i><b id="r-time">00:00</b></div>
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;"><button class="copy" id="cp-report" data-copy="">copy report</button><button class="copy" data-copy="open ~/Sync/migration/logs">open logs folder</button></div>
+    </section>
+    <section class="glass card">
+      <h3>Hand-off checklist</h3>
+      <p>The parts no script can do for you. <b id="chk-n" style="color:var(--g)">0 of 6</b> done.</p>
+      <ul class="chk" id="chk">
+        <li><label><input type="checkbox"><span>Re-grant per-app permissions<small>Full Disk Access, Accessibility, Screen Recording. macOS keeps these in TCC and won't move them.</small></span></label></li>
+        <li><label><input type="checkbox"><span>Sign back into your apps<small>Preferences restore; sessions do not.</small></span></label></li>
+        <li><label><input type="checkbox"><span>Re-enter license keys<small>Paid, non-subscription apps.</small></span></label></li>
+        <li><label><input type="checkbox"><span>Turn on iCloud Keychain<small>Passwords, Wi-Fi and certificates are not migrated by these scripts.</small></span></label></li>
+        <li><label><input type="checkbox"><span>Sign into your browser<small>Restores extensions and history. Captured bookmarks are the safety net.</small></span></label></li>
+        <li><label><input type="checkbox"><span>Verify your keys<small><code>ssh-add -l</code> and a test <code>git fetch</code>; <code>gpg --list-secret-keys</code></small></span></label></li>
+      </ul>
+    </section>
+  </div>
+</main>
+
+<footer><div class="wrap foot"><div><b class="mono">&gt;_ migration-machine</b> · MIT · this page is a simulation</div><nav aria-label="Footer"><a href="docs.html">Docs</a><a href="builder.html">Builder</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
+<script src="app.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var STEPS = [
+    { id: "xcode-clt", title: "Xcode Command Line Tools", skip: true, logs: [] },
+    { id: "package-manager", title: "Homebrew", logs: ["==> Installing Homebrew", "==> Homebrew installed at /opt/homebrew"] },
+    { id: "secrets", title: "SSH & GPG keys", logs: ["Restoring secrets (you will be asked for the passphrase) ...", "Mounted secrets.dmg read-only; copied 4 keys; ejected"] },
+    { id: "packages", title: "Packages & apps", logs: ["Running brew bundle (this can take a while) ...", "Installing git, ripgrep, fzf, jq ...", "Installing cask visual-studio-code ..."] },
+    { id: "dotfiles", title: "Dotfiles", logs: ["Cloning git@github.com:you/dotfiles.git into ~/dotfiles", "Running ./install.sh"] },
+    { id: "macos-defaults", title: "macOS system settings", logs: ["Importing defaults: com.apple.dock, com.apple.finder, NSGlobalDomain"] },
+    { id: "restore-config", title: "App preferences & config", logs: ["Restoring app preferences (12 plists)", "Restored ~/.config (nvim, starship.toml, gh)"] },
+    { id: "touchid-sudo", title: "TouchID for sudo", logs: ["pam_tid enabled in /etc/pam.d/sudo_local"] }
+  ];
+  var N = STEPS.length, runId = 0, SIM = 40;
+  var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+  var sleep0 = function (ms) { return new Promise(function (r) { setTimeout(r, reduce ? Math.min(ms, 30) : ms); }); };
+  var CANCEL = {};
+
+  function buildTL() {
+    $("tl").innerHTML = STEPS.map(function (s, i) {
+      return '<li id="s' + i + '"><span class="ico">' + (i + 1) + '</span><span>' + s.title + '</span><span class="tx"></span></li>';
+    }).join("");
+  }
+  function setStep(i, cls, ico, tx) { var li = $("s" + i); li.className = cls; li.querySelector(".ico").textContent = ico; li.querySelector(".tx").textContent = tx || ""; }
+  function setProgress(done, bad) {
+    var p = Math.round((done / N) * 100);
+    $("pct").textContent = p; $("bar").style.strokeDashoffset = 326.7 * (1 - done / N);
+    $("ring").classList.toggle("bad", !!bad);
+    $("stepof").textContent = "Step " + Math.min(done + (done < N && !bad ? 1 : 0), N) + " of " + N;
+  }
+  function clock(sec) { return pad(Math.floor(sec / 60)) + ":" + pad(Math.floor(sec % 60)); }
+  var base = new Date();
+  function ts(sec) { var d = new Date(base.getTime() + sec * 1000); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "  " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()); }
+  function log(lv, msg, sim) {
+    var d = document.createElement("div"); d.className = lv;
+    d.innerHTML = '<span class="ts">' + ts(sim) + '</span>  <span class="lv">' + lv + '</span> <span class="m"></span>';
+    d.querySelector(".m").textContent = msg;
+    var el = $("log"); el.appendChild(d); el.scrollTop = el.scrollHeight;
+  }
+
+  async function run(mode) {
+    try { await runInner(mode); } catch (e) { if (e !== CANCEL) throw e; }
+  }
+  async function runInner(mode) {
+    var my = ++runId;
+    var sleep = function (ms) { return sleep0(ms).then(function () { if (my !== runId) throw CANCEL; }); };
+    $("log").innerHTML = ""; $("banner").className = "banner"; $("after").classList.remove("show");
+    buildTL(); setProgress(0, false); $("elapsed").textContent = "elapsed 00:00";
+    var t0 = performance.now(), simNow = function () { return (performance.now() - t0) / 1000 * SIM; };
+    var tick = setInterval(function () { if (my !== runId) return clearInterval(tick); $("elapsed").textContent = "elapsed " + clock(simNow()); }, 250);
+    var ran = 0, skipped = 0, failed = 0, done = 0;
+    log("INFO", "Using manifest: manifests/local-mymac.json", 0);
+    for (var i = 0; i < N; i++) {
+      if (my !== runId) return;
+      var s = STEPS[i];
+      setStep(i, "run", "", "working…"); $("stepof").textContent = "Step " + (i + 1) + " of " + N;
+      await sleep(260);
+      if (s.skip) { log("INFO", "step " + s.id + ": already satisfied", simNow()); setStep(i, "skip", "↷", "already set"); skipped++; done++; setProgress(done); await sleep(260); continue; }
+      log("INFO", "step " + s.id + ": running steps/" + s.id + ".sh", simNow());
+      for (var k = 0; k < s.logs.length; k++) { await sleep(320); if (my !== runId) return; log("INFO", s.logs[k], simNow()); }
+      await sleep(300);
+      var optFail = mode === "opt" && s.id === "packages", reqFail = mode === "req" && s.id === "package-manager";
+      if (reqFail) {
+        log("ERROR", "step " + s.id + " failed (rc=1)", simNow());
+        setStep(i, "fail", "✕", "failed (required)"); failed++;
+        log("ERROR", "Stopped at required step: " + s.title + ". See log.", simNow());
+        setProgress(done, true); clearInterval(tick);
+        $("banner").className = "banner show bad";
+        $("banner").innerHTML = '<div><b>Stopped at a required step: ' + s.title + '</b><span>Nothing after it ran. Fix the cause, then run only this step.</span></div><div style="display:flex;align-items:center;gap:10px"><code>migrate provision -m local-mymac --only ' + s.id + '</code><button class="copy" data-copy="migrate provision -m local-mymac --only ' + s.id + '">copy</button></div>';
+        finish(ran, skipped, failed, simNow()); return;
+      }
+      if (optFail) {
+        log("ERROR", "step " + s.id + " failed (rc=1)", simNow());
+        log("WARN", "Brewfile entry 'mas \"Xcode\"' needs an App Store sign-in; continuing", simNow());
+        setStep(i, "warn", "!", "failed (optional)"); failed++; done++; setProgress(done);
+        await sleep(280); continue;
+      }
+      setStep(i, "ok", "✓", "done"); ran++; done++; setProgress(done); await sleep(220);
+    }
+    clearInterval(tick);
+    log("INFO", "Summary: ran=" + ran + " skipped=" + skipped + " failed=" + failed, simNow());
+    $("banner").className = "banner show " + (failed ? "bad" : "good");
+    $("banner").innerHTML = failed
+      ? '<div><b>Finished with ' + failed + ' issue (optional step)</b><span>Everything required succeeded. Retry the optional step any time.</span></div><div style="display:flex;align-items:center;gap:10px"><code>migrate provision -m local-mymac --only packages</code><button class="copy" data-copy="migrate provision -m local-mymac --only packages">copy</button></div>'
+      : '<div><b>All done.</b><span>Open a fresh terminal, then work through the hand-off checklist.</span></div>';
+    finish(ran, skipped, failed, simNow());
+  }
+  function finish(ran, skipped, failed, sim) {
+    $("r-ran").textContent = ran; $("r-skip").textContent = skipped; $("r-fail").textContent = failed; $("r-time").textContent = clock(sim);
+    $("elapsed").textContent = "elapsed " + clock(sim);
+    $("cp-report").setAttribute("data-copy", "migration-machine run: ran=" + ran + " skipped=" + skipped + " failed=" + failed + " elapsed=" + clock(sim));
+    $("after").classList.add("show");
+  }
+
+  $("b-ok").addEventListener("click", function () { run("ok"); });
+  $("b-opt").addEventListener("click", function () { run("opt"); });
+  $("b-req").addEventListener("click", function () { run("req"); });
+  $("filters").addEventListener("click", function (e) {
+    var b = e.target.closest("button"); if (!b) return;
+    [].forEach.call($("filters").children, function (x) { x.setAttribute("aria-pressed", x === b); });
+    var f = b.getAttribute("data-f"); $("log").className = "log" + (f === "ALL" ? "" : " only-" + f);
+  });
+  $("chk").addEventListener("change", function () { $("chk-n").textContent = $("chk").querySelectorAll("input:checked").length + " of 6"; });
+  run("ok");
+})();
+</script>
+</body>
+</html>
