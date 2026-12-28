@@ -5,17 +5,9 @@
   window.mmReady = true; // tells the inline <head> script that app.js loaded (see the .js .rv rules in style.css)
   var $ = function (id) { return document.getElementById(id); };
   var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var ICON = function (name) { return '<svg class="i" aria-hidden="true"><use href="icons.svg#' + name + '"/></svg>'; };
 
-  // ---- cursor spotlight on .glass cards ----
-  document.addEventListener("pointermove", function (e) {
-    var el = e.target.closest && e.target.closest(".glass");
-    if (!el) return;
-    var r = el.getBoundingClientRect();
-    el.style.setProperty("--mx", e.clientX - r.left + "px");
-    el.style.setProperty("--my", e.clientY - r.top + "px");
-  });
-
-  // ---- reveal on scroll ----
+  // ---- reveal on scroll (hierarchy: content arrives in reading order) ----
   var rvs = document.querySelectorAll(".rv");
   if ("IntersectionObserver" in window && !reduce) {
     var io = new IntersectionObserver(function (es) {
@@ -24,6 +16,17 @@
     rvs.forEach(function (n) { io.observe(n); });
   } else {
     rvs.forEach(function (n) { n.classList.add("in"); });
+  }
+
+  // ---- stamp: lands once, when most of it is on screen (feedback that the section's point was made) ----
+  var stamps = document.querySelectorAll("[data-stamp]");
+  if ("IntersectionObserver" in window && !reduce) {
+    var so = new IntersectionObserver(function (es) {
+      es.forEach(function (x) { if (x.isIntersecting) { x.target.classList.add("in"); so.unobserve(x.target); } });
+    }, { threshold: 0.9 });
+    stamps.forEach(function (n) { so.observe(n); });
+  } else {
+    stamps.forEach(function (n) { n.classList.add("in"); });
   }
 
   // ---- copy buttons: data-copy text, or the nearest code block ----
@@ -41,12 +44,12 @@
   }
   document.addEventListener("click", function (e) {
     var b = e.target.closest && e.target.closest(".copy");
-    if (!b) return;
+    if (!b || b.hasAttribute("data-nocopy")) return;
     var t = b.getAttribute("data-copy");
     if (t == null) {
       var pre = b.closest(".cb, .term, .codewrap");
       pre = pre && pre.querySelector("pre, .term-body");
-      // Nothing to copy (e.g. the Builder's download button shares .copy for styling): leave the clipboard alone.
+      // Nothing to copy: leave the clipboard alone.
       if (!pre) return;
       t = pre.innerText;
     }
@@ -62,7 +65,8 @@
   var tt = document.querySelector("[data-theme-toggle]");
   if (tt) tt.addEventListener("click", function () {
     var d = document.documentElement;
-    var next = d.getAttribute("data-theme") === "light" ? "dark" : "light";
+    var cur = d.getAttribute("data-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    var next = cur === "light" ? "dark" : "light";
     d.setAttribute("data-theme", next);
     try { localStorage.setItem("mm-theme", next); } catch (e) { /* private mode */ }
   });
@@ -105,17 +109,43 @@
     paint();
   }
 
+  // scroll-spy: an observer fires when a heading crosses the line under the nav, then we pick the last heading above it
   var heads = [].slice.call(document.querySelectorAll("article h2[id]"));
   var tocLinks = [].slice.call(document.querySelectorAll(".toc a"));
-  if (heads.length && tocLinks.length) {
+  if (heads.length && tocLinks.length && "IntersectionObserver" in window) {
     var spy = function () {
       var cur = heads[0].id;
-      heads.forEach(function (h) { if (h.getBoundingClientRect().top < 140) cur = h.id; });
+      heads.forEach(function (h) { if (h.getBoundingClientRect().top < 150) cur = h.id; });
       tocLinks.forEach(function (a) { a.classList.toggle("on", a.getAttribute("href") === "#" + cur); });
     };
-    addEventListener("scroll", spy, { passive: true });
+    var spyIo = new IntersectionObserver(spy, { rootMargin: "-150px 0px 0px 0px", threshold: [0, 1] });
+    heads.forEach(function (h) { spyIo.observe(h); });
     spy();
   }
+
+  // ---- manifest viewer on the home page: one pane per step, arrow keys move between them ----
+  [].forEach.call(document.querySelectorAll("[data-viewer]"), function (v) {
+    var tabs = [].slice.call(v.querySelectorAll('[role="tab"]'));
+    var panes = [].slice.call(v.querySelectorAll('[role="tabpanel"]'));
+    function show(t, focus) {
+      tabs.forEach(function (x) { var on = x === t; x.setAttribute("aria-selected", on ? "true" : "false"); x.tabIndex = on ? 0 : -1; });
+      panes.forEach(function (p) { p.hidden = p.id !== t.getAttribute("aria-controls"); });
+      if (focus) t.focus();
+    }
+    tabs.forEach(function (t, i) {
+      t.addEventListener("click", function (e) { e.preventDefault(); show(t); });
+      t.addEventListener("keydown", function (e) {
+        var to = -1;
+        if (e.key === "ArrowDown" || e.key === "ArrowRight") to = (i + 1) % tabs.length;
+        else if (e.key === "ArrowUp" || e.key === "ArrowLeft") to = (i - 1 + tabs.length) % tabs.length;
+        else if (e.key === "Home") to = 0;
+        else if (e.key === "End") to = tabs.length - 1;
+        else if (e.key === " " || e.key === "Enter") { e.preventDefault(); show(t); return; }
+        if (to > -1) { e.preventDefault(); show(tabs[to], true); }
+      });
+    });
+    show(tabs[0]);
+  });
 
   // ---- site-wide search (⌘K / Ctrl+K, "/" or any [data-open-search] button) ----
   var ITEMS = [
@@ -169,7 +199,7 @@
   scrim.className = "scrim";
   scrim.innerHTML =
     '<div class="pal" role="dialog" aria-modal="true" aria-label="Search the site">' +
-      '<div class="in"><span aria-hidden="true" style="color:var(--faint)">⌕</span>' +
+      '<div class="in">' + ICON("magnifying-glass") +
       '<input id="mm-q" type="text" placeholder="Search docs, commands, steps…" autocomplete="off" spellcheck="false" ' +
       'role="combobox" aria-expanded="true" aria-controls="mm-res" aria-label="Search"></div>' +
       '<ul id="mm-res" role="listbox" aria-label="Results"></ul>' +

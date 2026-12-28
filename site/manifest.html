@@ -1,24 +1,26 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Manifest reference — migration-machine</title>
+<title>Manifest reference: migration-machine</title>
 <meta name="description" content="The JSON manifest schema for migration-machine: config keys, step fields, trust and safety rules, the execution model, and the step script contract.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
-<script>try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+<script>try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 </head>
 <body>
 <a class="skiplink" href="#main">Skip to content</a>
 <nav class="nav" aria-label="Main"><div class="nav-in">
-  <a class="brand" href="index.html"><span class="mark">&gt;_</span> migration-machine</a>
-  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html">Builder</a><a href="docs.html">Docs</a><a href="manifest.html" aria-current="page">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub ↗</a></div>
+  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html">Builder</a><a href="docs.html">Docs</a><a href="manifest.html" aria-current="page">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
   <div class="nav-right">
-    <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><span aria-hidden="true">⌕</span><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
-    <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme">◐</button>
-    <a class="btn" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub ↗</a>
-    <button class="iconbtn nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu">≡</button>
+    <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
+    <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
+    <a class="btn" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-up-right"/></svg></a>
+    <button class="iconbtn nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu"><svg class="i" aria-hidden="true"><use href="icons.svg#list"/></svg></button>
   </div>
 </div></nav>
 
@@ -26,7 +28,7 @@
   <aside class="sidebar" aria-label="Manifest reference">
     <section><h4>Schema</h4><a href="#shape">Shape</a><a href="#config">config</a><a href="#steps">steps</a></section>
     <section><h4>Behaviour</h4><a href="#trust">Trust and safety</a><a href="#model">Execution model</a><a href="#contract">Step script contract</a><a href="#example">Example step</a></section>
-    <section><h4>More</h4><a href="builder.html">Manifest builder →</a><a href="docs.html">Docs →</a></section>
+    <section><h4>More</h4><a href="builder.html">Manifest builder <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a><a href="docs.html">Docs <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
   </aside>
 
   <article id="main">
@@ -73,7 +75,7 @@
       <tr><td><code>title</code></td><td>yes</td><td>shown in the progress UI</td></tr>
       <tr><td><code>subtitle</code></td><td>no</td><td>shown under the title in the GUI</td></tr>
       <tr><td><code>run</code></td><td>yes</td><td>path to the step script, relative to the install folder. Must stay inside it (see <a href="#trust">Trust and safety</a>).</td></tr>
-      <tr><td><code>validation</code></td><td>no</td><td>shell expression run with <code>bash -c</code>. Passes before → step is skipped. Empty → always run.</td></tr>
+      <tr><td><code>validation</code></td><td>no</td><td>shell expression run with <code>bash -c</code>. If it passes before the step runs, the step is skipped. Empty means always run.</td></tr>
       <tr><td><code>required</code></td><td>no</td><td><code>true</code> aborts the run on failure; otherwise warn and continue</td></tr>
     </table></div>
 
@@ -86,7 +88,7 @@
     </ul>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="migrate provision -m ~/Downloads/friend.json --trust --dry-run">copy</button></div>
 <pre>migrate provision -m ~/Downloads/friend.json --trust --dry-run</pre></div>
-    <div class="note"><span class="ni">!</span><div><b><code>validation</code> expressions are shell.</b> <code>--trust</code> is a decision about the whole file, so read it first.</div></div>
+    <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b><code>validation</code> expressions are shell.</b> <code>--trust</code> is a decision about the whole file, so read it first.</div></div>
 
     <h2 id="model">Execution model</h2>
     <p>For each step the engine:</p>
@@ -131,7 +133,7 @@
   <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#shape" class="on">Shape</a><a href="#config">config</a><a href="#steps">steps</a><a href="#trust">Trust and safety</a><a href="#model">Execution model</a><a href="#contract">Step script contract</a><a href="#example">Example step</a></aside>
 </div>
 
-<footer><div class="wrap foot"><div><b class="mono">&gt;_ migration-machine</b> · MIT</div><nav aria-label="Footer"><a href="index.html">Home</a><a href="docs.html">Docs</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
+<footer><div class="wrap foot"><div><a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="index.html">Home</a><a href="docs.html">Docs</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
 <script src="app.js"></script>
 </body>
 </html>

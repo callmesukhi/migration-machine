@@ -29,6 +29,11 @@ All notable changes to this project are documented here. The format is based on
   manifest in the browser; nothing is uploaded), a clearly labelled simulated **Demo**
   of a run, site-wide search (⌘K), light/dark themes, a mobile menu, and a Safety
   section in the docs. The Demo is an illustration, not output from the real engine.
+- Site look rebuilt around a freight-document identity: Archivo and IBM Plex Mono
+  (self-hosted, SIL OFL), Phosphor icons as a local SVG sprite (MIT), no external
+  requests, one orange accent, square corners. The home page now shows real captured
+  output (a dry run, the installer refusing a bad checksum, the engine refusing an
+  outside manifest). Licences are in `site/third-party-licenses.txt`.
 
 ## [0.1.0] - 2026-05-27
 

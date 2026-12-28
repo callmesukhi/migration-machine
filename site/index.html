@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>migration-machine — move your Mac setup, no Migration Assistant</title>
+<title>migration-machine: move your Mac setup, no Migration Assistant</title>
 <meta name="description" content="Capture your Mac config, carry one folder, and provision a new Mac from a manifest you control. Manifest-driven, modular, encrypted secrets, no Migration Assistant or Time Machine.">
 <meta property="og:title" content="migration-machine">
 <meta property="og:description" content="Move your whole Mac setup to a new machine without Migration Assistant or Time Machine.">
@@ -11,356 +11,429 @@
 <meta property="og:url" content="https://migration-machine.callmesukhi.com/">
 <link rel="canonical" href="https://migration-machine.callmesukhi.com/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
-<script>document.documentElement.classList.add("js");setTimeout(function(){if(!window.mmReady)document.documentElement.classList.remove("js")},3000);try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+<script>document.documentElement.classList.add("js");setTimeout(function(){if(!window.mmReady)document.documentElement.classList.remove("js")},3000);try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 <style>
-  .hero { padding-block: 64px 70px; display: grid; grid-template-columns: 1.24fr .76fr; gap: 48px; align-items: center; }
-  .hero h1 { font-size: clamp(44px, 5.1vw, 74px); margin: 22px 0 22px; }
-  .hero .lede { margin: 0 0 30px; }
-  .install { display: flex; align-items: center; gap: 12px; max-width: 680px; padding: 12px 12px 12px 18px; border-radius: 14px;
-    border: 1px solid var(--line-2); background: var(--glass-solid); font: 12.5px var(--mono); }
-  .install .pr { color: var(--g); user-select: none; }
-  .install code { overflow-x: auto; white-space: nowrap; flex: 1; scrollbar-width: none; }
-  @media (max-width: 1280px) { .install code { white-space: normal; word-break: break-all; } }
-  .hint { font-size: 13px; color: var(--faint); margin: 12px 2px 26px; }
-  .hint a { color: var(--c); border-bottom: 1px solid color-mix(in srgb, var(--c) 40%, transparent); }
-  .facts { display: flex; gap: 8px 22px; flex-wrap: wrap; font: 12px var(--mono); color: var(--muted); margin-top: 34px; padding-top: 22px; border-top: 1px solid var(--line); max-width: 680px; }
-  .facts b { color: var(--text); font-weight: 600; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-  /* the manifest slip: the hero object */
-  .slip-wrap { filter: drop-shadow(0 40px 40px rgba(0,0,0,.45)); transform: rotate(1.8deg); max-width: 400px; margin-left: auto; }
-  .slip { position: relative; background: #f4efe3; color: #1b1d21; padding: 30px 24px 38px; font: 12px/1.5 var(--mono);
-    -webkit-mask: radial-gradient(7px at 50% 0, #0000 96%, #000) top / 20px 51% repeat-x, radial-gradient(7px at 50% 100%, #0000 96%, #000) bottom / 20px 51% repeat-x;
-            mask: radial-gradient(7px at 50% 0, #0000 96%, #000) top / 20px 51% repeat-x, radial-gradient(7px at 50% 100%, #0000 96%, #000) bottom / 20px 51% repeat-x; }
-  .slip h4 { margin: 0; font: 800 12px var(--mono); letter-spacing: .14em; text-transform: uppercase; }
-  .slip .sub { color: #6b6558; font-size: 12px; margin: 3px 0 18px; }
-  .slip hr { border: 0; border-top: 1.5px dashed #b9b19c; margin: 14px 0; }
-  .slip .row { padding: 5px 0; color: #1b1d21; }
-  .slip .row .lead { border-bottom-color: #b9b19c; }
-  .slip .n { color: #8a8372; width: 22px; }
-  .st { font-weight: 700; min-width: 74px; text-align: right; color: #8a8372; }
-  .st.run { color: #1b1d21; } .st.ok { color: #0d7a3f; } .st.skip { color: #6b6558; }
-  @media (prefers-reduced-motion: no-preference) { .st.run { animation: pulse 1s ease-in-out infinite; } }
-  @keyframes pulse { 50% { opacity: .35; } }
-  .slip .tot { font-weight: 700; display: flex; justify-content: space-between; }
-  .slip .slip-note { color: #6b6558; font-size: 11.5px; margin-top: 12px; }
-  .stamp { position: absolute; right: 20px; top: 22px; border: 3px solid #0d7a3f; color: #0d7a3f; padding: 3px 11px; border-radius: 6px;
-    font: 800 16px var(--mono); letter-spacing: .14em; transform: rotate(-9deg) scale(1.4); opacity: 0; transition: opacity .3s, transform .4s cubic-bezier(.16,1,.3,1); }
-  .stamp.show { opacity: .88; transform: rotate(-9deg) scale(1); }
+  /* hero: a poster headline over a working proof */
+  .h-hero { padding-block: clamp(26px, 3.6vw, 48px) clamp(40px, 5vw, 72px); }
+  .h-hero h1 { font-size: clamp(36px, 6vw, 88px); line-height: .96; margin: 0 0 clamp(24px, 3vw, 40px); }
+  .h-hero h1 .ln { display: block; }
+  .h-mark { background: var(--accent); color: var(--on-accent); padding: 0 .13em; margin-left: -.05em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  .h-hero-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(28px, 4vw, 56px); align-items: start; }
+  .h-hero .lede { margin: 0 0 26px; }
+  .h-hero .cmd { margin-bottom: 22px; font-size: 12.5px; }
+  .h-term { margin: 0; }
+  .h-term pre { margin: 0; padding: 16px 20px 20px; font: 400 12px/1.6 var(--f-mono); overflow-x: auto; }
+  .tl { display: block; white-space: pre-wrap; }
+  .tl .w { color: var(--sheet-accent); }
+  .h-cap { margin: 12px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--mute); max-width: 60ch; }
+  @media (prefers-reduced-motion: no-preference) {
+    .js .tl { animation: tl .4s var(--ease) both; animation-delay: calc(var(--i) * 80ms + 300ms); }
+  }
+  @keyframes tl { from { opacity: 0; transform: translateY(6px); } }
 
-  section { padding: 92px 0; border-top: 1px solid var(--line); }
-  h2 { font-size: clamp(34px, 4.4vw, 56px); margin: 14px 0 16px; max-width: 760px; }
-  .sec-lede { color: var(--muted); max-width: 580px; font-size: 17px; margin: 0; }
+  /* three moves: full-bleed rows that invert under the pointer */
+  .h-acts { border-top: 2px solid var(--rule); }
+  .act { border-bottom: 2px solid var(--rule); color: var(--ink); transition: background-color .3s var(--ease), color .3s var(--ease); }
+  .act-in { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 20px clamp(24px, 4vw, 64px); padding-block: clamp(28px, 4vw, 52px); align-items: start; }
+  .act h2 { font-size: clamp(46px, 7.6vw, 112px); line-height: .9; letter-spacing: -.04em; }
+  .act-body p { margin: 0 0 16px; font-size: clamp(16.5px, 1.4vw, 19px); line-height: 1.55; max-width: 31em; }
+  .act-body p + p { color: var(--mute); font-size: 15.5px; }
+  .h-cli { display: flex; gap: 10px; align-items: baseline; font: 500 14px/1.4 var(--f-mono); padding: 10px 14px; border: 1px solid var(--rule); margin-top: 6px; overflow-x: auto; white-space: nowrap; }
+  .h-cli::before { content: "$"; color: var(--aink); user-select: none; }
+  .tree { list-style: none; margin: 10px 0 0; padding: 0; font: 500 13.5px/1.35 var(--f-mono); }
+  .tree .root { font-weight: 600; padding-bottom: 8px; }
+  .tree li:not(.root) { position: relative; display: grid; grid-template-columns: 7.5em 1fr; gap: 12px; padding: 7px 0 7px 22px; }
+  .tree li:not(.root)::before { content: ""; position: absolute; left: 2px; top: 0; bottom: 0; border-left: 1px solid var(--rule); }
+  .tree li:not(.root)::after { content: ""; position: absolute; left: 2px; top: 50%; width: 14px; border-top: 1px solid var(--rule); }
+  .tree li:last-child::before { bottom: 50%; }
+  .tree li span:last-child { color: var(--mute); }
+  .act-outro { padding-block: clamp(28px, 3.6vw, 48px); font-size: clamp(19px, 2vw, 26px); line-height: 1.4; max-width: 34em; color: var(--mute); }
+  .act-outro b { color: var(--ink); font-weight: 700; }
+  @media (hover: hover) and (pointer: fine) {
+    .act:hover { background: var(--inv-bg); --ink: var(--inv-ink); --mute: var(--inv-mute); --aink: var(--inv-aink); --line: var(--inv-line); --rule: var(--inv-ink); }
+  }
 
-  /* capture / carry / provision */
-  .moves { display: grid; grid-template-columns: 1fr 1fr; gap: 60px; margin-top: 44px; align-items: start; }
-  .move { display: grid; grid-template-columns: 54px 1fr; gap: 6px 18px; padding: 22px 0; border-bottom: 1px solid var(--line); }
-  .move:first-child { border-top: 1px solid var(--line); }
-  .move .no { font: 500 44px/1 var(--serif); color: var(--g); grid-row: span 2; }
-  .move h3 { font-size: 19px; }
-  .move p { margin: 0; color: var(--muted); font-size: 15px; }
-  .folder { padding: 26px 26px 22px; }
-  .folder .path { font: 600 14px var(--mono); margin-bottom: 14px; color: var(--text); }
-  .folder .row { padding: 7px 0; font: 13px var(--mono); }
-  .folder .row span:first-child { color: var(--c); min-width: 86px; }
-  .folder .row span:last-child { color: var(--muted); }
-  .folder .row.sec span:first-child { color: var(--v); }
-  .folder .folder-foot { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line-2); font: 12px var(--mono); color: var(--faint); }
+  /* manifest viewer: pick a step, read the exact JSON */
+  .h-sec { padding-block: clamp(56px, 8vw, 112px); }
+  .h-sec h2 { font-size: clamp(32px, 4.6vw, 64px); max-width: 15em; margin-bottom: 18px; }
+  .h-sec .lede { margin: 0; }
+  .h-viewer { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); margin-top: clamp(28px, 4vw, 48px); border: 1px solid var(--rule); }
+  .h-steps { display: flex; flex-direction: column; border-right: 1px solid var(--rule); }
+  .h-steps a { display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; align-items: center; padding: 14px 18px; border-top: 1px solid var(--line); font-weight: 600; font-size: 16px; line-height: 1.25; }
+  .h-steps a:first-child { border-top: 0; }
+  .h-steps a small { grid-column: 1 / -1; font: 500 12px var(--f-mono); color: var(--mute); }
+  .h-steps a:hover { background: var(--bg-2); }
+  .h-steps a[aria-selected="true"] { background: var(--ink); color: var(--bg); --mute: var(--inv-mute); --aink: var(--inv-aink); }
+  .h-steps a[aria-selected="true"]:hover { background: var(--ink); }
+  .h-pane { border: 0; min-width: 0; }
+  .js .h-pane { min-height: 100%; display: flex; flex-direction: column; }
+  .js .h-pane[hidden] { display: none; }
+  .h-pane + .h-pane { border-top: 1px solid var(--sheet-line); }
+  .h-pane-hd { display: flex; justify-content: space-between; gap: 12px; padding: 10px 18px; font: 500 12px var(--f-mono); color: var(--sheet-mute); border-bottom: 1px solid var(--sheet-line); }
+  .h-pane pre { margin: 0; padding: 18px 20px; font: 400 13.5px/1.75 var(--f-mono); overflow-x: auto; }
+  .h-how { margin: auto 0 0; padding: 14px 20px 18px; border-top: 1px solid var(--sheet-line); font-size: 15px; line-height: 1.55; color: var(--sheet-mute); }
+  .h-how b { color: var(--sheet-ink); font-weight: 600; }
+  .h-viewer-note { margin: 14px 0 0; font-size: 14.5px; color: var(--mute); max-width: 60ch; }
 
-  /* bento */
-  .bento { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; margin-top: 44px; }
-  .cell { padding: 26px; }
-  .cell h3 { font-size: 18px; margin: 12px 0 6px; }
-  .cell p { margin: 0; color: var(--muted); font-size: 14.5px; }
-  .c7 { grid-column: span 7; } .c5 { grid-column: span 5; } .c4 { grid-column: span 4; }
-  pre.code { margin: 18px 0 0; padding: 16px 18px; border-radius: 12px; background: #070a0f; border: 1px solid var(--line); font-size: 12.5px; line-height: 1.75; overflow-x: auto; color: #d7dee8; }
-  [data-theme="light"] pre.code { background: #10151c; }
-  .flow { margin-top: 20px; display: grid; gap: 0; }
-  .flow .stepn { display: grid; grid-template-columns: 28px 1fr; gap: 14px; position: relative; padding-bottom: 18px; }
-  .flow .stepn:not(:last-child)::before { content: ""; position: absolute; left: 13px; top: 28px; bottom: 0; width: 1px; background: var(--line-2); }
-  .flow .b { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-2); display: grid; place-items: center; font: 600 12px var(--mono); color: var(--muted); background: var(--bg); }
-  .flow .stepn.hit .b { border-color: var(--g); color: var(--g); }
-  .flow code { font-size: 12.5px; color: var(--c); }
-  .flow small { display: block; color: var(--faint); font-size: 13px; }
-  .dmg { display: flex; align-items: center; gap: 16px; margin-top: 20px; padding: 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--glass-solid); }
-  .dmg .ico { width: 52px; height: 60px; border-radius: 12px; background: linear-gradient(160deg, #2a2540, #17142a); border: 1px solid color-mix(in srgb, var(--v) 50%, transparent); display: grid; place-items: center; font-size: 22px; color: var(--v); }
-  .dmg b { font: 600 13px var(--mono); display: block; }
-  .dmg span { font-size: 12.5px; color: var(--muted); }
-  .win { margin-top: 18px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--glass-solid); overflow: hidden; }
-  .win .tb { display: flex; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--line); align-items: center; }
-  .win .tb i { width: 10px; height: 10px; border-radius: 50%; background: var(--line-2); }
-  .win .tb span { font: 600 12px var(--sans); margin: 0 auto; color: var(--muted); padding-right: 40px; }
-  .win ul { list-style: none; margin: 0; padding: 12px 14px; display: grid; gap: 7px; font-size: 13px; }
-  .win li { display: flex; justify-content: space-between; }
-  .win li em { font-style: normal; font-family: var(--mono); font-size: 12px; }
-  .bar { height: 5px; border-radius: 4px; background: var(--line); margin: 0 14px 14px; overflow: hidden; }
-  .bar i { display: block; height: 100%; width: 62%; background: var(--g); border-radius: 4px; }
-  .ok { color: var(--g); } .wt { color: var(--warn); } .sk { color: var(--faint); }
+  /* evidence: the tool refusing things */
+  .h-trust { border-top: 2px solid var(--rule); }
+  .h-trust-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(28px, 5vw, 80px); align-items: start; }
+  .h-trust-lead { position: sticky; top: calc(var(--navh) + 36px); }
+  .h-trust-lead p { margin: 0 0 28px; }
+  .h-stamp { display: inline-block; margin-top: 52px; margin-left: 10px; padding: 10px 20px 12px; border: 4px solid var(--accent); color: var(--aink); font: 800 clamp(28px, 3.4vw, 46px)/1 var(--f-sans); font-stretch: 125%; letter-spacing: .04em; text-transform: uppercase; transform: rotate(-6deg); outline: 2px solid var(--accent); outline-offset: 4px; }
+  .h-stamp small { display: block; margin-top: 8px; font: 600 11px/1.3 var(--f-mono); letter-spacing: .14em; }
+  .js .h-stamp { opacity: 0; transform: rotate(-6deg) scale(1.8); }
+  .js .h-stamp.in { opacity: 1; transform: rotate(-6deg) scale(1); transition: opacity .12s linear, transform .42s cubic-bezier(.2, 1.7, .4, 1); }
+  @media (prefers-reduced-motion: reduce) { .js .h-stamp { opacity: 1; transform: rotate(-6deg); } }
+  .h-proof { padding-bottom: clamp(30px, 3.6vw, 48px); margin-bottom: clamp(30px, 3.6vw, 48px); border-bottom: 1px solid var(--rule); }
+  .h-proof:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+  .h-proof h3 { font-size: clamp(22px, 2.3vw, 30px); margin-bottom: 10px; }
+  .h-proof > p { margin: 0 0 16px; color: var(--mute); max-width: 36em; }
+  .h-proof pre { margin: 0; padding: 16px 18px; font: 400 12.5px/1.65 var(--f-mono); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .h-proof .cap { margin: 8px 0 0; font-size: 13px; color: var(--mute); }
+  .h-ci { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--rule); }
+  .h-ci li { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); font-weight: 600; }
+  .h-ci code { font-size: 12.5px; font-weight: 500; color: var(--mute); }
 
-  /* trust */
-  .trust { display: grid; grid-template-columns: 1.15fr .85fr; gap: 40px; margin-top: 44px; align-items: start; }
-  table.ledger { width: 100%; border-collapse: collapse; font-size: 14px; }
-  table.ledger th { text-align: left; font: 600 11.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--faint); padding: 0 12px 12px 0; }
-  table.ledger td { padding: 14px 12px 14px 0; border-top: 1px solid var(--line); }
-  .pill { font: 600 11.5px var(--mono); padding: 3px 9px; border-radius: 999px; border: 1px dashed var(--line-2); color: var(--faint); }
-  .pill.want { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
-  .notbag { padding: 26px; }
-  .notbag h3 { font-size: 18px; margin-bottom: 4px; }
-  .notbag .row { padding: 9px 0; font-size: 14px; }
-  .notbag .row span:last-child { color: var(--faint); font: 12px var(--mono); }
-  .cta { text-align: center; padding: 110px 0; }
-  .cta h2 { margin: 0 auto 28px; }
-  .cta .install { margin: 0 auto 18px; }
+  /* honest status */
+  .h-status { border-top: 2px solid var(--rule); }
+  .h-status-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(28px, 5vw, 80px); margin-top: clamp(28px, 4vw, 48px); align-items: start; }
+  table.h-log { width: 100%; border-collapse: collapse; }
+  table.h-log th { text-align: left; font: 600 11.5px var(--f-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--mute); padding: 0 14px 10px 0; border-bottom: 2px solid var(--rule); }
+  table.h-log td { padding: 16px 14px 16px 0; border-bottom: 1px solid var(--line); font-size: 15px; vertical-align: middle; }
+  table.h-log td:first-child { font-weight: 700; font-stretch: 112%; font-size: 18px; letter-spacing: -.01em; white-space: nowrap; }
+  .h-want, .h-unv { display: inline-block; font: 600 11.5px/1 var(--f-mono); letter-spacing: .06em; text-transform: uppercase; padding: 5px 8px; border: 1px solid currentColor; }
+  .h-want { color: var(--aink); }
+  .h-unv { color: var(--mute); border-style: dashed; }
+  .h-blank::after { content: ""; display: block; width: 5em; border-bottom: 2px dashed var(--line); }
+  .h-bag h3 { font-size: 22px; margin-bottom: 14px; }
+  .h-bag dl { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 12px 24px; margin: 0; padding-top: 14px; border-top: 2px solid var(--rule); }
+  .h-bag dt { font-weight: 700; }
+  .h-bag dd { margin: 0; font: 500 13px/1.5 var(--f-mono); color: var(--mute); }
+  .h-bag p { margin: 18px 0 0; font-size: 15px; color: var(--mute); }
+
+  .h-cta { border-top: 2px solid var(--rule); padding-block: clamp(64px, 9vw, 128px); }
+  .h-cta h2 { font-size: clamp(38px, 6.6vw, 96px); max-width: 11em; margin-bottom: clamp(24px, 3vw, 40px); }
+  .h-cta .cmd { max-width: 720px; margin-bottom: 18px; }
+  .h-cta p { margin: 0; color: var(--mute); font-size: 15.5px; max-width: 72ch; }
+  .h-cta p code { white-space: nowrap; }
+  .h-cta p a { text-decoration: underline; text-underline-offset: 3px; }
 
   @media (max-width: 960px) {
-    .hero, .moves, .trust { grid-template-columns: 1fr; gap: 40px; }
-    .slip-wrap { margin: 0 auto; transform: rotate(1deg); }
-    .c7, .c5, .c4 { grid-column: span 12; }
+    .h-hero-grid, .h-trust-grid, .h-status-grid { grid-template-columns: minmax(0, 1fr); }
+    .act-in { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+    .h-trust-lead { position: static; }
+    .h-viewer { grid-template-columns: minmax(0, 1fr); }
+    .h-steps { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--rule); }
+    .h-steps a { min-width: 200px; border-top: 0; border-left: 1px solid var(--line); }
+    .h-steps a:first-child { border-left: 0; }
   }
-  @media (max-width: 640px) {
-    .hero { padding-block: 36px 56px; }
-    .slip-wrap { max-width: calc(100% - 10px); transform: rotate(.8deg); }
-    .nav-right .btn { display: none; }
-    section { padding: 64px 0; }
+  @media (max-width: 560px) {
+    .h-hero h1 { font-size: clamp(34px, 10.6vw, 44px); }
+    .h-hero .cmd code { font-size: 12px; }
+    .tree li:not(.root) { grid-template-columns: 6.6em 1fr; }
+    table.h-log th { padding-right: 8px; font-size: 10.5px; letter-spacing: .04em; }
+    table.h-log td { padding: 14px 8px 14px 0; font-size: 14px; }
+    table.h-log td:first-child { white-space: normal; font-size: 16px; }
+    .h-want, .h-unv { font-size: 10.5px; padding: 4px 6px; }
+    .h-cta p code { white-space: normal; overflow-wrap: anywhere; }
+  }
+  @media (max-width: 340px) {
+    .h-status-grid > .rv:first-child { overflow-x: auto; }
   }
 </style>
 </head>
 <body>
 <a class="skiplink" href="#main">Skip to content</a>
-<div class="ambient"></div>
 
 <nav class="nav" aria-label="Main"><div class="nav-in">
-  <a class="brand" href="index.html"><span class="mark">&gt;_</span> migration-machine</a>
-  <div class="nav-links" id="nav-links"><a href="index.html" aria-current="page">Home</a><a href="builder.html">Builder</a><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub ↗</a></div>
+  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="index.html" aria-current="page">Home</a><a href="builder.html">Builder</a><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
   <div class="nav-right">
-    <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><span aria-hidden="true">⌕</span><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
-    <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme">◐</button>
-    <a class="btn" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub ↗</a>
-    <button class="iconbtn nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu">≡</button>
+    <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
+    <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
+    <a class="btn" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-up-right"/></svg></a>
+    <button class="iconbtn nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu"><svg class="i" aria-hidden="true"><use href="icons.svg#list"/></svg></button>
   </div>
 </div></nav>
 
 <main id="main">
-<header class="wrap hero">
-  <div>
-    <span class="chip"><span class="dot-live"></span> <b>v0.1.0</b> · MIT · plain bash, no runtime to install</span>
-    <h1>Your whole Mac,<br>in <span class="accent">one folder.</span></h1>
-    <p class="lede">Capture your setup on the old Mac. Carry a single folder across. Provision the new one from a manifest you can read, dry-run, and edit. No Migration Assistant, no Time Machine, no black box.</p>
-    <div class="install">
-      <span class="pr">$</span><code>curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash</code>
-      <button class="copy" data-copy="curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash">copy</button>
+<header class="wrap h-hero">
+  <h1><span class="ln">Your whole Mac,</span><span class="ln">in <span class="h-mark">one folder.</span></span></h1>
+  <div class="h-hero-grid">
+    <div>
+      <p class="lede">Capture your setup, carry one folder, and provision the new Mac from a manifest you can read.</p>
+      <div class="cmd"><span class="pr">$</span><code><span class="nw">curl -fsSL https://migration-machine.callmesukhi.com/install.sh</span> <span class="nw">| bash</span></code><button class="copy" type="button" data-copy="curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash">copy</button></div>
+      <a class="lnk" href="builder.html">Build your manifest <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
     </div>
-    <p class="hint">Rather read it first? <a href="install.sh">view install.sh</a> · it installs a pinned release and checks its sha256 before running anything.</p>
-    <div style="display:flex; gap:12px; flex-wrap:wrap;">
-      <a class="btn primary" href="builder.html">Build your manifest →</a>
-      <a class="btn" href="docs.html">Read the runbook</a>
-    </div>
-    <div class="facts"><span><b>8</b> modular steps</span><span><b>AES-256</b> secrets bundle</span><span><b>--dry-run</b> everywhere</span><span><b>Homebrew</b> + MacPorts</span></div>
-  </div>
-
-  <div class="slip-wrap" aria-label="Animated example of a manifest run">
-    <div class="slip" id="slip">
-      <h4>Migration manifest</h4>
-      <div class="sub">local-mymac.json</div>
-      <hr>
-      <div id="slip-rows"></div>
-      <hr>
-      <div class="tot"><span>RAN <span id="t-ran">0</span> · SKIPPED <span id="t-skip">0</span> · FAILED 0</span></div>
-      <div class="slip-note">Carry this folder → provision anywhere.<br>Log: ~/Sync/migration/logs/provision-20261227.log</div>
-      <div class="stamp" id="stamp">VERIFIED</div>
-    </div>
+    <figure class="h-term">
+      <div class="sheet"><pre aria-label="Output of migrate provision with --dry-run on the example manifest"><span class="tl" style="--i:0"><span class="t-p">$</span> migrate --data /tmp/migration provision \</span><span class="tl" style="--i:1">    -m manifests/example-homebrew.json --dry-run --ui cli</span><span class="tl" style="--i:3">Migration Machine  (8 steps)</span><span class="tl" style="--i:3"><span class="t-c">Log: /tmp/migration/logs/provision-20261227-194543.log</span></span><span class="tl" style="--i:4"> </span><span class="tl" style="--i:5">[1/8] Xcode Command Line Tools</span><span class="tl" style="--i:6">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:7">[2/8] Homebrew</span><span class="tl" style="--i:8">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:9">[3/8] SSH &amp; GPG keys</span><span class="tl" style="--i:10">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:11">[4/8] Packages &amp; apps</span><span class="tl" style="--i:12">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:13">[5/8] Dotfiles</span><span class="tl" style="--i:14">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:15">[6/8] macOS system settings</span><span class="tl" style="--i:16">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:17">[7/8] App preferences &amp; config</span><span class="tl" style="--i:18">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:19">[8/8] TouchID for sudo</span><span class="tl" style="--i:20">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:21"> </span><span class="tl" style="--i:22">All done. Open a fresh terminal, then finish the manual checklist in the README.</span></pre></div>
+      <figcaption class="h-cap">Real output of a dry run on the example manifest. The Mac that produced it already had Xcode tools and Homebrew, so those steps skipped.</figcaption>
+    </figure>
   </div>
 </header>
 
-<section>
-  <div class="wrap">
-    <p class="eyebrow">How it works</p>
-    <h2>Capture once. Carry one folder. Provision anywhere.</h2>
-    <p class="sec-lede">The repo is the tool. Your config is data. Keep them apart and the tool stays generic enough for anyone to clone.</p>
-    <div class="moves">
-      <div class="rv">
-        <div class="move"><div class="no">1</div><h3>Capture</h3><p>On the old Mac: dotfiles, <code>~/.config</code>, a Brewfile, editor settings, app preferences, macOS defaults, bookmarks.</p></div>
-        <div class="move"><div class="no">2</div><h3>Carry</h3><p>One folder. Cloud sync, a USB stick, whatever you trust. Secrets are already encrypted before they travel.</p></div>
-        <div class="move"><div class="no">3</div><h3>Provision</h3><p>On the new Mac: Xcode CLT, package manager, packages, dotfiles, settings, keys. Each step checks itself first.</p></div>
-      </div>
-      <div class="glass folder rv">
-        <div class="path">~/Sync/migration/</div>
-        <div class="row"><span>payload/</span><i class="lead"></i><span>dotfiles · ~/.config · app prefs</span></div>
-        <div class="row"><span>manifest/</span><i class="lead"></i><span>Brewfile · defaults · editor lists</span></div>
-        <div class="row sec"><span>secrets/</span><i class="lead"></i><span>secrets.dmg · AES-256 🔒</span></div>
-        <div class="row"><span>logs/</span><i class="lead"></i><span>capture-…log · provision-…log</span></div>
-        <div class="folder-foot">MIGRATION_DATA=~/Sync/migration &nbsp; or &nbsp; migrate --data DIR</div>
-      </div>
+<section class="h-acts" aria-label="How it works">
+  <div class="act"><div class="wrap act-in">
+    <h2>Capture</h2>
+    <div class="act-body">
+      <p>On the old Mac: dotfiles, <code>~/.config</code>, a Brewfile, editor settings, app preferences, macOS defaults, bookmarks.</p>
+      <div class="h-cli">migrate capture</div>
     </div>
-  </div>
+  </div></div>
+  <div class="act"><div class="wrap act-in">
+    <h2>Carry</h2>
+    <div class="act-body">
+      <p>One folder. Cloud sync, a USB stick, whatever you trust.</p>
+      <p>Secrets are already encrypted before they travel: SSH and GPG live in an AES-256 disk image, and its safety is your passphrase.</p>
+      <ul class="tree">
+        <li class="root">~/Sync/migration/</li>
+        <li><span>payload/</span><span>dotfiles, ~/.config, app prefs</span></li>
+        <li><span>manifest/</span><span>Brewfile, defaults, editor lists</span></li>
+        <li><span>secrets/</span><span>secrets.dmg, AES-256 encrypted</span></li>
+        <li><span>logs/</span><span>capture and provision logs</span></li>
+      </ul>
+    </div>
+  </div></div>
+  <div class="act"><div class="wrap act-in">
+    <h2>Provision</h2>
+    <div class="act-body">
+      <p>On the new Mac: Xcode CLT, package manager, packages, dotfiles, settings, keys. Each step checks itself first.</p>
+      <p>A window when there is a desktop, a plain terminal list when there isn't. It picks one automatically.</p>
+      <div class="h-cli">migrate provision -m local-mymac --dry-run</div>
+    </div>
+  </div></div>
+  <div class="wrap"><p class="act-outro"><b>The repo is the tool. Your config is data.</b> Keep them apart and the tool stays generic enough for anyone to clone.</p></div>
 </section>
 
-<section>
+<section class="h-sec" aria-labelledby="read-h">
   <div class="wrap">
-    <p class="eyebrow">Why you can trust it</p>
-    <h2>A migration you can read before you run it.</h2>
-    <p class="sec-lede">Every action is a small shell script, declared in a manifest, that you can inspect, dry-run, and override.</p>
-    <div class="bento">
-      <div class="glass cell c7 rv">
-        <span class="tag req">manifest</span>
-        <h3>Declare it in JSON. The engine does the rest.</h3>
-        <p>Order, validation, and whether a failure is fatal live in data, not in the engine.</p>
-<pre class="code"><span class="pn">{</span>
-  <span class="k">"config"</span><span class="pn">: {</span>
-    <span class="k">"packageManager"</span><span class="pn">:</span> <span class="s">"brew"</span><span class="pn">,</span>
-    <span class="k">"dotfilesRepo"</span><span class="pn">:</span> <span class="s">"git@github.com:you/dotfiles.git"</span>
-  <span class="pn">},</span>
-  <span class="k">"steps"</span><span class="pn">: [{</span>
-    <span class="k">"id"</span><span class="pn">:</span> <span class="s">"dotfiles"</span><span class="pn">,</span>
-    <span class="k">"run"</span><span class="pn">:</span> <span class="s">"steps/dotfiles.sh"</span><span class="pn">,</span>
-    <span class="k">"validation"</span><span class="pn">:</span> <span class="s">"test -e $HOME/.config/dotfiles"</span><span class="pn">,</span>
-    <span class="k">"required"</span><span class="pn">:</span> <span class="n">false</span>
-  <span class="pn">}]</span>
-<span class="pn">}</span></pre>
+    <h2 id="read-h">A migration you can read before you run it.</h2>
+    <p class="lede">Every action is a small shell script, declared in a manifest, that you can inspect, dry-run, and override. Pick a step.</p>
+    <div class="h-viewer" data-viewer>
+      <div class="h-steps" role="tablist" aria-orientation="vertical" aria-label="Parts of manifests/example-homebrew.json">
+        <a role="tab" id="t-config" href="#v-config" aria-controls="v-config" aria-selected="true"><span>Settings</span><small>config</small></a>
+        <a role="tab" id="t-xcode-clt" href="#v-xcode-clt" aria-controls="v-xcode-clt" aria-selected="false"><span>Xcode Command Line Tools</span><span class="tag req">required</span><small>xcode-clt</small></a>
+        <a role="tab" id="t-package-manager" href="#v-package-manager" aria-controls="v-package-manager" aria-selected="false"><span>Homebrew</span><span class="tag req">required</span><small>package-manager</small></a>
+        <a role="tab" id="t-secrets" href="#v-secrets" aria-controls="v-secrets" aria-selected="false"><span>SSH &amp; GPG keys</span><small>secrets</small></a>
+        <a role="tab" id="t-packages" href="#v-packages" aria-controls="v-packages" aria-selected="false"><span>Packages &amp; apps</span><small>packages</small></a>
+        <a role="tab" id="t-dotfiles" href="#v-dotfiles" aria-controls="v-dotfiles" aria-selected="false"><span>Dotfiles</span><small>dotfiles</small></a>
+        <a role="tab" id="t-macos-defaults" href="#v-macos-defaults" aria-controls="v-macos-defaults" aria-selected="false"><span>macOS system settings</span><small>macos-defaults</small></a>
+        <a role="tab" id="t-restore-config" href="#v-restore-config" aria-controls="v-restore-config" aria-selected="false"><span>App preferences &amp; config</span><small>restore-config</small></a>
+        <a role="tab" id="t-touchid-sudo" href="#v-touchid-sudo" aria-controls="v-touchid-sudo" aria-selected="false"><span>TouchID for sudo</span><small>touchid-sudo</small></a>
       </div>
-      <div class="glass cell c5 rv">
-        <span class="tag">idempotent</span>
-        <h3>Validate → run → verify.</h3>
-        <p>Re-running is safe. Finished steps skip themselves.</p>
-        <div class="flow">
-          <div class="stepn hit"><div class="b">1</div><div><code>test -e ~/.config/dotfiles</code><small>exit 0 → already set, skipped</small></div></div>
-          <div class="stepn"><div class="b">2</div><div><code>bash steps/dotfiles.sh</code><small>only if validation failed</small></div></div>
-          <div class="stepn"><div class="b">3</div><div><code>validate again</code><small>"ran, but did not validate" is a warning</small></div></div>
+      <div class="sheet h-panes">
+        <div class="h-pane" role="tabpanel" id="v-config" aria-labelledby="t-config">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>config</span></div>
+<pre>{
+  <span class="k">"packageManager"</span>: <span class="s">"brew"</span>,
+  <span class="k">"dotfilesRepo"</span>: <span class="s">"git@github.com:YOUR_GITHUB_USERNAME/dotfiles.git"</span>,
+  <span class="k">"dotfilesCloneDir"</span>: <span class="s">"dotfiles"</span>,
+  <span class="k">"dotfilesInstall"</span>: <span class="s">"./install.sh"</span>,
+  <span class="k">"commitMonoUrl"</span>: <span class="s">""</span>,
+  <span class="k">"brewfile"</span>: <span class="s">"manifest/Brewfile"</span>,
+  <span class="k">"secretsDmg"</span>: <span class="s">"secrets/secrets.dmg"</span>
+}</pre>
+          <p class="h-how">Plain settings. Each key reaches the step scripts as <b>CFG_</b> plus the uppercase key, so <b>brewfile</b> becomes <b>CFG_BREWFILE</b>. Nothing here runs by itself.</p>
+        </div>
+        <div class="h-pane" role="tabpanel" id="v-xcode-clt" aria-labelledby="t-xcode-clt">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>steps[0]</span></div>
+<pre>{
+  <span class="k">"id"</span>: <span class="s">"xcode-clt"</span>,
+  <span class="k">"title"</span>: <span class="s">"Xcode Command Line Tools"</span>,
+  <span class="k">"subtitle"</span>: <span class="s">"Compilers, git, and python3"</span>,
+  <span class="k">"run"</span>: <span class="s">"steps/xcode-clt.sh"</span>,
+  <span class="k">"validation"</span>: <span class="s">"/usr/bin/xcode-select -p &gt;/dev/null 2&gt;&amp;1"</span>,
+  <span class="k">"required"</span>: <span class="n">true</span>
+}</pre>
+          <p class="h-how">Runs <b>validation</b> first. Exit 0 means it is already set, so the step is skipped. <b>required</b> is true: if the step fails, the whole run stops.</p>
+        </div>
+        <div class="h-pane" role="tabpanel" id="v-package-manager" aria-labelledby="t-package-manager">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>steps[1]</span></div>
+<pre>{
+  <span class="k">"id"</span>: <span class="s">"package-manager"</span>,
+  <span class="k">"title"</span>: <span class="s">"Homebrew"</span>,
+  <span class="k">"subtitle"</span>: <span class="s">"macOS package manager"</span>,
+  <span class="k">"run"</span>: <span class="s">"steps/package-manager.sh"</span>,
+  <span class="k">"validation"</span>: <span class="s">"command -v brew &gt;/dev/null 2&gt;&amp;1 || [ -x /opt/homebrew/bin/brew ] || [ -x /usr/local/bin/brew ]"</span>,
+  <span class="k">"required"</span>: <span class="n">true</span>
+}</pre>
+          <p class="h-how">Runs <b>validation</b> first. Exit 0 means it is already set, so the step is skipped. <b>required</b> is true: if the step fails, the whole run stops.</p>
+        </div>
+        <div class="h-pane" role="tabpanel" id="v-secrets" aria-labelledby="t-secrets">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>steps[2]</span></div>
+<pre>{
+  <span class="k">"id"</span>: <span class="s">"secrets"</span>,
+  <span class="k">"title"</span>: <span class="s">"SSH &amp; GPG keys"</span>,
+  <span class="k">"subtitle"</span>: <span class="s">"Restore from the encrypted bundle"</span>,
+  <span class="k">"run"</span>: <span class="s">"steps/secrets.sh"</span>,
+  <span class="k">"validation"</span>: <span class="s">"ls $HOME/.ssh/id_* &gt;/dev/null 2&gt;&amp;1"</span>,
+  <span class="k">"required"</span>: <span class="n">false</span>
+}</pre>
+          <p class="h-how">Runs <b>validation</b> first. Exit 0 means it is already set, so the step is skipped. <b>required</b> is false: a failure warns and the run continues.</p>
+        </div>
+        <div class="h-pane" role="tabpanel" id="v-packages" aria-labelledby="t-packages">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>steps[3]</span></div>
+<pre>{
+  <span class="k">"id"</span>: <span class="s">"packages"</span>,
+  <span class="k">"title"</span>: <span class="s">"Packages &amp; apps"</span>,
+  <span class="k">"subtitle"</span>: <span class="s">"Install everything in the Brewfile"</span>,
+  <span class="k">"run"</span>: <span class="s">"steps/packages.sh"</span>,
+  <span class="k">"validation"</span>: <span class="s">""</span>,
+  <span class="k">"required"</span>: <span class="n">false</span>
+}</pre>
+          <p class="h-how"><b>validation</b> is empty, so this step always runs. <b>required</b> is false: a failure warns and the run continues.</p>
+        </div>
+        <div class="h-pane" role="tabpanel" id="v-dotfiles" aria-labelledby="t-dotfiles">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>steps[4]</span></div>
+<pre>{
+  <span class="k">"id"</span>: <span class="s">"dotfiles"</span>,
+  <span class="k">"title"</span>: <span class="s">"Dotfiles"</span>,
+  <span class="k">"subtitle"</span>: <span class="s">"Clone the repo and run its installer"</span>,
+  <span class="k">"run"</span>: <span class="s">"steps/dotfiles.sh"</span>,
+  <span class="k">"validation"</span>: <span class="s">"test -e $HOME/.config/dotfiles"</span>,
+  <span class="k">"required"</span>: <span class="n">false</span>
+}</pre>
+          <p class="h-how">Runs <b>validation</b> first. Exit 0 means it is already set, so the step is skipped. <b>required</b> is false: a failure warns and the run continues.</p>
+        </div>
+        <div class="h-pane" role="tabpanel" id="v-macos-defaults" aria-labelledby="t-macos-defaults">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>steps[5]</span></div>
+<pre>{
+  <span class="k">"id"</span>: <span class="s">"macos-defaults"</span>,
+  <span class="k">"title"</span>: <span class="s">"macOS system settings"</span>,
+  <span class="k">"subtitle"</span>: <span class="s">"Apply captured defaults"</span>,
+  <span class="k">"run"</span>: <span class="s">"steps/macos-defaults.sh"</span>,
+  <span class="k">"validation"</span>: <span class="s">""</span>,
+  <span class="k">"required"</span>: <span class="n">false</span>
+}</pre>
+          <p class="h-how"><b>validation</b> is empty, so this step always runs. <b>required</b> is false: a failure warns and the run continues.</p>
+        </div>
+        <div class="h-pane" role="tabpanel" id="v-restore-config" aria-labelledby="t-restore-config">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>steps[6]</span></div>
+<pre>{
+  <span class="k">"id"</span>: <span class="s">"restore-config"</span>,
+  <span class="k">"title"</span>: <span class="s">"App preferences &amp; config"</span>,
+  <span class="k">"subtitle"</span>: <span class="s">"Restore captured app prefs, editor settings, fonts"</span>,
+  <span class="k">"run"</span>: <span class="s">"steps/restore-config.sh"</span>,
+  <span class="k">"validation"</span>: <span class="s">""</span>,
+  <span class="k">"required"</span>: <span class="n">false</span>
+}</pre>
+          <p class="h-how"><b>validation</b> is empty, so this step always runs. <b>required</b> is false: a failure warns and the run continues.</p>
+        </div>
+        <div class="h-pane" role="tabpanel" id="v-touchid-sudo" aria-labelledby="t-touchid-sudo">
+          <div class="h-pane-hd"><span>manifests/example-homebrew.json</span><span>steps[7]</span></div>
+<pre>{
+  <span class="k">"id"</span>: <span class="s">"touchid-sudo"</span>,
+  <span class="k">"title"</span>: <span class="s">"TouchID for sudo"</span>,
+  <span class="k">"subtitle"</span>: <span class="s">"Authenticate sudo with your fingerprint"</span>,
+  <span class="k">"run"</span>: <span class="s">"steps/touchid-sudo.sh"</span>,
+  <span class="k">"validation"</span>: <span class="s">"grep -q pam_tid /etc/pam.d/sudo_local 2&gt;/dev/null"</span>,
+  <span class="k">"required"</span>: <span class="n">false</span>
+}</pre>
+          <p class="h-how">Runs <b>validation</b> first. Exit 0 means it is already set, so the step is skipped. <b>required</b> is false: a failure warns and the run continues.</p>
         </div>
       </div>
-      <div class="glass cell c4 rv">
-        <span class="tag pw">secrets</span>
-        <h3>Keys never travel in plaintext.</h3>
-        <p>SSH and GPG live in an encrypted disk image. Its safety is your passphrase.</p>
-        <div class="dmg"><div class="ico">🔒</div><div><b>secrets.dmg</b><span>AES-256 · asks once on restore</span></div></div>
+    </div>
+    <p class="h-viewer-note">After a step runs, its validation runs again. A step that ran but still does not validate is reported as a warning, and re-running is always safe. <a class="lnk" href="manifest.html">Full manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></p>
+  </div>
+</section>
+
+<section class="h-trust" aria-labelledby="trust-h">
+  <div class="wrap h-sec">
+    <div class="h-trust-grid">
+      <div class="h-trust-lead">
+        <h2 id="trust-h">It won't run what it can't vouch for.</h2>
+        <p class="lede">A migration tool touches your keys and your shell, so the boring safety checks are built in, not bolted on.</p>
+        <a class="lnk" href="docs.html#safety">How the safety checks work <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
+        <div><div class="h-stamp" data-stamp aria-hidden="true">Refused<small>Nothing was installed</small></div></div>
       </div>
-      <div class="glass cell c4 rv">
-        <span class="tag">dry-run</span>
-        <h3>Rehearse before you touch anything.</h3>
-        <p>Every step reports what it would do.</p>
-<pre class="code"><span class="t-p">$</span> migrate provision <span class="k">--dry-run</span>
-<span class="t-dim">[1/8]</span> Xcode CLT   <span class="sk">skip  set</span>
-<span class="t-dim">[2/8]</span> Homebrew    <span class="wt">skip  would run</span>
-<span class="t-dim">[3/8]</span> SSH keys    <span class="wt">skip  would run</span></pre>
-      </div>
-      <div class="glass cell c4 rv">
-        <span class="tag net">ui</span>
-        <h3>A window when there's a desktop.</h3>
-        <p>Terminal list when there isn't. Auto-detected.</p>
-        <div class="win"><div class="tb"><i></i><i></i><i></i><span>Migration Machine</span></div>
-          <ul><li>Xcode Command Line Tools <em class="ok">✓ done</em></li><li>Homebrew <em class="ok">✓ done</em></li><li>Packages &amp; apps <em class="wt">… working</em></li><li>Dotfiles <em class="sk">pending</em></li></ul>
-          <div class="bar"><i></i></div></div>
+      <div>
+        <article class="h-proof rv">
+          <h3>The installer is pinned and verified.</h3>
+          <p>The one-liner installs a specific release, not the moving <code>main</code> branch, and refuses anything whose sha256 doesn't match. A mismatch installs nothing.</p>
+          <div class="sheet"><pre><span class="t-p">$</span> MIGRATION_MACHINE_SHA256=0000…0000 bash install.sh
+&gt;_ Downloading migration-machine (v0.1.0) into /tmp/mm-inst
+<span class="t-bad">error:</span> checksum mismatch for v0.1.0 (expected 0000…0000, got 113e9f2e…7421). Nothing was installed.</pre></div>
+          <p class="cap">Real output with a wrong checksum supplied on purpose. Hashes shortened here.</p>
+        </article>
+        <article class="h-proof rv">
+          <h3>A manifest can't wander off.</h3>
+          <p>Step scripts must live inside the install. A manifest from outside your install or data folder is refused until you read it and pass <code>--trust</code>, even for a dry run.</p>
+          <div class="sheet"><pre><span class="t-p">$</span> migrate provision -m /tmp/Downloads/friend.json
+Refusing to use a manifest from outside this install or your data folder:
+  /tmp/Downloads/friend.json
+
+A manifest can run commands on your Mac (each step's script and each
+validation check, even in --dry-run). Read it first. If you wrote it or
+trust where it came from, run again with --trust.</pre></div>
+          <p class="cap">Real output. The command exits with status 2 and runs nothing.</p>
+        </article>
+        <article class="h-proof rv">
+          <h3>Run on real Macs in CI.</h3>
+          <p>Every change runs on Apple silicon and Intel with the system bash 3.2, including a dry run of both shipped manifests.</p>
+          <ul class="h-ci">
+            <li><span>engine tests, macOS Apple silicon</span><code>macos-latest</code></li>
+            <li><span>engine tests, macOS Intel</span><code>macos-15-intel</code></li>
+          </ul>
+        </article>
       </div>
     </div>
   </div>
 </section>
 
-<section>
-  <div class="wrap">
-    <p class="eyebrow">Hardened by default</p>
-    <h2>It won't run what it can't vouch for.</h2>
-    <p class="sec-lede">A migration tool touches your keys and your shell, so the boring safety checks are built in, not bolted on.</p>
-    <div class="bento">
-      <div class="glass cell c4 rv">
-        <span class="tag req">installer</span>
-        <h3>Pinned and verified.</h3>
-        <p>The one-liner installs a specific release, not the moving <code>main</code> branch, and refuses anything whose sha256 doesn't match. A mismatch installs nothing.</p>
-      </div>
-      <div class="glass cell c4 rv">
-        <span class="tag sudo">manifests</span>
-        <h3>A manifest can't wander off.</h3>
-        <p>Step scripts must live inside the install. A manifest from outside your install or data folder is refused until you read it and pass <code>--trust</code>, even for a dry run.</p>
-      </div>
-      <div class="glass cell c4 rv">
-        <span class="tag net">tested</span>
-        <h3>Run on real Macs in CI.</h3>
-        <p>Every change runs on Apple silicon and Intel with the system bash 3.2, including a dry run of both shipped manifests.</p>
-      </div>
-    </div>
-    <p style="margin-top:18px"><a class="accent" href="docs.html#safety">How the safety checks work →</a></p>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
-    <p class="eyebrow">Honest by design</p>
-    <h2>Tested on: nobody yet. Be the first line.</h2>
-    <p class="sec-lede">The engine, the manifest parser, and the installer are tested in CI on real macOS. The commands that change your system (Homebrew, <code>hdiutil</code>, <code>defaults</code>, <code>pam_tid</code>) are not yet verified end to end on real hardware. We'd rather show that than hide it.</p>
-    <div class="trust">
+<section class="h-status" aria-labelledby="status-h">
+  <div class="wrap h-sec">
+    <h2 id="status-h">Tested on: nobody yet. Be the first line.</h2>
+    <p class="lede">The engine, the manifest parser, and the installer are tested in CI on real macOS. The commands that change your system (Homebrew, <code>hdiutil</code>, <code>defaults</code>, <code>pam_tid</code>) are not yet verified end to end on real hardware. We'd rather show that than hide it.</p>
+    <div class="h-status-grid">
       <div class="rv">
-        <table class="ledger">
+        <table class="h-log">
           <thead><tr><th>macOS</th><th>Chip</th><th>Package mgr</th><th>Status</th></tr></thead>
           <tbody>
-            <tr><td>26 Tahoe</td><td>Apple silicon</td><td>Homebrew</td><td><span class="pill want">wanted</span></td></tr>
-            <tr><td>15 Sequoia</td><td>Apple silicon</td><td>Homebrew</td><td><span class="pill want">wanted</span></td></tr>
-            <tr><td>14 Sonoma</td><td>Intel</td><td>MacPorts</td><td><span class="pill">unverified</span></td></tr>
-            <tr><td>Your Mac</td><td>—</td><td>—</td><td><a class="btn" href="https://github.com/callmesukhi/migration-machine#status--testing" target="_blank" rel="noopener" style="padding:5px 12px;font-size:12.5px;">Add a row (PR) →</a></td></tr>
+            <tr><td>26 Tahoe</td><td>Apple silicon</td><td>Homebrew</td><td><span class="h-want">wanted</span></td></tr>
+            <tr><td>15 Sequoia</td><td>Apple silicon</td><td>Homebrew</td><td><span class="h-want">wanted</span></td></tr>
+            <tr><td>14 Sonoma</td><td>Intel</td><td>MacPorts</td><td><span class="h-unv">unverified</span></td></tr>
+            <tr><td>Your Mac</td><td class="h-blank"><span class="sr">yours to fill in</span></td><td class="h-blank"><span class="sr">yours to fill in</span></td><td><a class="lnk" href="https://github.com/callmesukhi/migration-machine#status--testing" target="_blank" rel="noopener">Add a row (PR) <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-up-right"/></svg></a></td></tr>
           </tbody>
         </table>
       </div>
-      <div class="glass notbag rv">
+      <div class="h-bag rv" style="--d:1">
         <h3>Not in the bag, by design</h3>
-        <div class="row"><span>Per-app permissions</span><i class="lead"></i><span>TCC</span></div>
-        <div class="row"><span>App sign-ins</span><i class="lead"></i><span>sessions</span></div>
-        <div class="row"><span>License keys</span><i class="lead"></i><span>per vendor</span></div>
-        <div class="row"><span>Keychain</span><i class="lead"></i><span>iCloud</span></div>
-        <div class="row"><span>Documents, Photos, Mail</span><i class="lead"></i><span>your data</span></div>
-        <p style="margin-top:14px;font-size:13px;">The runbook turns each of these into a checkbox you can tick.</p>
+        <dl>
+          <dt>Per-app permissions</dt><dd>TCC</dd>
+          <dt>App sign-ins</dt><dd>sessions</dd>
+          <dt>License keys</dt><dd>per vendor</dd>
+          <dt>Keychain</dt><dd>iCloud</dd>
+          <dt>Documents, Photos, Mail</dt><dd>your data</dd>
+        </dl>
+        <p>The runbook turns each of these into a checkbox you can tick.</p>
       </div>
     </div>
   </div>
 </section>
 
-<section class="cta">
+<section class="h-cta" aria-labelledby="cta-h">
   <div class="wrap">
-    <h2>Ready to set up your next Mac?</h2>
-    <div class="install"><span class="pr">$</span><code>curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash</code><button class="copy" data-copy="curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash">copy</button></div>
-    <p class="hint">Then: <code>migrate provision -m local-mymac --dry-run</code> before the real run.</p>
+    <h2 id="cta-h">Ready to set up your next Mac?</h2>
+    <div class="cmd"><span class="pr">$</span><code><span class="nw">curl -fsSL https://migration-machine.callmesukhi.com/install.sh</span> <span class="nw">| bash</span></code><button class="copy" type="button" data-copy="curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash">copy</button></div>
+    <p>Rather read it first? <a href="install.sh">View install.sh</a>. It installs a pinned release and checks its sha256 before running anything. Then run <code>migrate provision -m local-mymac --dry-run</code> before the real run.</p>
   </div>
 </section>
 </main>
 
-<footer><div class="wrap foot"><div><b class="mono">&gt;_ migration-machine</b> · MIT</div><nav aria-label="Footer"><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/callmesukhi/migration-machine/issues" target="_blank" rel="noopener">Issues</a></nav></div></footer>
+<footer><div class="wrap foot">
+  <div>
+    <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+    <small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small>
+  </div>
+  <nav aria-label="Footer"><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/callmesukhi/migration-machine/issues" target="_blank" rel="noopener">Issues</a></nav>
+</div></footer>
 
 <script src="app.js"></script>
-<script>
-(function () {
-  var steps = [
-    ["Xcode Command Line Tools", "skip", "skipped"],
-    ["Homebrew", "ok", "done"],
-    ["SSH & GPG keys", "ok", "done"],
-    ["Packages & apps", "ok", "done"],
-    ["Dotfiles", "ok", "done"],
-    ["macOS system settings", "ok", "done"],
-    ["App preferences", "ok", "done"],
-    ["TouchID for sudo", "ok", "done"]
-  ];
-  var host = document.getElementById("slip-rows"), stamp = document.getElementById("stamp");
-  var tr = document.getElementById("t-ran"), ts = document.getElementById("t-skip");
-  host.innerHTML = steps.map(function (s, i) {
-    return '<div class="row"><span class="n">0' + (i + 1) + '</span><span>' + s[0] + '</span><i class="lead"></i><span class="st" id="st' + i + '">·</span></div>';
-  }).join("");
-  var reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var i = 0, ran = 0, skip = 0;
-  function set(k, cls, txt) { var e = document.getElementById("st" + k); e.className = "st " + cls; e.textContent = txt; }
-  function reset() { steps.forEach(function (_, k) { set(k, "", "·"); }); ran = skip = 0; tr.textContent = ts.textContent = 0; stamp.classList.remove("show"); i = 0; }
-  function finishAll() {
-    steps.forEach(function (s, k) { set(k, s[1], (s[1] === "ok" ? "✓ " : "↷ ") + s[2]); if (s[1] === "ok") ran++; else skip++; });
-    tr.textContent = ran; ts.textContent = skip; stamp.classList.add("show");
-  }
-  if (reduce) { finishAll(); return; }
-  function tick() {
-    if (i >= steps.length) { stamp.classList.add("show"); setTimeout(function () { reset(); tick(); }, 3200); return; }
-    var s = steps[i], k = i;
-    set(k, "run", "running…");
-    setTimeout(function () {
-      set(k, s[1], (s[1] === "ok" ? "✓ " : "↷ ") + s[2]);
-      if (s[1] === "ok") ran++; else skip++;
-      tr.textContent = ran; ts.textContent = skip; i++; tick();
-    }, s[1] === "skip" ? 450 : 850);
-  }
-  tick();
-})();
-</script>
 </body>
 </html>
