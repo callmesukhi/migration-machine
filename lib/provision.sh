@@ -10,8 +10,14 @@
 #   bash provision.sh --manifest homebrew            # run the homebrew manifest
 #   bash provision.sh -m macports --dry-run          # preview only
 #   bash provision.sh -m homebrew --only dotfiles     # run a single step
+#   bash provision.sh -m ~/Downloads/friend.json --trust   # manifest from elsewhere
 #   bash provision.sh --list                          # list available manifests
 #   MIGRATE_UI=cli bash provision.sh -m homebrew      # force CLI UI
+#
+# A manifest can run commands on your Mac (each step's script and each
+# validation check). Manifests inside this install or your data folder are
+# used as-is; one from anywhere else is refused unless you pass --trust, so
+# read it first.
 #
 set -o pipefail
 
@@ -50,6 +56,7 @@ export KIT_DIR BASE PAYLOAD MIGRATE_ROOT MIGRATION_DATA
 MANIFEST=""
 ONLY=""
 DRY_RUN=0
+TRUST="${MIGRATE_TRUST:-0}"
 
 list_manifests() {
   echo "Available manifests in $KIT_DIR/manifests:"
@@ -73,6 +80,7 @@ while [ $# -gt 0 ]; do
     -m|--manifest) shift; MANIFEST="$1" ;;
     --only)        shift; ONLY="$1" ;;
     --dry-run)     DRY_RUN=1 ;;
+    --trust)       TRUST=1 ;;
     --ui)          shift; export MIGRATE_UI="$1" ;;
     --list)        list_manifests; exit 0 ;;
     -h|--help)     grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -91,12 +99,38 @@ MANIFEST_FILE="$( resolve_manifest "$MANIFEST" )" || { echo "Manifest not found:
 info "Using manifest: $MANIFEST_FILE"
 
 # ----------------------------------------------------------------------------
+# Trust: only manifests inside this install or your data folder run unasked.
+# Even --dry-run evaluates each step's validation expression, so this applies
+# to previews too.
+# ----------------------------------------------------------------------------
+if ! path_within "$MANIFEST_FILE" "$KIT_DIR" && ! path_within "$MANIFEST_FILE" "$BASE"; then
+  if [ "$TRUST" != "1" ]; then
+    {
+      echo "Refusing to use a manifest from outside this install or your data folder:"
+      echo "  $MANIFEST_FILE"
+      echo
+      echo "A manifest can run commands on your Mac (each step's script and each"
+      echo "validation check, even in --dry-run). Read it first. If you wrote it or"
+      echo "trust where it came from, run again with --trust."
+    } >&2
+    err "refused untrusted manifest (no --trust): $MANIFEST_FILE"
+    exit 2
+  fi
+  warn "using manifest from outside the install/data folders because of --trust: $MANIFEST_FILE"
+fi
+
+# ----------------------------------------------------------------------------
 # Load config -> environment (CFG_*)
 # ----------------------------------------------------------------------------
 while IFS= read -r line; do
   [ -z "$line" ] && continue
   key="${line%%=*}"
   value="${line#*=}"
+  if ! valid_cfg_name "$key"; then
+    echo "Invalid config key in $MANIFEST_FILE: \"${key#CFG_}\" (use letters, digits and underscores only)." >&2
+    err "invalid config key: $key"
+    exit 2
+  fi
   export "$key=$value"
 done < <( emit_config "$MANIFEST_FILE" )
 
@@ -114,6 +148,21 @@ done < <( emit_steps "$MANIFEST_FILE" )
 n=${#S_ID[@]}
 if [ "$n" -eq 0 ]; then
   echo "Manifest has no steps. Nothing to do."; exit 1
+fi
+
+# Check every step before running any of them, so a bad manifest is rejected
+# up front instead of half-way through a migration.
+bad=0
+for ((j = 0; j < n; j++)); do
+  if reason="$( step_run_error "$KIT_DIR" "${S_RUN[$j]}" )"; then :; else
+    echo "Step \"${S_ID[$j]}\": $reason" >&2
+    err "step ${S_ID[$j]} rejected: $reason"
+    bad=1
+  fi
+done
+if [ "$bad" -ne 0 ]; then
+  echo "Nothing was run. Fix the manifest and try again." >&2
+  exit 2
 fi
 
 # ----------------------------------------------------------------------------

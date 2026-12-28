@@ -43,6 +43,20 @@ An ordered array. Each step:
 | `validation` | no | shell expression run with `bash -c`. If it passes BEFORE the step runs, the step is skipped. After the step runs it is re-checked to confirm success. Empty means "always run, no confirm". |
 | `required` | no | `true` aborts the whole run on failure; otherwise the run warns and continues |
 
+## Manifests run commands: trust and safety
+
+A manifest is more than data: the engine runs each step's `run` script and evaluates each `validation` expression with `bash -c` (even in `--dry-run`). So:
+
+- **Where it lives matters.** A manifest inside this install (`manifests/`) or your data folder is used as-is. A manifest from anywhere else (Downloads, a friend, a URL you saved) is refused until you read it and re-run with `--trust`:
+  ```bash
+  migrate provision -m ~/Downloads/friend.json --trust --dry-run
+  ```
+  (or set `MIGRATE_TRUST=1`).
+- **`run` stays inside the install.** It must be a relative path to a script under the install folder: no absolute paths, no `..`, and no symlink that leads outside. Every step is checked before any step runs, so a bad manifest stops the whole run up front (exit code 2) instead of half-way through.
+- **Config keys are plain names.** Each `config` key becomes `CFG_<KEY>`, so keys may only use letters, digits and underscores. A newline in a config value is flattened to a space so one value can never add a second environment variable.
+
+`validation` expressions are shell, so `--trust` is a decision about the whole file. Read it first.
+
 ## Execution model
 
 For each step the engine:

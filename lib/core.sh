@@ -38,6 +38,78 @@ validate() {
 }
 
 # ----------------------------------------------------------------------------
+# Manifest safety
+# ----------------------------------------------------------------------------
+# A manifest is code in disguise: each step's `run` is executed and each
+# `validation` is run with bash -c. These helpers keep a manifest from reaching
+# outside the install, and keep its config from injecting environment variables.
+
+# canonical_path <path> -> physical absolute path, resolving symlinks.
+# Pure bash (macOS has no GNU realpath); the file or its parent must exist.
+# Fails (rc 1) if the symlink chain is longer than 20 hops: an unresolved link
+# would otherwise be reported at its own location, not its target's.
+canonical_path() {
+  local p="$1" link dir n=0
+  while [ -h "$p" ] && [ "$n" -lt 20 ]; do
+    link="$(readlink "$p")"
+    case "$link" in
+      /*) p="$link" ;;
+      *)  p="$(dirname "$p")/$link" ;;
+    esac
+    n=$((n + 1))
+  done
+  [ -h "$p" ] && return 1
+  if [ -d "$p" ]; then
+    ( cd -P "$p" 2>/dev/null && pwd -P )
+    return
+  fi
+  dir="$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P)" || return 1
+  printf '%s/%s\n' "${dir%/}" "$(basename "$p")"
+}
+
+# path_within <path> <dir> -> 0 if <path> is <dir> or inside it (after resolving symlinks).
+path_within() {
+  local p d
+  p="$(canonical_path "$1")" || return 1
+  d="$(canonical_path "$2")" || return 1
+  case "$p" in
+    "$d"|"$d"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# step_run_error <kit_dir> <run> -> prints why a step's `run` is not allowed
+# (and returns 1), or prints nothing and returns 0 if it is a script that
+# lives inside the kit.
+step_run_error() {
+  local kit="$1" run="$2"
+  if [ -z "$run" ]; then echo "no \"run\" script given"; return 1; fi
+  case "$run" in
+    /*) echo "\"run\" must be relative to the install folder, not absolute ($run)"; return 1 ;;
+  esac
+  case "/$run/" in
+    */../*) echo "\"run\" must not contain .. ($run)"; return 1 ;;
+  esac
+  if [ ! -f "$kit/$run" ]; then echo "script not found: $run"; return 1; fi
+  if ! path_within "$kit/$run" "$kit"; then
+    echo "\"run\" resolves outside the install folder ($run)"; return 1
+  fi
+  return 0
+}
+
+# valid_cfg_name <name> -> 0 if it is exactly CFG_ followed by A-Z, 0-9 or _.
+valid_cfg_name() {
+  case "$1" in
+    CFG_?*) ;;
+    *) return 1 ;;
+  esac
+  case "${1#CFG_}" in
+    *[!A-Z0-9_]*) return 1 ;;
+  esac
+  return 0
+}
+
+# ----------------------------------------------------------------------------
 # Manifest parsing
 # ----------------------------------------------------------------------------
 # Two emitters, each tries python3 first (fast, also used in CI/tests), then
@@ -45,14 +117,17 @@ validate() {
 # before the Command Line Tools are installed.
 
 # emit_config <manifest> -> lines "CFG_<UPPERKEY>=value"
+# Values are flattened to a single line so one config value can never spill
+# into a second "KEY=value" line.
 emit_config() {
   local manifest="$1"
   if has_cmd python3; then
     MANIFEST="$manifest" python3 - "$manifest" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
+def one_line(x): return str(x).replace("\r", " ").replace("\n", " ")
 for k, v in (d.get("config") or {}).items():
-    print("CFG_%s=%s" % (k.upper(), v))
+    print("CFG_%s=%s" % (one_line(k).upper(), one_line(v)))
 PY
   elif has_cmd osascript; then
     /usr/bin/osascript -l JavaScript -e '
@@ -60,7 +135,8 @@ PY
         var app = Application.currentApplication(); app.includeStandardAdditions = true;
         var d = JSON.parse(app.read(Path(argv[0])));
         var c = d.config || {}; var out = [];
-        Object.keys(c).forEach(function(k){ out.push("CFG_" + k.toUpperCase() + "=" + c[k]); });
+        function oneLine(x){ return (x == null ? "" : x.toString()).replace(/[\r\n]/g, " "); }
+        Object.keys(c).forEach(function(k){ out.push("CFG_" + oneLine(k).toUpperCase() + "=" + oneLine(c[k])); });
         return out.join("\n");
       }' "$manifest"
   else

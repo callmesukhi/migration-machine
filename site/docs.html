@@ -1,141 +1,149 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Docs — migration-machine</title>
-  <meta name="description" content="Install, commands, quick start, and the manual checklist for migration-machine.">
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs: migration-machine</title>
+<meta name="description" content="Install, commands, quick start, the safety model, and the manual checklist for migration-machine.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 </head>
-<body data-page="docs">
+<body>
+<a class="skiplink" href="#main">Skip to content</a>
+<nav class="nav" aria-label="Main"><div class="nav-in">
+  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html">Builder</a><a href="docs.html" aria-current="page">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
+  <div class="nav-right">
+    <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
+    <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
+    <a class="btn" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-up-right"/></svg></a>
+    <button class="iconbtn nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu"><svg class="i" aria-hidden="true"><use href="icons.svg#list"/></svg></button>
+  </div>
+</div></nav>
 
-  <nav class="nav">
-    <div class="nav-inner">
-      <a class="brand" href="index.html"><span class="caret">&gt;_</span> migration-machine</a>
-      <button class="nav-toggle" aria-label="Menu">≡</button>
-      <div class="nav-links">
-        <a href="index.html" data-page="home">Home</a>
-        <a href="docs.html" data-page="docs">Docs</a>
-        <a href="manifest.html" data-page="manifest">Manifest</a>
-        <a class="nav-gh" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub ↗</a>
-      </div>
+<div class="wrap docs">
+  <aside class="sidebar" aria-label="Documentation">
+    <section><h4>Start</h4><a href="#wizard">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a></section>
+    <section><h4>Runbook</h4><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a></section>
+    <section><h4>Reference</h4><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a><a href="manifest.html">Manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
+  </aside>
+
+  <article id="main">
+    <span class="eyebrow">Docs</span>
+    <h1>Migrate, end to end.</h1>
+    <p class="intro">Run <code>capture</code> on the old Mac, carry the data folder over, then <code>provision</code> on the new one. Always dry-run first, and read the manual checklist before you start: it's the difference between a smooth first day and a week of "why is this broken".</p>
+    <div class="doc-meta"><span class="chip">plain bash · macOS</span><span class="chip">updated for <b>v0.1.0</b></span></div>
+
+    <h2 id="wizard">Guided setup</h2>
+    <p>The fastest path: one command, then a clickable setup. No <code>git clone</code>, no flags.</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash">copy</button></div>
+<pre>curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash</pre></div>
+    <p>It downloads migration-machine and launches a guided UI (powered by <a href="https://github.com/swiftDialog/swiftDialog" target="_blank" rel="noopener">swiftDialog</a>) that walks you through capturing the old Mac or setting up the new one, builds a manifest for you, and previews every step before anything runs. Already have the repo? Run <code>./migrate wizard</code>.</p>
+    <div class="note tip"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg></span><div><b>Read before you pipe to a shell.</b> Save <a href="install.sh">install.sh</a>, skim it, then run it. Either way, the setup path previews everything as a dry run before it changes a thing; the old-Mac backup path runs after you confirm. <a href="#safety">How the installer is verified</a>.</div></div>
+
+    <h2 id="install">Install</h2>
+    <p>It's plain bash with no runtime to install. Clone it on each machine:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="git clone https://github.com/callmesukhi/migration-machine.git
+cd migration-machine">copy</button></div>
+<pre>git clone https://github.com/callmesukhi/migration-machine.git
+cd migration-machine</pre></div>
+    <p>Or install it with <a href="https://brew.sh" target="_blank" rel="noopener">Homebrew</a>:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="brew install callmesukhi/tap/migration-machine
+migrate wizard">copy</button></div>
+<pre>brew install callmesukhi/tap/migration-machine
+migrate wizard</pre></div>
+
+    <h2 id="data">Tool vs data</h2>
+    <p>The repo is the tool. Your captured config is <i>data</i>, kept in a separate folder so you can carry it between machines. Point at it with <code>--data DIR</code> or the <code>MIGRATION_DATA</code> environment variable. Default: <code>~/migration-data</code>.</p>
+    <div class="note tip"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg></span><div><b>Carry one folder.</b> A cloud-synced directory, a USB drive, anything you trust. The secrets inside it are encrypted, but the passphrase is the only wall, so choose a strong one.</div></div>
+
+    <h2 id="old-mac">On the old Mac</h2>
+    <ol>
+      <li>Give your terminal <b>Full Disk Access</b> (System Settings → Privacy &amp; Security). Without it, some files are unreadable and silently skipped.</li>
+      <li>Capture into your data folder:</li>
+    </ol>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration capture">copy</button></div>
+<pre>./migrate --data ~/Sync/migration capture</pre></div>
+    <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b>Store the passphrase in a password manager.</b> You're asked to set one for the encrypted secrets bundle. Lose it and the bundle is unrecoverable.</div></div>
+    <ol start="3"><li>Skim <code>~/Sync/migration/logs/capture-*.log</code> for a <code>WARN</code> about anything skipped.</li><li>Let your transport (cloud sync, drive) finish copying the folder.</li></ol>
+
+    <h2 id="new-mac">On the new Mac</h2>
+    <p>Pick the manifest that matches your package manager, copy it, point it at your dotfiles repo, then dry-run. Prefer clicking? The <a href="builder.html">manifest builder</a> writes the file for you.</p>
+    <div class="cb" data-tabs>
+      <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-t="brew">Homebrew</button><button role="tab" aria-selected="false" data-t="port">MacPorts</button></div>
+      <div class="tabpanel" data-p="brew"><pre>cp manifests/example-homebrew.json manifests/local-mymac.json
+$EDITOR manifests/local-mymac.json   # set dotfilesRepo, etc.</pre></div>
+      <div class="tabpanel" data-p="port" hidden><pre>cp manifests/example-macports.json manifests/local-mymac.json
+$EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></div>
     </div>
-  </nav>
+    <p>Dry-run first. It prints what would run and changes nothing:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration provision -m local-mymac --dry-run">copy</button></div>
+<pre>./migrate --data ~/Sync/migration provision -m local-mymac --dry-run</pre></div>
+    <p>Then for real. <code>bootstrap</code> installs the Command Line Tools first on a bare Mac:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration bootstrap -m local-mymac">copy</button></div>
+<pre>./migrate --data ~/Sync/migration bootstrap -m local-mymac</pre></div>
+    <div class="note tip"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg></span><div>Run from a <b>Terminal</b>, not a pure GUI launch. Secrets restore prompts for the passphrase and several steps use <code>sudo</code>; those prompts need a terminal.</div></div>
 
-  <section class="flush" style="padding-top:40px;">
-    <div class="wrap">
-      <p class="section-h">// docs</p>
-      <h2>Using migration-machine</h2>
-      <p class="section-sub">Run <code>capture</code> on the old Mac, carry the data folder over, then <code>provision</code> on the new one. Always dry-run first.</p>
+    <h2 id="checklist">Manual checklist</h2>
+    <p>No script does these, by design. Budget an hour. Your progress is saved in this browser.</p>
+    <div class="progress" aria-hidden="true"><i id="pbar"></i></div><div class="pl" id="plabel" aria-live="polite">0 of 7 done</div>
+    <ul class="checklist" id="cl">
+      <li><label><input type="checkbox"><span><b>Re-grant per-app permissions</b><small>Full Disk Access, Accessibility, Screen Recording, Input Monitoring. These live in macOS's TCC database and are deliberately not transferable.</small></span></label></li>
+      <li><label><input type="checkbox"><span><b>Sign back into apps</b><small>Slack, 1Password, browsers, Spotify. Preferences restore; sessions do not.</small></span></label></li>
+      <li><label><input type="checkbox"><span><b>Re-enter license keys</b><small>For paid, non-subscription apps.</small></span></label></li>
+      <li><label><input type="checkbox"><span><b>Keychain</b><small>Turn on iCloud Keychain on both Macs, or export items manually. Most "why is this broken" traces back to a missing Keychain entry.</small></span></label></li>
+      <li><label><input type="checkbox"><span><b>Browser profiles</b><small>Sign into your browser account to restore extensions and history.</small></span></label></li>
+      <li><label><input type="checkbox"><span><b>Your data</b><small>Documents, Photos, Mail, repos. This tool is config only.</small></span></label></li>
+      <li><label><input type="checkbox"><span><b>Verify keys</b><small><code>ssh-add -l</code>, a test <code>git fetch</code>, and <code>gpg --list-secret-keys</code>.</small></span></label></li>
+    </ul>
 
-      <div class="doc">
-        <aside class="toc">
-          <a href="#wizard">Guided setup</a>
-          <a href="#install">Install</a>
-          <a href="#data">Tool vs data</a>
-          <a href="#commands">Commands</a>
-          <a href="#old">On the old Mac</a>
-          <a href="#new">On the new Mac</a>
-          <a href="#manual">Manual checklist</a>
-          <a href="#trouble">Troubleshooting</a>
-        </aside>
+    <h2 id="commands">Commands</h2>
+    <div class="tbl"><table class="ref">
+      <tr><th>Command</th><th>What it does</th></tr>
+      <tr><td><code>migrate capture</code></td><td>Export this Mac's config into the data folder (run on the OLD Mac).</td></tr>
+      <tr><td><code>migrate provision -m M</code></td><td>Provision a fresh Mac from manifest <code>M</code> (run on the NEW Mac).</td></tr>
+      <tr><td><code>migrate provision --list</code></td><td>List available manifests.</td></tr>
+      <tr><td><code>migrate provision -m M --dry-run</code></td><td>Preview every step. Changes nothing.</td></tr>
+      <tr><td><code>migrate provision -m M --only ID</code></td><td>Run a single step by id.</td></tr>
+      <tr><td><code>migrate provision -m FILE --trust</code></td><td>Use a manifest from outside the install or data folder. Read it first.</td></tr>
+      <tr><td><code>migrate restore --only PHASE</code></td><td>Restore captured config only (no provisioning).</td></tr>
+      <tr><td><code>migrate bootstrap -m M</code></td><td>Ensure Xcode CLT, then provision (bare Mac).</td></tr>
+    </table></div>
+    <p class="muted">A global <code>--data DIR</code> goes before the command. <code>MIGRATE_UI=cli|gui|auto</code> forces the progress UI.</p>
 
-        <div class="prose">
-          <h3 id="wizard">Guided setup</h3>
-          <p>The fastest path: one command, then a clickable setup. No <code>git clone</code>, no flags.</p>
-          <div class="codewrap">
-            <button class="copy">copy</button>
-            <pre class="block"><code>curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash</code></pre>
-          </div>
-          <p>It downloads migration-machine and launches a guided UI (powered by <a href="https://github.com/swiftDialog/swiftDialog" target="_blank" rel="noopener">swiftDialog</a>) that walks you through capturing the old Mac or setting up the new one, builds a manifest for you, and previews every step before anything runs. Already have the repo? Run <code>./migrate wizard</code>.</p>
-          <div class="callout"><b>Read before you pipe to a shell.</b> Save <code>install.sh</code>, skim it, then run it. Either way, the setup/provisioning path previews everything as a dry run before it changes a thing; the old-Mac backup/capture path runs after you confirm.</div>
+    <h2 id="safety">Safety</h2>
+    <p>A migration tool touches your keys and your shell, so these checks are on by default.</p>
+    <p><b>The installer is pinned and verified.</b> The one-liner installs a specific release, not the moving <code>main</code> branch, and compares the download to a built-in sha256 before extracting anything. If it doesn't match, nothing is installed and the error shows both hashes.</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash install.sh">copy</button></div>
+<pre># install a different tag, branch or commit, and keep the check
+MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash install.sh</pre></div>
+    <p>Without a checksum for a custom ref, the installer still works but prints a warning that the download is unverified.</p>
+    <p><b>A manifest can run commands</b> (each step's script and each <code>validation</code>, even in <code>--dry-run</code>), so the engine is strict about it:</p>
+    <ul class="plain">
+      <li>A manifest inside the install (<code>manifests/</code>) or your data folder is used as-is. One from anywhere else is refused until you read it and add <code>--trust</code>.</li>
+      <li>A step's <code>run</code> must be a script inside the install: no absolute paths, no <code>..</code>, no symlink that leads outside. Every step is checked before any step runs.</li>
+      <li>Config keys must be plain names (letters, digits, underscores), and a newline in a value can't add an extra environment variable.</li>
+    </ul>
+    <p><b>Secrets</b> live in an AES-256 encrypted disk image. Its safety is your passphrase.</p>
+    <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b>Not yet verified on real hardware:</b> the engine, manifest parsing and installer are tested in CI on macOS, but the commands that change your system (Homebrew, <code>hdiutil</code>, <code>defaults</code>, <code>pam_tid</code>) haven't been exercised end to end. Treat your first run as a rehearsal on a spare Mac or VM.</div></div>
 
-          <h3 id="install">Install</h3>
-          <p>It's plain bash with no runtime to install. Clone it on each machine.</p>
-          <div class="codewrap">
-            <button class="copy">copy</button>
-            <pre class="block"><code>git clone https://github.com/callmesukhi/migration-machine.git
-cd migration-machine</code></pre>
-          </div>
-          <p>Or install it with <a href="https://brew.sh" target="_blank" rel="noopener">Homebrew</a>:</p>
-          <div class="codewrap">
-            <button class="copy">copy</button>
-            <pre class="block"><code>brew install callmesukhi/tap/migration-machine
-migrate wizard</code></pre>
-          </div>
+    <h2 id="troubleshooting">Troubleshooting</h2>
+    <details><summary>A file I expected is missing from capture</summary><p>Check the capture log for a <code>WARN</code>. The usual cause is Full Disk Access not granted. Grant it and re-run.</p></details>
+    <details><summary>An app ignored its restored preferences</summary><p>It was running during import and overwrote them on quit. Quit it, then run <code>--only restore-config</code>.</p></details>
+    <details><summary>The MacPorts step stops</summary><p>MacPorts has no one-line installer. Set <code>config.macportsPkgUrl</code> to the <code>.pkg</code> for your macOS version.</p></details>
+    <details><summary>VS Code extensions did not install</summary><p>Enable the <code>code</code> CLI in VS Code (<i>Shell Command: Install 'code' command in PATH</i>), then re-run the step.</p></details>
+    <details><summary>“Refusing to use a manifest from outside this install”</summary><p>The manifest isn't in the install or your data folder. Read it, then either move it into your data folder or add <code>--trust</code>.</p></details>
+    <details><summary>“checksum mismatch” from the installer</summary><p>The download didn't match the pinned hash, so nothing was installed. Retry on a different network; if it persists, <a href="https://github.com/callmesukhi/migration-machine/issues" target="_blank" rel="noopener">open an issue</a> with both hashes from the error.</p></details>
+    <p class="muted">More detail lives in <code>docs/RUNBOOK.md</code> in the repo.</p>
+  </article>
 
-          <h3 id="data">Tool vs data</h3>
-          <p>The repo is the tool. Your captured config is <span class="muted">data</span>, kept in a separate folder so you can carry it between machines. Point at it with <code>--data DIR</code> or the <code>MIGRATION_DATA</code> environment variable. Default: <code>~/migration-data</code>.</p>
-          <div class="callout"><b>Carry one folder.</b> A cloud-synced directory, a USB drive, anything you trust. The secrets inside it are encrypted, but the passphrase is the only wall, so choose a strong one.</div>
+  <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#wizard" class="on">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a></aside>
+</div>
 
-          <h3 id="commands">Commands</h3>
-          <table class="ref">
-            <tr><th>Command</th><th>What it does</th></tr>
-            <tr><td><code>migrate capture</code></td><td>Export this Mac's config into the data folder (run on the OLD Mac).</td></tr>
-            <tr><td><code>migrate provision -m M</code></td><td>Provision a fresh Mac from manifest <code>M</code> (run on the NEW Mac).</td></tr>
-            <tr><td><code>migrate provision --list</code></td><td>List available manifests.</td></tr>
-            <tr><td><code>migrate provision -m M --dry-run</code></td><td>Preview every step. Changes nothing.</td></tr>
-            <tr><td><code>migrate provision -m M --only ID</code></td><td>Run a single step by id.</td></tr>
-            <tr><td><code>migrate restore --only PHASE</code></td><td>Restore captured config only (no provisioning).</td></tr>
-            <tr><td><code>migrate bootstrap -m M</code></td><td>Ensure Xcode CLT, then provision (bare Mac).</td></tr>
-          </table>
-          <p class="muted">A global <code>--data DIR</code> goes before the command. <code>MIGRATE_UI=cli|gui|auto</code> forces the progress UI.</p>
-
-          <h3 id="old">On the old Mac</h3>
-          <p>Grant your terminal Full Disk Access first (System Settings → Privacy &amp; Security), or some files silently skip.</p>
-          <div class="codewrap">
-            <button class="copy">copy</button>
-            <pre class="block"><code>./migrate --data ~/Sync/migration capture</code></pre>
-          </div>
-          <p>Set a strong passphrase for the encrypted secrets bundle when prompted, then let your sync finish.</p>
-
-          <h3 id="new">On the new Mac</h3>
-          <p>Copy an example manifest, point it at your dotfiles repo, dry-run, then go.</p>
-          <div class="codewrap">
-            <button class="copy">copy</button>
-            <pre class="block"><code>cp manifests/example-homebrew.json manifests/local-mymac.json
-$EDITOR manifests/local-mymac.json
-
-./migrate --data ~/Sync/migration provision -m local-mymac --dry-run
-./migrate --data ~/Sync/migration bootstrap  -m local-mymac</code></pre>
-          </div>
-          <div class="callout">Run from a <b>Terminal</b>, not a pure GUI launch. Secrets restore prompts for the passphrase and several steps use <code>sudo</code>; those prompts need a terminal.</div>
-
-          <h3 id="manual">Manual checklist</h3>
-          <p>No script can do these. Budget an hour.</p>
-          <ul class="check">
-            <li>Re-grant app permissions: Full Disk Access, Accessibility, Screen Recording, Input Monitoring. These live in macOS's TCC database and are deliberately not transferable.</li>
-            <li>Sign back into apps (Slack, 1Password, browsers, Spotify). Preferences restore; sessions do not.</li>
-            <li>Re-enter license keys for paid, non-subscription apps.</li>
-            <li>Keychain: turn on iCloud Keychain on both Macs, or export items manually. Most "why is this broken" traces back to a missing Keychain entry.</li>
-            <li>Browser profiles: sign into your browser account to restore extensions and history.</li>
-            <li>Your data (Documents, Photos, Mail, repos) moves separately. This tool is config only.</li>
-            <li>Verify keys: <code>ssh-add -l</code>, a test <code>git fetch</code>, and <code>gpg --list-secret-keys</code>.</li>
-          </ul>
-
-          <h3 id="trouble">Troubleshooting</h3>
-          <p><b>A file is missing from capture.</b> Check the capture log for a <code>WARN</code>. Usual cause is Full Disk Access not granted.</p>
-          <p><b>An app ignored its restored prefs.</b> It was running during import and overwrote them on quit. Quit it, then <code>--only restore-config</code>.</p>
-          <p><b>The MacPorts step stops.</b> MacPorts has no one-line installer; set <code>config.macportsPkgUrl</code> to the <code>.pkg</code> for your macOS version.</p>
-          <p><b>VS Code extensions did not install.</b> Enable the <code>code</code> CLI in VS Code, then re-run the step.</p>
-          <p class="muted">More detail lives in <code>docs/RUNBOOK.md</code> in the repo.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <footer>
-    <div class="wrap foot-inner">
-      <div><span class="foot-brand">&gt;_ migration-machine</span> · MIT</div>
-      <div class="foot-links">
-        <a href="index.html">Home</a>
-        <a href="manifest.html">Manifest</a>
-        <a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a>
-      </div>
-    </div>
-  </footer>
-
-  <script src="app.js"></script>
+<footer><div class="wrap foot"><div><a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="index.html">Home</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
+<script src="app.js"></script>
 </body>
 </html>

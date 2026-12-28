@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manifest builder: migration-machine</title>
+<meta name="description" content="Build a migration-machine manifest in your browser: pick steps, choose Homebrew or MacPorts, and get the JSON plus the exact commands to dry-run it. Nothing leaves your machine.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("mm-theme");if(!t)t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+<style>
+  [hidden] { display: none !important; }
+  .head { padding: 64px 0 44px; }
+  .head h1 { font-size: clamp(38px, 5.4vw, 76px); margin: 18px 0 22px; }
+  .studio { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 0 56px; align-items: start; padding-bottom: 96px; }
+  .stack, .side { display: grid; gap: 8px; min-width: 0; }
+  .panel { border-top: 2px solid var(--rule); padding: 18px 0 30px; min-width: 0; }
+  .panel > h2 { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 21px; font-stretch: 112%; letter-spacing: -.02em; line-height: 1.15; margin: 0 0 22px; }
+  #count { font: 500 12px var(--f-mono); letter-spacing: 0; color: var(--aink); white-space: nowrap; }
+
+  .field { display: grid; gap: 7px; margin-bottom: 18px; }
+  .field:last-child { margin-bottom: 0; }
+  .field label { font-size: 14px; font-weight: 700; }
+  .field label .muted { font-weight: 400; }
+  .field input[type=text] { font: 500 13.5px var(--f-mono); }
+  .seg { display: inline-grid; grid-auto-flow: column; border: 1px solid var(--ink); width: fit-content; }
+  .seg button { padding: 10px 22px; border: 0; background: transparent; color: var(--ink); font: 700 14px var(--f-sans); cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--ink); }
+  .seg button:hover:not([aria-pressed="true"]) { background: var(--bg-2); }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+  .seg button:focus-visible { outline-offset: -3px; }
+
+  .step { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 16px; align-items: start; padding: 18px 0; border-top: 1px solid var(--line); }
+  .step:first-of-type { border-top: 0; padding-top: 0; }
+  .step > div:nth-child(2) { transition: opacity .2s; }
+  .step.off > div:nth-child(2) { opacity: .68; }
+  .sw { position: relative; width: 48px; height: 26px; margin-top: 2px; border: 1px solid var(--ink); background: transparent; cursor: pointer; padding: 0; transition: background .2s var(--ease); }
+  .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; background: var(--ink); transition: transform .2s var(--ease), background .2s var(--ease); }
+  .sw[aria-checked="true"] { background: var(--ink); }
+  .sw[aria-checked="true"]::after { transform: translateX(22px); background: var(--accent); }
+  .sw[disabled] { cursor: not-allowed; }
+  .st-title { font-weight: 700; font-size: 16px; line-height: 1.3; }
+  .st-sub { color: var(--mute); font-size: 14.5px; margin-top: 2px; line-height: 1.5; }
+  .st-meta { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .st-time { font: 500 12px var(--f-mono); color: var(--mute); }
+  .mv { display: grid; gap: 4px; }
+  .mv button { width: 30px; height: 24px; border: 1px solid var(--rule); background: transparent; color: var(--ink); cursor: pointer; display: grid; place-items: center; padding: 0; font-size: 14px; }
+  .mv button:hover:not([disabled]) { background: var(--ink); color: var(--bg); }
+  .mv button[disabled] { opacity: .3; cursor: default; }
+  .mv .up { transform: rotate(180deg); }
+
+  .blast { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .blast div { padding: 0 14px; border-left: 1px solid var(--line); min-width: 0; }
+  .blast div:first-child { border-left: 0; padding-left: 0; }
+  .blast b { display: block; font: 800 clamp(30px, 3.2vw, 44px)/1 var(--f-sans); font-stretch: 118%; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+  .blast span { display: block; margin-top: 8px; font: 500 12px var(--f-mono); color: var(--mute); }
+
+  .actions { display: inline-flex; gap: 8px; }
+  #json { max-height: 320px; overflow: auto; font-size: 12.5px; line-height: 1.7; }
+  .run-note { margin: 0 0 16px; font-size: 15px; color: var(--mute); line-height: 1.6; }
+  .run-note code, .lint code { font-size: 13.5px; background: var(--bg-2); border: 1px solid var(--line); padding: 1px 6px; overflow-wrap: anywhere; }
+  .panel .cmd + .cmd { margin-top: 10px; }
+  .panel .cmd code { overflow-wrap: anywhere; }
+
+  .lint { display: grid; gap: 16px; padding: 0; margin: 0; list-style: none; }
+  .lint li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; font-size: 15px; line-height: 1.55; color: var(--mute); }
+  .lint .ic { width: 20px; height: 20px; margin-top: 2px; color: var(--ink); }
+  .lint .warn .ic { color: var(--aink); }
+  .lint b { color: var(--ink); font-weight: 700; }
+
+  @media (max-width: 980px) { .studio { grid-template-columns: 1fr; } .side { margin-top: 8px; } }
+  @media (max-width: 560px) {
+    .head { padding: 40px 0 28px; }
+    .blast { grid-template-columns: repeat(2, 1fr); gap: 22px 0; }
+    .blast div:nth-child(3) { border-left: 0; padding-left: 0; }
+    .step { grid-template-columns: 48px minmax(0, 1fr); }
+    .mv { grid-column: 2; grid-auto-flow: column; justify-content: start; }
+  }
+</style>
+</head>
+<body>
+<a class="skiplink" href="#main">Skip to content</a>
+<nav class="nav" aria-label="Main"><div class="nav-in">
+  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html" aria-current="page">Builder</a><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
+  <div class="nav-right">
+    <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
+    <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
+    <a class="btn" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-up-right"/></svg></a>
+    <button class="iconbtn nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu"><svg class="i" aria-hidden="true"><use href="icons.svg#list"/></svg></button>
+  </div>
+</div></nav>
+
+<main class="wrap" id="main">
+  <header class="head">
+    <p class="eyebrow">Manifest builder</p>
+    <h1>Write the packing list.<br>See exactly what it will do.</h1>
+    <p class="lede">Runs entirely in your browser. You get the JSON the engine reads, plus how many steps need sudo or the network.</p>
+  </header>
+
+  <div class="studio">
+    <div class="stack">
+      <section class="panel">
+        <h2>Machine</h2>
+        <div class="field"><label>Package manager</label>
+          <div class="seg" id="pm"><button aria-pressed="true" data-v="brew">Homebrew</button><button aria-pressed="false" data-v="port">MacPorts</button></div></div>
+        <div class="field"><label for="name">Manifest name</label><input type="text" id="name" value="local-mymac" spellcheck="false"></div>
+        <div class="field"><label for="repo">Dotfiles repo <span class="muted">(optional)</span></label><input type="text" id="repo" value="git@github.com:you/dotfiles.git" spellcheck="false"></div>
+        <div class="field" id="pkgwrap" hidden><label for="pkg">MacPorts installer .pkg URL <span class="muted">(for your macOS version)</span></label><input type="text" id="pkg" placeholder="https://github.com/macports/macports-base/releases/…pkg" spellcheck="false"></div>
+        <div class="field"><label for="data">Data folder you will carry</label><input type="text" id="data" value="~/Sync/migration" spellcheck="false"></div>
+      </section>
+
+      <section class="panel">
+        <h2><span>Steps, in order</span><span id="count"></span></h2>
+        <div id="steps"></div>
+      </section>
+    </div>
+
+    <aside class="side">
+      <section class="panel">
+        <h2>Blast radius</h2>
+        <div class="blast">
+          <div><b id="b-steps">0</b><span>steps</span></div>
+          <div><b id="b-sudo">0</b><span>need sudo</span></div>
+          <div><b id="b-net">0</b><span>use network</span></div>
+          <div><b id="b-time">0m</b><span>est. time</span></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>The manifest</h2>
+        <div class="cb">
+          <div class="hd"><span id="fname">local-mymac.json</span><span class="actions"><button class="copy" id="copy-json">copy</button><button class="copy" id="dl" data-nocopy>download</button></span></div>
+          <pre id="json"></pre>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Run it</h2>
+        <p class="run-note">Save the JSON as <code id="savepath"></code>. Manifests inside your data folder are trusted automatically; from anywhere else the engine asks you to add <code>--trust</code>.</p>
+        <div class="cmd"><span class="pr" aria-hidden="true">$</span><code id="c1"></code><button class="copy" id="cp1">copy</button></div>
+        <div class="cmd"><span class="pr" aria-hidden="true">$</span><code id="c2"></code><button class="copy" id="cp2">copy</button></div>
+      </section>
+
+      <section class="panel">
+        <h2>Preflight</h2>
+        <ul class="lint" id="lint"></ul>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<script>
+(function () {
+  var CATALOG = [
+    { id: "xcode-clt", title: "Xcode Command Line Tools", sub: "git and python3, which every later step relies on.", run: "steps/xcode-clt.sh", val: "/usr/bin/xcode-select -p >/dev/null 2>&1", req: true, tags: ["sudo", "net"], t: 240 },
+    { id: "package-manager", title: "Package manager", sub: "Installs Homebrew or MacPorts if it is missing.", run: "steps/package-manager.sh", val: null, req: true, tags: ["sudo", "net"], t: 90 },
+    { id: "secrets", title: "SSH & GPG keys", sub: "Mounts the encrypted bundle; asks for the passphrase once.", run: "steps/secrets.sh", val: "ls $HOME/.ssh/id_* >/dev/null 2>&1", req: false, tags: ["pw"], t: 15 },
+    { id: "packages", title: "Packages & apps", sub: "brew bundle from your captured Brewfile.", run: "steps/packages.sh", val: "", req: false, tags: ["net"], t: 600 },
+    { id: "dotfiles", title: "Dotfiles", sub: "Clones your repo and runs its installer.", run: "steps/dotfiles.sh", val: "test -e $HOME/.config/dotfiles", req: false, tags: ["net"], t: 20 },
+    { id: "macos-defaults", title: "macOS system settings", sub: "Re-applies captured defaults (Dock, Finder, keyboard).", run: "steps/macos-defaults.sh", val: "", req: false, tags: [], t: 10 },
+    { id: "restore-config", title: "App preferences & config", sub: "Imports plists, editor settings and ~/.config.", run: "steps/restore-config.sh", val: "", req: false, tags: [], t: 30 },
+    { id: "touchid-sudo", title: "TouchID for sudo", sub: "Adds pam_tid to /etc/pam.d/sudo_local.", run: "steps/touchid-sudo.sh", val: "grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null", req: false, tags: ["sudo"], t: 5 }
+  ];
+  var state = { pm: "brew", name: "local-mymac", repo: "git@github.com:you/dotfiles.git", pkg: "", data: "~/Sync/migration",
+    order: CATALOG.map(function (s) { return s.id; }), on: {} };
+  CATALOG.forEach(function (s) { state.on[s.id] = true; });
+  var byId = {}; CATALOG.forEach(function (s) { byId[s.id] = s; });
+  var $ = function (id) { return document.getElementById(id); };
+  var TAGNAME = { sudo: "sudo", net: "network", pw: "passphrase" };
+  var LINT_ICON = { warn: "warning", good: "check", info: "info" };
+  var CARET = '<svg class="i%C" aria-hidden="true"><use href="icons.svg#caret-down"/></svg>';
+
+  function pmTitle() { return state.pm === "brew" ? "Homebrew" : "MacPorts"; }
+  function pmVal() {
+    return state.pm === "brew"
+      ? "command -v brew >/dev/null 2>&1 || [ -x /opt/homebrew/bin/brew ] || [ -x /usr/local/bin/brew ]"
+      : "[ -x /opt/local/bin/port ]";
+  }
+  function effective() {
+    return state.order.filter(function (id) {
+      if (!state.on[id]) return false;
+      if (id === "dotfiles" && !state.repo.trim()) return false;
+      return true;
+    });
+  }
+
+  function renderSteps() {
+    var host = $("steps");
+    host.innerHTML = "";
+    state.order.forEach(function (id, i) {
+      var s = byId[id], on = !!state.on[id];
+      var title = id === "package-manager" ? pmTitle() : s.title;
+      var row = document.createElement("div");
+      row.className = "step" + (on ? "" : " off");
+      var tags = (s.req ? '<span class="tag req">required</span>' : "") + s.tags.map(function (t) { return '<span class="tag ' + t + '">' + TAGNAME[t] + "</span>"; }).join("");
+      row.innerHTML =
+        '<button class="sw" role="switch" aria-checked="' + on + '" aria-label="Include ' + title + '"' + (s.req ? " disabled" : "") + ' data-id="' + id + '"></button>' +
+        '<div><div class="st-title">' + title + '</div><div class="st-sub">' + s.sub + '</div>' +
+        '<div class="st-meta">' + tags + '<span class="st-time">~' + (s.t >= 60 ? Math.round(s.t / 60) + " min" : s.t + " s") + "</span></div></div>" +
+        '<div class="mv"><button aria-label="Move up" data-mv="-1" data-id="' + id + '"' + (i === 0 ? " disabled" : "") + ">" + CARET.replace("%C", " up") + '</button><button aria-label="Move down" data-mv="1" data-id="' + id + '"' + (i === state.order.length - 1 ? " disabled" : "") + ">" + CARET.replace("%C", "") + "</button></div>";
+      host.appendChild(row);
+    });
+  }
+
+  function manifest() {
+    var cfg = { packageManager: state.pm };
+    if (state.repo.trim()) { cfg.dotfilesRepo = state.repo.trim(); cfg.dotfilesCloneDir = "dotfiles"; cfg.dotfilesInstall = "./install.sh"; }
+    if (state.pm === "brew") cfg.brewfile = "manifest/Brewfile"; else if (state.pkg.trim()) cfg.macportsPkgUrl = state.pkg.trim();
+    cfg.secretsDmg = "secrets/secrets.dmg";
+    return {
+      name: state.name || "manifest",
+      description: "Generated by the migration-machine manifest builder. Review it before you run it.",
+      config: cfg,
+      steps: effective().map(function (id) {
+        var s = byId[id];
+        return { id: id, title: id === "package-manager" ? pmTitle() : s.title, subtitle: s.sub, run: s.run, validation: id === "package-manager" ? pmVal() : (s.val || ""), required: s.req };
+      })
+    };
+  }
+
+  function hl(json) {
+    return json.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+\.?\d*)/g, function (m, str, colon, bool, num) {
+        if (str) return colon ? '<span class="k">' + str + "</span>" + colon : '<span class="s">' + str + "</span>";
+        if (bool) return '<span class="n">' + bool + "</span>";
+        return '<span class="n">' + num + "</span>";
+      });
+  }
+
+  // A safe file name for the manifest (the name box is free text).
+  function fileBase() { return (state.name || "").trim().replace(/[^\w.-]+/g, "-").replace(/^[.-]+/, "") || "manifest"; }
+
+  // Quote a path for a copy-paste shell command; keep ~ working when it can.
+  function sh(p) {
+    p = (p || "").trim();
+    if (/^[\w@%+=:,.\/~-]+$/.test(p)) return p;
+    var home = /^~(\/|$)/.test(p);
+    var rest = (home ? p.slice(1) : p).replace(/([\\"$`])/g, "\\$1");
+    return '"' + (home ? "$HOME" : "") + rest + '"';
+  }
+
+  function render() {
+    var ids = effective();
+    var m = manifest();
+    var json = JSON.stringify(m, null, 2);
+    $("json").innerHTML = hl(json);
+    var fn = fileBase() + ".json";
+    $("fname").textContent = fn;
+    var data = state.data.trim() || "~/migration-data";
+    var file = data.replace(/\/+$/, "") + "/" + fn;
+    var c1 = "migrate --data " + sh(data) + " provision -m " + sh(file) + " --dry-run";
+    var c2 = "migrate --data " + sh(data) + " bootstrap -m " + sh(file);
+    $("savepath").textContent = file;
+    $("c1").textContent = c1; $("c2").textContent = c2;
+    $("cp1").setAttribute("data-copy", c1); $("cp2").setAttribute("data-copy", c2);
+    $("copy-json").setAttribute("data-copy", json);
+    $("count").textContent = ids.length + " of " + CATALOG.length + " active";
+
+    var sudo = 0, net = 0, secs = 0;
+    ids.forEach(function (id) { var s = byId[id]; if (s.tags.indexOf("sudo") > -1) sudo++; if (s.tags.indexOf("net") > -1) net++; secs += s.t; });
+    $("b-steps").textContent = ids.length; $("b-sudo").textContent = sudo; $("b-net").textContent = net;
+    $("b-time").textContent = (secs >= 3600 ? (secs / 3600).toFixed(1) + "h" : Math.max(1, Math.round(secs / 60)) + "m");
+
+    var L = [];
+    if (state.on.dotfiles && !state.repo.trim()) L.push(["warn", "Dotfiles is on but no repo is set.", "The step is dropped from the manifest, same as the guided wizard."]);
+    if (state.pm === "port" && !state.pkg.trim()) L.push(["warn", "MacPorts needs an installer URL.", "On a fresh Mac the package-manager step stops without <code>macportsPkgUrl</code>."]);
+    if (ids.indexOf("secrets") > -1) L.push(["info", "Run from Terminal, not a pure GUI launch.", "Secrets restore prompts for the bundle passphrase; the GUI never collects it."]);
+    if (sudo) L.push(["info", sudo + " step" + (sudo > 1 ? "s" : "") + " will ask for sudo.", "Enable TouchID-for-sudo early to approve them with a fingerprint."]);
+    if (ids.indexOf("touchid-sudo") > -1 && ids.indexOf("package-manager") > ids.indexOf("touchid-sudo")) L.push(["warn", "TouchID for sudo runs before the package manager.", "Harmless, but you lose the fingerprint prompt for the earlier sudo steps."]);
+    L.push(["good", "Always dry-run first.", "<code>--dry-run</code> prints what would run and changes nothing."]);
+    $("lint").innerHTML = L.map(function (x) { return '<li class="' + x[0] + '"><svg class="i ic" aria-hidden="true"><use href="icons.svg#' + LINT_ICON[x[0]] + '"/></svg><span><b>' + x[1] + "</b> " + x[2] + "</span></li>"; }).join("");
+  }
+
+  function all() { renderSteps(); render(); }
+
+  $("steps").addEventListener("click", function (e) {
+    var sw = e.target.closest(".sw"), mv = e.target.closest("[data-mv]");
+    if (sw && !sw.disabled) { var id = sw.getAttribute("data-id"); state.on[id] = !state.on[id]; all(); }
+    if (mv) {
+      var id2 = mv.getAttribute("data-id"), d = +mv.getAttribute("data-mv"), i = state.order.indexOf(id2), j = i + d;
+      if (j >= 0 && j < state.order.length) { state.order.splice(i, 1); state.order.splice(j, 0, id2); all(); }
+    }
+  });
+  $("pm").addEventListener("click", function (e) {
+    var b = e.target.closest("button"); if (!b) return;
+    state.pm = b.getAttribute("data-v");
+    [].forEach.call($("pm").children, function (x) { x.setAttribute("aria-pressed", x === b); });
+    $("pkgwrap").hidden = state.pm !== "port"; all();
+  });
+  [["name", "name"], ["repo", "repo"], ["pkg", "pkg"], ["data", "data"]].forEach(function (p) {
+    $(p[0]).addEventListener("input", function (e) { state[p[1]] = e.target.value; render(); });
+  });
+  $("dl").addEventListener("click", function () {
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(manifest(), null, 2) + "\n"], { type: "application/json" }));
+    a.download = fileBase() + ".json"; a.click(); URL.revokeObjectURL(a.href);
+  });
+  all();
+})();
+</script>
+
+<footer><div class="wrap foot"><div><a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>Everything on this page runs in your browser. MIT licensed. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
+<script src="app.js"></script>
+</body>
+</html>

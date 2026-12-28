@@ -129,5 +129,154 @@ PY
 then ok "S8 wizard build: MacPorts installer URL carried into config"
 else no "S8 wizard build: $(cat /tmp/_mm_w4e)"; fi
 
+# --- Scenario 9: a step's "run" may not escape the install folder ---
+newtmp
+printf '%s' '{"name":"t","config":{},"steps":[
+ {"id":"good","title":"Good","run":"tests/fixtures/steps/ok.sh","validation":"","required":false},
+ {"id":"evil","title":"Evil","run":"../../../bin/echo","validation":"","required":false}]}' > "$DATA/dotdot.json"
+run_provision -m "$DATA/dotdot.json" >/tmp/_mm_s9 2>&1
+rc=$?
+[ $rc -eq 2 ] && ok "S9 '..' in run rejected (exit 2)" || no "S9 exit $rc (want 2)"
+[ ! -f "$MARKER_DIR/ran_good" ] && ok "S9 nothing ran (whole manifest checked first)" || no "S9 a step ran before the bad one was caught"
+grep -q 'must not contain \.\.' /tmp/_mm_s9 && ok "S9 explains why" || no "S9 no explanation"
+
+newtmp
+printf '%s' '{"name":"t","config":{},"steps":[
+ {"id":"abs","title":"Abs","run":"/bin/echo","validation":"","required":false}]}' > "$DATA/abs.json"
+run_provision -m "$DATA/abs.json" >/tmp/_mm_s10 2>&1
+rc=$?
+[ $rc -eq 2 ] && grep -q 'not absolute' /tmp/_mm_s10 \
+  && ok "S10 absolute run path rejected" || no "S10 absolute path: rc=$rc"
+
+# --- Scenario 11: bad config key names are rejected ---
+newtmp
+printf '%s' '{"name":"t","config":{"bad-key":"x"},"steps":[
+ {"id":"a","title":"A","run":"tests/fixtures/steps/ok.sh","validation":"","required":false}]}' > "$DATA/badkey.json"
+run_provision -m "$DATA/badkey.json" >/tmp/_mm_s11 2>&1
+rc=$?
+[ $rc -eq 2 ] && [ ! -f "$MARKER_DIR/ran_a" ] && grep -q 'Invalid config key' /tmp/_mm_s11 \
+  && ok "S11 invalid config key rejected before any step runs" || no "S11 rc=$rc"
+
+# --- Scenario 12: a newline in a config value cannot inject an env var ---
+newtmp
+printf '%s' '{"name":"t","config":{"note":"hi\nPATH=/evil"},"steps":[
+ {"id":"rec","title":"Rec","run":"tests/fixtures/steps/record_env.sh","validation":"","required":false}]}' > "$DATA/inject.json"
+run_provision -m "$DATA/inject.json" >/tmp/_mm_s12 2>&1
+rc=$?
+{ [ $rc -eq 0 ] && ! grep -q '^/evil' "$MARKER_DIR/path" && grep -q 'hi PATH=/evil' "$MARKER_DIR/cfg_note"; } \
+  && ok "S12 newline flattened; PATH not overridden" || no "S12 rc=$rc path=$(cat "$MARKER_DIR/path" 2>/dev/null)"
+
+# --- Scenario 13: manifests outside the install/data folders need --trust ---
+newtmp
+OUT="$(mktemp -d)"
+printf '%s' '{"name":"t","config":{},"steps":[
+ {"id":"ext","title":"Ext","run":"tests/fixtures/steps/ok.sh","validation":"","required":false}]}' > "$OUT/external.json"
+run_provision -m "$OUT/external.json" >/tmp/_mm_s13 2>&1
+rc=$?
+{ [ $rc -eq 2 ] && [ ! -f "$MARKER_DIR/ran_ext" ] && grep -q -- '--trust' /tmp/_mm_s13; } \
+  && ok "S13 outside manifest refused without --trust" || no "S13 rc=$rc"
+run_provision -m "$OUT/external.json" --dry-run >/tmp/_mm_s13b 2>&1
+[ $? -eq 2 ] && ok "S13 --dry-run is refused too (validation is code)" || no "S13 dry-run was not refused"
+run_provision -m "$OUT/external.json" --trust >/tmp/_mm_s13c 2>&1
+rc=$?
+{ [ $rc -eq 0 ] && [ -f "$MARKER_DIR/ran_ext" ]; } \
+  && ok "S13 --trust runs it" || no "S13 --trust rc=$rc"
+
+# --- Scenario 14: path_within resolves symlinks (no escape via a link) ---
+T14="$(mktemp -d)"
+mkdir -p "$T14/kit/steps" "$T14/outside"
+printf '#!/bin/sh\n' > "$T14/outside/x.sh"
+ln -s ../../outside/x.sh "$T14/kit/steps/link.sh"
+printf '#!/bin/sh\n' > "$T14/kit/steps/real.sh"
+{ path_within "$T14/kit/steps/real.sh" "$T14/kit" && ! path_within "$T14/kit/steps/link.sh" "$T14/kit"; } \
+  && ok "S14 symlink pointing outside the kit is not 'within' it" || no "S14 symlink escape not detected"
+step_run_error "$T14/kit" "steps/link.sh" >/dev/null && no "S14 step_run_error accepted a symlink escape" \
+  || ok "S14 step_run_error rejects a symlink escape"
+
+# --- Scenario 14b: a symlink chain longer than the resolver's hop limit is rejected,
+# not left half-resolved (the last link reached would sit inside the kit). Paths are
+# physical (pwd -P) so each hop costs one link: macOS /var -> /private/var would
+# otherwise double the cost and trip the kernel's ELOOP limit before ours. ---
+# mkchain <target> <dir> <prefix> <ext> <n>: n links, each pointing at the previous one.
+mkchain() {
+  local prev="$1" dir="$2" prefix="$3" ext="$4" n="$5" i=0
+  while [ "$i" -lt "$n" ]; do
+    ln -s "$prev" "$dir/$prefix$i$ext"
+    prev="$dir/$prefix$i$ext"
+    i=$((i + 1))
+  done
+}
+T14B="$(cd -P "$(mktemp -d)" && pwd -P)"
+mkdir -p "$T14B/kit/steps" "$T14B/outside"
+printf '#!/bin/sh\n' > "$T14B/outside/x.sh"
+mkchain "$T14B/outside/x.sh" "$T14B/kit/steps" l .sh 22
+if [ ! -f "$T14B/kit/steps/l21.sh" ]; then
+  no "S14b setup: the 22-link chain does not resolve to a file"
+else
+  path_within "$T14B/kit/steps/l21.sh" "$T14B/kit" && no "S14b long symlink chain counted as within the kit" \
+    || ok "S14b long symlink chain is not 'within' the kit"
+  step_run_error "$T14B/kit" "steps/l21.sh" >/dev/null && no "S14b step_run_error accepted a long symlink chain" \
+    || ok "S14b step_run_error rejects a long symlink chain"
+fi
+newtmp
+DATAP="$(cd -P "$DATA" && pwd -P)"
+OUT="$(cd -P "$(mktemp -d)" && pwd -P)"
+printf '%s' '{"name":"t","config":{},"steps":[
+ {"id":"ext","title":"Ext","run":"tests/fixtures/steps/ok.sh","validation":"","required":false}]}' > "$OUT/external.json"
+mkchain "$OUT/external.json" "$DATAP" m .json 22
+if [ ! -f "$DATAP/m21.json" ]; then
+  no "S14b setup: the manifest symlink chain does not resolve to a file"
+else
+  run_provision -m "$DATAP/m21.json" >/tmp/_mm_s14b 2>&1
+  rc=$?
+  { [ $rc -eq 2 ] && [ ! -f "$MARKER_DIR/ran_ext" ] && grep -q -- '--trust' /tmp/_mm_s14b; } \
+    && ok "S14b external manifest behind a long symlink chain is refused" || no "S14b rc=$rc (chain escaped the trust check)"
+fi
+
+# --- Scenario 15: installer verifies the download (macOS only: install.sh requires Darwin) ---
+if [ "$(uname -s)" = "Darwin" ]; then
+  T15="$(mktemp -d)"
+  tar -czf "$T15/mm.tar.gz" --exclude='.git' --exclude='.playwright-mcp' --exclude='.impeccable' \
+    -C "$(dirname "$REPO")" "$(basename "$REPO")"
+  GOOD="$(shasum -a 256 "$T15/mm.tar.gz" | awk '{print $1}')"
+  inst() { MM_NO_LAUNCH=1 MIGRATION_MACHINE_TARBALL_URL="file://$T15/mm.tar.gz" MIGRATION_MACHINE_HOME="$T15/$1" sh "$REPO/site/install.sh"; }
+
+  MIGRATION_MACHINE_REF=local-ref MIGRATION_MACHINE_SHA256="$GOOD" inst good >/tmp/_mm_i1 2>&1
+  rc=$?
+  { [ $rc -eq 0 ] && [ -f "$T15/good/migrate" ] && grep -q 'Verified sha256' /tmp/_mm_i1; } \
+    && ok "S15 installer accepts a matching checksum" || no "S15 good checksum: rc=$rc"
+
+  MIGRATION_MACHINE_REF=local-ref MIGRATION_MACHINE_SHA256=0000000000000000000000000000000000000000000000000000000000000000 inst bad >/tmp/_mm_i2 2>&1
+  rc=$?
+  { [ $rc -ne 0 ] && [ ! -e "$T15/bad" ] && grep -q 'checksum mismatch' /tmp/_mm_i2; } \
+    && ok "S15 installer refuses a wrong checksum and installs nothing" || no "S15 bad checksum: rc=$rc"
+
+  MIGRATION_MACHINE_REF=local-ref inst unverified >/tmp/_mm_i3 2>&1
+  rc=$?
+  { [ $rc -eq 0 ] && grep -q 'WITHOUT checksum verification' /tmp/_mm_i3; } \
+    && ok "S15 installer warns when a custom ref is unverified" || no "S15 unverified: rc=$rc"
+else
+  printf 'SKIP  S15 installer checks need macOS (%s)\n' "$(uname -s)"
+fi
+
+# --- Scenario 16: the osascript (JavaScriptCore) parser matches the python3 one ---
+# A stock Mac has osascript but may have no python3 yet, so this path is what
+# runs on a brand-new machine. Only macOS can exercise it.
+if [ "$(uname -s)" = "Darwin" ] && has_cmd osascript && has_cmd python3; then
+  same=1
+  for m in "$REPO/$FIX/test-ok.json" "$REPO/manifests/example-homebrew.json" "$REPO/manifests/example-macports.json"; do
+    py_steps="$(emit_steps "$m")"
+    py_cfg="$(emit_config "$m")"
+    js_steps="$( has_cmd() { [ "$1" != python3 ] && command -v "$1" >/dev/null 2>&1; }; emit_steps "$m" )"
+    js_cfg="$( has_cmd() { [ "$1" != python3 ] && command -v "$1" >/dev/null 2>&1; }; emit_config "$m" )"
+    if [ -z "$js_steps" ] || [ "$py_steps" != "$js_steps" ] || [ "$py_cfg" != "$js_cfg" ]; then
+      same=0; printf '      mismatch in %s\n' "$(basename "$m")"
+    fi
+  done
+  [ "$same" -eq 1 ] && ok "S16 osascript parser output matches python3 parser" || no "S16 osascript and python3 parsers disagree"
+else
+  printf 'SKIP  S16 osascript parser check needs macOS with osascript and python3\n'
+fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
