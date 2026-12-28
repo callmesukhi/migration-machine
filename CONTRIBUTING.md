@@ -28,7 +28,14 @@ for f in migrate lib/*.sh steps/*.sh; do bash -n "$f" || echo "BAD $f"; done
 for j in manifests/*.json; do python3 -c "import json,sys;json.load(open('$j'))" || echo "BAD $j"; done
 
 # shellcheck if you have it (CI gates on --severity=warning)
-shellcheck --severity=warning migrate lib/*.sh steps/*.sh tests/*.sh
+shellcheck --severity=warning -x migrate lib/*.sh steps/*.sh tests/*.sh \
+  tests/fixtures/steps/*.sh tests/fixtures/fakebin/* site/install.sh
+
+# the engine: control flow, manifest safety, installer checksum
+bash tests/run.sh
+
+# capture -> restore -> verify -> audit -> doctor -> undo, in throwaway homes (about 5 minutes on a Mac)
+bash tests/lifecycle.sh
 
 # a dry run changes nothing and exercises the engine
 ./migrate --data /tmp/md provision -m example-homebrew --dry-run --ui cli
@@ -37,7 +44,25 @@ shellcheck --severity=warning migrate lib/*.sh steps/*.sh tests/*.sh
 bash tests/check-site.sh
 ```
 
-The engine's control flow (validation skip/confirm, required vs optional, dry-run, `--only`) is the part most worth testing. You can verify it on any Linux or macOS box with fake step scripts. CI runs the same suite on Linux and on real macOS (Apple silicon and Intel); a few checks (installer checksum, the `osascript` parser) only run on macOS.
+Run `tests/lifecycle.sh` with both `/bin/bash` (3.2 on a Mac) and a newer bash if you have one. Differences between them (an empty array under `set -u`, no associative arrays) have caused real bugs here.
+
+### Never test against the real system
+
+`defaults` talks to the logged-in user's preferences daemon and **ignores `$HOME`**, so a test that runs `restore` against a throwaway home still imports preferences into your real Mac. Homebrew, nvm and `code` are just as real. `tests/lifecycle.sh` avoids this by running every command through `env -i`, with fake `brew`, `defaults`, `code`, `pyenv`, `crontab` and the Dock-restart command first on `PATH` (`tests/fixtures/fakebin/`), `MIGRATE_BREW_PATHS=""`, and the home, state, preferences and temp folders all under one throwaway directory. Keep that shape: add a knob to a fake (they are small shell scripts) rather than reaching for the real tool.
+
+Rules for new tests:
+
+- A test that edits a captured data folder must call `reseal` afterwards, or verification refuses the folder (which is what the integrity tests rely on).
+- Tests that need `hdiutil` run only on macOS and are skipped elsewhere.
+- Do not background a test with a plain `( ... &)` and rely on Ctrl-C: non-interactive background jobs ignore SIGINT. The Ctrl-C test resets it in a `preexec_fn`.
+
+`tests/e2e-macos.sh` is the opposite: it uses the real Homebrew, `defaults` and `hdiutil` to catch what the fakes cannot (a flag Homebrew removes, a changed `defaults` behaviour). It refuses to start unless `CI=true` or `MIGRATE_E2E_REAL=1`, because it changes the current user's real preferences. It runs in `.github/workflows/e2e.yml` on macOS runners; run it yourself only on a throwaway Mac or account.
+
+The engine's control flow (validation skip/confirm, required vs optional, dry-run, `--only`) is the part most worth testing. You can verify it on any Linux or macOS box with fake step scripts. CI runs the same suites on Linux and on real macOS (Apple silicon and Intel); a few checks (installer checksum, the `osascript` parser, the encrypted bundle) only run on macOS.
+
+### Exit codes
+
+Every command uses the same four: `0` everything worked, `1` something that matters failed, `2` bad usage or an unsafe input was refused, `3` finished with warnings or findings. Count warnings with `warn` and failures with `fail` (`lib/common.sh`) and finish with `finish_code`, so a run can never say "Done" after something failed. A step script follows the same convention: 0 ok, 3 ok with warnings, anything else failed.
 
 ## Cutting a release
 

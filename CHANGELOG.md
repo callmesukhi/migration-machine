@@ -19,10 +19,63 @@ All notable changes to this project are documented here. The format is based on
   `--trust` (or set `MIGRATE_TRUST=1`), including for `--dry-run`.
 
 ### Changed
+- **Exit codes now tell the truth** (all commands): 0 worked, 1 failed, 2 bad usage
+  or an unsafe input refused, 3 finished with warnings or findings. Before, a failed
+  capture still printed "Done" and exited 0. A step script may exit 3 to say "ok, with
+  warnings".
+- Credentials are no longer copied in plaintext. Capture scans what it stages and
+  withholds any file that holds a token, key or password; withheld files go into the
+  encrypted bundle (if you set a passphrase) or are named in the report so you can
+  decide. `CAPTURE_SCAN=0` turns the scan off.
+- Capture is published atomically: it stages privately, verifies the bundle opens,
+  then moves everything into the data folder. An interrupt (Ctrl-C) or a failure
+  leaves no plaintext staging behind and no half-written folder that looks complete.
+- Restore never overwrites silently. A replaced file is backed up first, on this
+  Mac (`~/.migration-machine/restores/<run>/backup`), never in the data folder
+  (which may sync to the cloud). Identical files are left alone, so a re-run does
+  only what is left.
+- The secrets step is "done" only when the bundle was restored (a receipt in
+  `~/.migration-machine/receipts/secrets`), not when some `~/.ssh/id_*` exists.
+- `restore --plan` no longer lists node, python or ruby versions that are already
+  installed as work still to do, and restore no longer reinstalls them.
 - CI now runs the engine tests on real macOS (Apple silicon and Intel, system
   bash 3.2), dry-runs both shipped manifests there, and shellchecks `site/install.sh`.
 
 ### Added
+- **`migrate verify`** (read-only): checks a data folder before you trust it:
+  complete (no in-progress marker), unchanged since capture (`SHA256SUMS`), the
+  Brewfile matches the Homebrew version noted, the bundle exists and is encrypted
+  (`--secrets` also opens it with the passphrase), and no plaintext credentials.
+  `--fingerprint ID` pins the exact capture you noted down.
+- **`migrate audit`** (old Mac, read-only): finds what a capture cannot save:
+  uncommitted files, commits on no remote, repositories with no remote, stashes,
+  git-ignored files that look like secrets (names only, never contents), apps that
+  are in no Brewfile, personal launch agents, crontab lines and Docker volumes.
+- **`migrate doctor`** (new Mac, read-only): compares the machine with the capture
+  instead of trusting that "restore finished" means "it works": packages, every
+  restore phase, git identity, login shell, key repeat, and the modes of `~/.ssh`,
+  `~/.gnupg` and private keys. `--online` also tests your GitHub SSH login.
+- **`migrate undo`**: rolls a restore back from its journal. Added files are
+  removed, replaced files get their original back, imported preference domains are
+  put back (or deleted when they did not exist). A file you edited after the
+  restore is kept unless you pass `--force`, which saves your version first.
+  `--list`, `--dry-run`, `--all` and run ids are supported. Packages, extensions
+  and language versions that the restore installed are not undone.
+- `migrate restore --plan` and `--plan --diff`: look before you leap. Lists every
+  new (`NEW`) and changed (`CHG`) file and every preference domain, changes nothing
+  (diffs of anything that looks like a credential are hidden).
+- Restore and `provision` check the data folder against `SHA256SUMS` before any
+  phase runs, and refuse a folder that is incomplete or was changed. `--skip-verify`
+  turns this off (a missing `SHA256SUMS` only warns).
+- A **language toolchains** step: node (nvm), python (pyenv), ruby (rbenv), global
+  npm packages, pipx, cargo and asdf plugins are captured as lists and reinstalled.
+- `capture-extra-paths.txt` and `secrets-extra-paths.txt` in the data folder add
+  your own files to the capture or to the encrypted bundle.
+- Tests: `tests/lifecycle.sh` (hermetic capture, restore, secrets round trip,
+  integrity, audit, doctor and undo, with fake `brew`, `defaults`, `code`, `pyenv`,
+  `crontab` and `killall`) and `tests/e2e-macos.sh` with `.github/workflows/e2e.yml`
+  (the same path with the real Homebrew, `defaults` and `hdiutil` on macOS runners,
+  on pull requests that touch the engine and nightly).
 - Tests for the new safety checks, installer checksum verification, and that the
   `osascript` and `python3` manifest parsers agree.
 - Redesigned project site (see `site/`): a manifest **Builder** (build and preview a
@@ -34,6 +87,13 @@ All notable changes to this project are documented here. The format is based on
   requests, one orange accent, square corners. The home page now shows real captured
   output (a dry run, the installer refusing a bad checksum, the engine refusing an
   outside manifest). Licences are in `site/third-party-licenses.txt`.
+
+### Fixed
+- `brew bundle dump --describe` is a hard error on current Homebrew, so capture
+  produced no Brewfile and still said it was done. It now writes a Brewfile without
+  `--describe`, falls back to `brew leaves`/`brew list --cask` if the dump fails, and
+  exits 1 if no package list could be made.
+- nvm node versions were never detected; they are now read from nvm's folder.
 
 ## [0.1.0] - 2026-05-27
 

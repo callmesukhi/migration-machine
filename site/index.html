@@ -180,9 +180,17 @@
 
 <section class="h-acts" aria-label="How it works">
   <div class="act"><div class="wrap act-in">
+    <h2>Audit</h2>
+    <div class="act-body">
+      <p>On the old Mac, before you wipe it: commits you never pushed, repositories with no remote, secret-looking files that git ignores, apps no Brewfile knows about. It only reads, and it never prints a file's contents.</p>
+      <div class="h-cli">migrate audit</div>
+    </div>
+  </div></div>
+  <div class="act"><div class="wrap act-in">
     <h2>Capture</h2>
     <div class="act-body">
-      <p>On the old Mac: dotfiles, <code>~/.config</code>, a Brewfile, editor settings, app preferences, macOS defaults, bookmarks.</p>
+      <p>Dotfiles, <code>~/.config</code>, a Brewfile, editor settings, language toolchains, app preferences, macOS defaults, bookmarks.</p>
+      <p>Anything that looks like a token or a key is kept out of the plaintext and goes into the encrypted bundle. If a step fails, the exit code says so.</p>
       <div class="h-cli">migrate capture</div>
     </div>
   </div></div>
@@ -190,14 +198,16 @@
     <h2>Carry</h2>
     <div class="act-body">
       <p>One folder. Cloud sync, a USB stick, whatever you trust.</p>
-      <p>Secrets are already encrypted before they travel: SSH and GPG live in an AES-256 disk image, and its safety is your passphrase.</p>
+      <p>Secrets are already encrypted before they travel: SSH and GPG live in an AES-256 disk image, and its safety is your passphrase. Capture ends with a fingerprint of the folder. Write it down, and on the new Mac check the folder against it.</p>
       <ul class="tree">
         <li class="root">~/Sync/migration/</li>
         <li><span>payload/</span><span>dotfiles, ~/.config, app prefs</span></li>
         <li><span>manifest/</span><span>Brewfile, defaults, editor lists</span></li>
         <li><span>secrets/</span><span>secrets.dmg, AES-256 encrypted</span></li>
+        <li><span>SHA256SUMS</span><span>every file, checked before restore</span></li>
         <li><span>logs/</span><span>capture and provision logs</span></li>
       </ul>
+      <div class="h-cli">migrate verify --fingerprint ID</div>
     </div>
   </div></div>
   <div class="act"><div class="wrap act-in">
@@ -206,6 +216,15 @@
       <p>On the new Mac: Xcode CLT, package manager, packages, dotfiles, settings, keys. Each step checks itself first.</p>
       <p>A window when there is a desktop, a plain terminal list when there isn't. It picks one automatically.</p>
       <div class="h-cli">migrate provision -m local-mymac --dry-run</div>
+    </div>
+  </div></div>
+  <div class="act"><div class="wrap act-in">
+    <h2>Check and undo</h2>
+    <div class="act-body">
+      <p>Restore shows every file it would add or change before it touches anything, and backs up whatever it replaces. Afterwards, doctor compares the Mac with the capture. If you change your mind, undo reads the journal backwards.</p>
+      <div class="h-cli">migrate restore --plan</div>
+      <div class="h-cli">migrate doctor</div>
+      <div class="h-cli">migrate undo --dry-run</div>
     </div>
   </div></div>
   <div class="wrap"><p class="act-outro"><b>The repo is the tool. Your config is data.</b> Keep them apart and the tool stays generic enough for anyone to clone.</p></div>
@@ -389,7 +408,7 @@ trust where it came from, run again with --trust.</pre></div>
 <section class="h-status" aria-labelledby="status-h">
   <div class="wrap h-sec">
     <h2 id="status-h">Tested on: nobody yet. Be the first line.</h2>
-    <p class="lede">The engine, the manifest parser, and the installer are tested in CI on real macOS. The commands that change your system (Homebrew, <code>hdiutil</code>, <code>defaults</code>, <code>pam_tid</code>) are not yet verified end to end on real hardware. We'd rather show that than hide it.</p>
+    <p class="lede">The engine, the manifest parser, the installer, and the whole capture, verify, restore, doctor and undo path are tested in CI on real macOS. That suite uses the real <code>hdiutil</code> for the encrypted bundle, with stand-ins for Homebrew and <code>defaults</code> so it can never touch a real Mac; a separate job runs the real ones on CI runners. A full package install, the Xcode tools install, <code>pam_tid</code> and the swiftDialog window are not yet verified end to end. We'd rather show that than hide it.</p>
     <div class="h-status-grid">
       <div class="rv">
         <table class="h-log">

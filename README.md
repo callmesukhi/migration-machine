@@ -48,9 +48,12 @@ The hands-on path below is unchanged for anyone who would rather drive it from t
 
 Early (`0.1.x`). Use it with eyes open.
 
-What is tested: `tests/run.sh` runs in CI on every push and pull request, on Linux and on real macOS (Apple silicon and Intel, with the system bash 3.2 that Macs actually ship). It covers the engine's control flow (manifest parsing, validation skip/confirm, dry-run, `--only`, optional vs. required failure, abort), the manifest safety checks (step scripts can't escape the install folder, bad config keys are rejected, manifests from outside the install or data folder need `--trust`), the installer's checksum verification, and that the `osascript` JSON parser used on a bare Mac gives the same result as the `python3` one. CI also does a `--dry-run` of both shipped manifests on macOS.
+What is tested, on every push and pull request, on Linux and on real macOS (Apple silicon and Intel, with the system bash 3.2 that Macs actually ship):
 
-What is NOT yet verified: the macOS-specific commands that change your system have conventional implementations but have not been exercised on real hardware end to end. That includes the Xcode CLT install, Homebrew/MacPorts install, `hdiutil` encrypt/mount of the secrets bundle, `defaults` import, the `pam_tid` sudo edit, and the swiftDialog UI. Always run `--dry-run` first and treat your first real run as a rehearsal on a spare Mac or VM.
+- `tests/run.sh`: the engine's control flow (manifest parsing, validation skip/confirm, dry-run, `--only`, optional vs. required failure, abort), the manifest safety checks (step scripts can't escape the install folder, bad config keys are rejected, manifests from outside the install or data folder need `--trust`), the installer's checksum verification, and that the `osascript` JSON parser used on a bare Mac gives the same result as the `python3` one.
+- `tests/lifecycle.sh`: the whole data path in throwaway home folders. Capture, restore, `verify`, `audit`, `doctor` and `undo`, including the failure cases (Homebrew dropping a flag, a wrong passphrase, a tampered or half-synced data folder, Ctrl-C at the passphrase prompt, a file edited after restore). On macOS it uses the real `hdiutil` to encrypt, mount and open the secrets bundle. Homebrew, `defaults`, `code`, `pyenv` and `crontab` are fakes, so the suite can never touch your real Mac's packages or preferences.
+
+What is NOT yet verified: a real package install, the Xcode CLT install, MacPorts, the `pam_tid` sudo edit and the swiftDialog UI have not been exercised end to end. `tests/e2e-macos.sh` runs capture, verify, restore, doctor and undo with the real Homebrew and `defaults` on macOS CI runners (`.github/workflows/e2e.yml`); it is new, so treat a green run as a first data point, not a guarantee. Always run `migrate restore --plan` or `--dry-run` first, and treat your first real run as a rehearsal on a spare Mac or VM.
 
 Tested on (verified end to end):
 
@@ -62,9 +65,29 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 
 ## What it does
 
-- Captures dotfiles, `~/.config`, a Homebrew `Brewfile`, editor settings + extension lists, app preference plists, macOS system defaults, and browser bookmarks. Secrets (SSH/GPG keys, tokens) go into an AES-256 encrypted disk image, never plaintext.
-- Provisions a fresh Mac: Xcode Command Line Tools, a package manager (Homebrew or MacPorts), your packages, your dotfiles repo, macOS settings, captured app config, and TouchID-for-sudo.
-- Runs each step only if it is not already satisfied, shows progress in swiftDialog when a GUI session exists and a clean CLI list otherwise, and stops on a failed required step.
+- **Audits** the old Mac for what a capture cannot save: unpushed commits, repositories with no remote, stashes, secret-looking files that git ignores, hand-installed apps, launch agents, crontab and Docker volumes.
+- **Captures** dotfiles, `~/.config`, a Homebrew `Brewfile`, editor settings and extensions, language toolchains (node, python, ruby, global packages), app preference plists, macOS system defaults, and browser bookmarks. Secrets (SSH/GPG keys, tokens, and any dotfile that holds a credential) go into an AES-256 encrypted disk image, never plaintext.
+- **Verifies** the data folder before you trust it: complete, unchanged (`SHA256SUMS` plus a short fingerprint you note down), bundle encrypted, no plaintext credentials.
+- **Restores** without destroying anything: `--plan` shows every file it would add or change, an overwritten file is backed up on the new Mac first, and identical files are left alone.
+- **Checks the result** with `doctor` instead of trusting that "it finished" means "it works".
+- **Undoes** a restore from its journal (`migrate undo`).
+- Provisions a fresh Mac: Xcode Command Line Tools, a package manager (Homebrew or MacPorts), your packages, your dotfiles repo, macOS settings, captured app config, and TouchID-for-sudo; each step runs only if it is not already satisfied, with progress in swiftDialog when a GUI session exists and a clean CLI list otherwise.
+
+## A safe migration, start to finish
+
+```bash
+# OLD Mac
+./migrate audit                                  # what would a capture miss? fix it first
+./migrate --data ~/Sync/migration capture        # note the "Fingerprint:" it prints
+./migrate --data ~/Sync/migration verify --secrets   # does the passphrase really open the bundle?
+
+# carry the folder across, then on the NEW Mac
+./migrate --data ~/Sync/migration verify --fingerprint 3fa9c2d1e07b44aa   # the one you noted
+./migrate --data ~/Sync/migration restore --plan # look first; changes nothing
+./migrate --data ~/Sync/migration restore        # backs up whatever it replaces
+./migrate doctor                                 # does the machine match the capture?
+./migrate undo --dry-run                         # changed your mind? see what undo would do
+```
 
 ## Tool vs. data
 
@@ -109,15 +132,25 @@ cp manifests/example-homebrew.json manifests/local-mymac.json   # then edit it
 ## Commands
 
 ```
-migrate [--data DIR] capture                 export this Mac's config (OLD Mac)
+migrate [--data DIR] audit [--root DIR]       old Mac: find what a capture would miss (read-only)
+migrate [--data DIR] capture                  export this Mac's config (OLD Mac)
+migrate [--data DIR] verify [--secrets]       check the data folder is complete and untampered
+migrate [--data DIR] verify --fingerprint ID  ...and that it is the capture you noted down
+migrate [--data DIR] restore --plan [--diff]  NEW Mac: show what would change, change nothing
+migrate [--data DIR] restore [--yes]          restore captured config (backs up what it replaces)
+migrate [--data DIR] restore --only PHASE     one phase: brew dotfiles config editors apps macos
+                                              browser fonts extras toolchains secrets
+migrate [--data DIR] doctor [--online]        NEW Mac: compare this machine with the capture
+migrate undo [--list|--dry-run|--all|--force] roll a restore back from its journal
 migrate [--data DIR] provision -m MANIFEST    provision from a manifest (NEW Mac)
 migrate [--data DIR] provision --list         list available manifests
 migrate [--data DIR] provision -m M --dry-run preview, change nothing
 migrate [--data DIR] provision -m M --only ID run a single step
-migrate [--data DIR] restore --only PHASE     restore captured config only
 migrate [--data DIR] bootstrap -m MANIFEST    ensure Xcode CLT, then provision
 MIGRATE_UI=cli|gui|auto                       force the progress UI (default auto)
 ```
+
+Exit codes, for every command: `0` everything worked, `1` something that matters failed, `2` bad usage or an unsafe input was refused, `3` finished with warnings or findings you should read. A script can rely on `0` meaning clean.
 
 ## Manifests
 
@@ -125,13 +158,19 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 
 ## Security
 
-- Secrets live in an AES-256 encrypted `.dmg`. Its safety is your passphrase. Use a strong one and store it in a password manager.
+- Secrets live in an AES-256 encrypted `.dmg`. Its safety is your passphrase. Use a strong one and store it in a password manager. The passphrase is never written to disk or put on a command line.
+- Capture scans what it copies and withholds any file that holds a token, key or password from the plaintext `payload/`. Those files go into the encrypted bundle, or are named in the report if you chose no bundle.
+- `SHA256SUMS` catches corruption, a half-finished sync and edits made after capture. It is **not authentication**: someone who can change the folder can change the sums too. To rule that out, write down the fingerprint that `capture` prints and pass it with `--fingerprint` on the new Mac.
+- Restore keeps a backup of every file it replaces on the new Mac (`~/.migration-machine/restores/`), not in the data folder, so an overwritten key never lands in a cloud-synced folder.
 - If you host the bundle anywhere fetchable, treat that URL as sensitive and expire it after use.
 - Run from a Terminal: secrets restore prompts for the passphrase and several steps use `sudo`. The GUI shows progress but does not collect the passphrase.
+- A stale file from an earlier capture is not deleted when you capture into the same data folder again (it would be hashed and restored with the rest). Use a fresh data folder for each capture.
 
 ## What it does not do
 
-Re-granting app permissions (Full Disk Access, Accessibility, Screen Recording), app sign-ins, license keys, and Keychain are not automated by design. See [docs/RUNBOOK.md](docs/RUNBOOK.md) for the manual checklist.
+- Re-grant app permissions (Full Disk Access, Accessibility, Screen Recording), app sign-ins, license keys and Keychain. See [docs/RUNBOOK.md](docs/RUNBOOK.md) for the manual checklist.
+- Move your data (Documents, Photos, large repositories) or databases and Docker volumes. `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
+- Undo what it installed through other tools: `migrate undo` reverses files and preferences, but not Homebrew packages, editor extensions or language versions.
 
 ## Credit
 
