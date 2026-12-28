@@ -1,0 +1,366 @@
+#!/usr/bin/env bash
+#
+# undo.sh - roll back a restore. RUN THIS ON THE NEW MAC.
+#
+# Every `migrate restore` that changes something keeps a journal and a backup of
+# whatever it overwrote, on this Mac (~/.migration-machine/restores/<run>). This
+# reads that journal backwards: files the restore added are removed, files it
+# replaced get their original back, preference domains it imported are put back
+# (or deleted when the domain did not exist before).
+#
+# It never destroys work you did after the restore: a file that no longer matches
+# what the restore wrote is KEPT and reported. With --force it is replaced anyway,
+# after your version is saved to <run>/undo-overwritten/.
+#
+# Usage:
+#   migrate undo                # undo the newest run that is not undone yet (asks first)
+#   migrate undo --list         # show every run and whether it was undone
+#   migrate undo --dry-run      # show what would happen; change nothing
+#   migrate undo --yes          # do not ask (required when not run from a terminal)
+#   migrate undo --all          # undo every run that is not undone, newest first
+#   migrate undo RUN_ID         # a specific run (see --list); may be repeated
+#   migrate undo --force        # also replace files you edited after the restore
+#
+# NOT undone, because the restore does not journal them: Homebrew packages, editor
+# extensions, node/python/ruby versions and other tools it installed, and empty
+# folders it created. Remove those with `brew uninstall`, `nvm uninstall`, etc.
+#
+# Exit codes: 0 undone | 1 something failed | 2 bad usage | 3 done, but some files were kept
+#
+set -o pipefail
+
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+ACTION=apply
+ASSUME_YES=0
+FORCE=0
+ALL=0
+IDS=()
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list)           ACTION=list ;;
+    --dry-run|--plan) ACTION=dry ;;
+    --yes|-y)         ASSUME_YES=1 ;;
+    --force)          FORCE=1 ;;
+    --all)            ALL=1 ;;
+    -h|--help)        usage; exit 0 ;;
+    -*)               echo "Unknown argument: $1" >&2; exit 2 ;;
+    *)                IDS+=("$1") ;;
+  esac
+  shift
+done
+
+LOG=/dev/null
+# shellcheck source=common.sh
+. "$LIB_DIR/common.sh"
+
+install_traps
+
+if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
+  echo "ERROR: HOME is not set to a folder; refusing to run." >&2
+  exit "$EXIT_FAIL"
+fi
+
+STATE="$(state_dir)"
+ROOT="$STATE/restores"
+RUN_RE='^restore-[0-9]{8}-[0-9]{6}(-[0-9]+)?$'
+
+# say TAG TEXT [NOTE]
+say() { printf '  %-8s %s%s\n' "$1" "$2" "${3:+  $3}" | tee -a "$LOG"; }
+
+list_runs() {
+  local d n
+  [ -d "$ROOT" ] || return 0
+  for d in "$ROOT"/restore-*; do
+    [ -d "$d" ] || continue
+    n="$(basename "$d")"
+    printf '%s\n' "$n" | grep -qE "$RUN_RE" && printf '%s\n' "$n"
+  done | LC_ALL=C sort
+}
+
+is_undone() { [ -f "$ROOT/$1/undone" ]; }
+
+# run_when NAME -> 2026-01-31 10:15:00
+run_when() {
+  local s="${1#restore-}"
+  printf '%s-%s-%s %s:%s:%s\n' "${s:0:4}" "${s:4:2}" "${s:6:2}" "${s:9:2}" "${s:11:2}" "${s:13:2}"
+}
+
+# resolve_run ARG -> the run folder name, or fail. Accepts the full name or the stamp.
+resolve_run() {
+  local a="$1" c
+  case "$a" in ''|*/*|*..*) return 1 ;; esac
+  for c in "$a" "restore-$a"; do
+    if printf '%s\n' "$c" | grep -qE "$RUN_RE" && [ -d "$ROOT/$c" ]; then printf '%s\n' "$c"; return 0; fi
+  done
+  return 1
+}
+
+count_rows() { local n=0; [ -f "$1" ] && n="$(grep -c "^$2$TAB" "$1")"; echo "${n:-0}"; }
+
+do_list() {
+  local r n new chg def status kept
+  if [ -z "$(list_runs)" ]; then
+    log "No restore has been run on this Mac, so there is nothing to undo."
+    return 0
+  fi
+  printf '  %-26s %-20s %5s %5s  %s\n' "RUN" "WHEN" "FILES" "PREFS" "STATUS"
+  while IFS= read -r r; do
+    new="$(count_rows "$ROOT/$r/journal.tsv" NEW)"
+    chg="$(count_rows "$ROOT/$r/journal.tsv" CHG)"
+    def="$(count_rows "$ROOT/$r/journal.tsv" DEF)"
+    n=$((new + chg))
+    if is_undone "$r"; then
+      kept="$(sed -n 's/.* kept=\([0-9]*\).*/\1/p' "$ROOT/$r/undone" | head -1)"
+      status="undone"
+      [ "${kept:-0}" -gt 0 ] && status="undone ($kept file(s) kept: edited since; --force to finish)"
+    else
+      status="can be undone"
+    fi
+    printf '  %-26s %-20s %5s %5s  %s\n' "$r" "$(run_when "$r")" "$n" "$def" "$status"
+  done <<EOF
+$(list_runs)
+EOF
+  return 0
+}
+
+# ----------------------------------------------------------------------------
+# One run
+# ----------------------------------------------------------------------------
+N_REMOVED=0; N_RESTORED=0; N_KEPT=0; N_SAME=0; N_FAILED=0; N_PREFS=0
+T_REMOVED=0; T_RESTORED=0; T_KEPT=0; T_PREFS=0
+RESTART_UI=0
+
+save_current() {
+  local f="$1" sd n=1 base
+  base="$RUN/undo-overwritten/$(home_rel "$f")"
+  sd="$base"
+  while [ -e "$sd" ] || [ -L "$sd" ]; do n=$((n + 1)); sd="$base.$n"; done
+  mkdir -p "$(dirname "$sd")" && cp -pP "$f" "$sd" 2>>"$LOG"
+}
+
+# undo_file ORIGIN LAST-SHA DEST REL
+undo_file() {
+  local origin="$1" lsha="$2" dest="$3" rel="$4"
+  local cur="" b="" osha="" edited=0 verb tmp
+  case "$dest" in
+    "$HOME"/*) ;;
+    *) warn "$dest is outside your home folder; left alone"; N_KEPT=$((N_KEPT + 1)); return ;;
+  esac
+  case "$dest" in
+    */../*|*/..) warn "$dest has a '..' in it; left alone"; N_KEPT=$((N_KEPT + 1)); return ;;
+  esac
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+      say "KEEP" "$(tilde "$dest")" "(is a folder now; left alone)"
+      N_KEPT=$((N_KEPT + 1)); return
+    fi
+    cur="$(sha256_of "$dest")"
+  fi
+  if [ "$origin" = "CHG" ]; then
+    b="$RUN/backup/$rel"
+    if [ ! -e "$b" ] && [ ! -L "$b" ]; then
+      fail "the backup of $(tilde "$dest") is missing ($b); it was not changed"
+      N_FAILED=$((N_FAILED + 1)); return
+    fi
+    osha="$(sha256_of "$b")"
+  fi
+
+  # Already back to what it was before the restore.
+  if [ "$origin" = "NEW" ] && [ -z "$cur" ]; then N_SAME=$((N_SAME + 1)); return; fi
+  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ]; then N_SAME=$((N_SAME + 1)); return; fi
+
+  [ -n "$cur" ] && [ "$cur" != "$lsha" ] && edited=1
+  if [ "$edited" = "1" ] && [ "$FORCE" != "1" ]; then
+    say "KEEP" "$(tilde "$dest")" "(edited since the restore; --force to replace it, your version is saved first)"
+    N_KEPT=$((N_KEPT + 1)); return
+  fi
+
+  if [ "$origin" = "NEW" ]; then verb="REMOVE"; else verb="RESTORE"; fi
+  if [ "$ACTION" = "dry" ]; then
+    say "$verb" "$(tilde "$dest")" "$([ "$edited" = 1 ] && echo '(edited since; your version would be saved first)')"
+    if [ "$verb" = "REMOVE" ]; then N_REMOVED=$((N_REMOVED + 1)); else N_RESTORED=$((N_RESTORED + 1)); fi
+    return
+  fi
+
+  if [ "$edited" = "1" ]; then
+    if ! save_current "$dest"; then
+      fail "could not save your edited $(tilde "$dest") first; it was not changed"
+      N_FAILED=$((N_FAILED + 1)); return
+    fi
+  fi
+  if [ "$origin" = "NEW" ]; then
+    if rm -f "$dest" 2>>"$LOG"; then
+      say "REMOVE" "$(tilde "$dest")"; N_REMOVED=$((N_REMOVED + 1))
+    else
+      fail "could not remove $(tilde "$dest")"; N_FAILED=$((N_FAILED + 1))
+    fi
+    return
+  fi
+  tmp="$dest.migrate-undo.$$"
+  if mkdir -p "$(dirname "$dest")" 2>>"$LOG" && cp -pP "$b" "$tmp" 2>>"$LOG" && mv -f "$tmp" "$dest" 2>>"$LOG"; then
+    say "RESTORE" "$(tilde "$dest")"; N_RESTORED=$((N_RESTORED + 1))
+  else
+    rm -f "$tmp"
+    fail "could not restore $(tilde "$dest") from its backup"; N_FAILED=$((N_FAILED + 1))
+  fi
+}
+
+# undo_pref KIND DOMAIN HAD
+undo_pref() {
+  local kind="$1" domain="$2" had="$3" bp
+  case "$domain" in
+    ''|NSGlobalDomain|"Apple Global Domain"|.GlobalPreferences)
+      if [ "$had" != "1" ]; then
+        warn "refusing to delete the global preference domain '$domain'"; N_KEPT=$((N_KEPT + 1)); return
+      fi ;;
+  esac
+  if [ "$had" = "1" ]; then
+    bp="$RUN/backup/.defaults/$domain.plist"
+    if [ ! -f "$bp" ]; then
+      fail "the backup of preference domain '$domain' is missing; it was not changed"
+      N_FAILED=$((N_FAILED + 1)); return
+    fi
+    if [ "$ACTION" = "dry" ]; then say "PREFS" "$domain" "(put back what it was)"; N_PREFS=$((N_PREFS + 1)); return; fi
+    if defaults import "$domain" "$bp" 2>>"$LOG"; then
+      say "PREFS" "$domain" "(put back what it was)"; N_PREFS=$((N_PREFS + 1))
+      [ "$kind" = "sys" ] && RESTART_UI=1
+    else
+      fail "could not put back preference domain '$domain'"; N_FAILED=$((N_FAILED + 1))
+    fi
+  else
+    if [ "$ACTION" = "dry" ]; then say "PREFS" "$domain" "(did not exist before; would be deleted)"; N_PREFS=$((N_PREFS + 1)); return; fi
+    if defaults delete "$domain" 2>>"$LOG"; then
+      say "PREFS" "$domain" "(did not exist before; deleted)"; N_PREFS=$((N_PREFS + 1))
+      [ "$kind" = "sys" ] && RESTART_UI=1
+    else
+      fail "could not delete preference domain '$domain'"; N_FAILED=$((N_FAILED + 1))
+    fi
+  fi
+}
+
+process_run() {
+  local name="$1" journal origin lsha dest rel kind domain had rname
+  RUN="$ROOT/$name"
+  journal="$RUN/journal.tsv"
+  N_REMOVED=0; N_RESTORED=0; N_KEPT=0; N_SAME=0; N_FAILED=0; N_PREFS=0
+  if [ ! -f "$journal" ]; then
+    fail "$name has no journal, so it cannot be undone"
+    N_FAILED=1
+    return
+  fi
+  if [ "$ACTION" = "apply" ]; then LOG="$RUN/undo.log"; else LOG=/dev/null; fi
+
+  section "$([ "$ACTION" = dry ] && echo 'Would undo' || echo 'Undoing') $name ($(run_when "$name"))"
+
+  # One line per file, newest change first: the first journal row of a file says what it
+  # was before the restore, the last row says what the restore left behind.
+  while IFS="$TAB" read -r origin lsha dest rel; do
+    [ -n "$dest" ] || continue
+    undo_file "$origin" "$lsha" "$dest" "$rel"
+  done <<EOF
+$(awk -F'\t' '$1 == "NEW" || $1 == "CHG" {
+    d = $3
+    if (!(d in first)) { first[d] = $1; relp[d] = $4; order[++n] = d }
+    last[d] = $2
+  }
+  END { for (i = n; i >= 1; i--) printf "%s\t%s\t%s\t%s\n", first[order[i]], last[order[i]], order[i], relp[order[i]] }' "$journal")
+EOF
+
+  while IFS="$TAB" read -r kind domain had; do
+    [ -n "$domain" ] || continue
+    undo_pref "$kind" "$domain" "$had"
+  done <<EOF
+$(awk -F'\t' '$1 == "DEF" && !($3 in seen) { seen[$3] = 1; printf "%s\t%s\t%s\n", $2, $3, $4 }' "$journal")
+EOF
+
+  # A receipt the restore wrote must go with it, or setup steps would think the work is still done.
+  while IFS= read -r rname; do
+    case "$rname" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    if [ "$ACTION" = "apply" ]; then rm -f "$STATE/receipts/$rname"; fi
+    say "RECEIPT" "$rname" "$([ "$ACTION" = dry ] && echo '(would be cleared)' || echo '(cleared)')"
+  done <<EOF
+$(awk -F'\t' '$1 == "REC" { print $2 }' "$journal" | sort -u)
+EOF
+
+  log "  $N_REMOVED file(s) $([ "$ACTION" = dry ] && echo 'to remove' || echo removed), $N_RESTORED $([ "$ACTION" = dry ] && echo 'to restore' || echo restored), $N_PREFS preference domain(s), $N_SAME already as before, $N_KEPT kept, $N_FAILED failed"
+  T_REMOVED=$((T_REMOVED + N_REMOVED)); T_RESTORED=$((T_RESTORED + N_RESTORED))
+  T_KEPT=$((T_KEPT + N_KEPT)); T_PREFS=$((T_PREFS + N_PREFS))
+
+  if [ "$ACTION" = "apply" ] && [ "$N_FAILED" -eq 0 ]; then
+    printf '%s removed=%s restored=%s kept=%s prefs=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" \
+      "$N_REMOVED" "$N_RESTORED" "$N_KEPT" "$N_PREFS" > "$RUN/undone"
+  fi
+}
+
+# ----------------------------------------------------------------------------
+main() {
+  local targets=() r a
+  case "$ACTION" in list) do_list; exit $? ;; esac
+
+  if [ "${#IDS[@]}" -gt 0 ]; then
+    for a in "${IDS[@]}"; do
+      if r="$(resolve_run "$a")"; then targets+=("$r")
+      else fail "no restore run called '$a'. See: migrate undo --list"; fi
+    done
+    [ "$N_ERROR" -gt 0 ] && exit "$EXIT_FAIL"
+  else
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      is_undone "$r" && continue
+      targets+=("$r")
+      [ "$ALL" = "1" ] || break
+    done <<EOF
+$(list_runs | LC_ALL=C sort -r)
+EOF
+  fi
+
+  if [ "${#targets[@]}" -eq 0 ]; then
+    if [ -z "$(list_runs)" ]; then log "No restore has been run on this Mac, so there is nothing to undo."
+    else log "Every restore run has already been undone. See: migrate undo --list"; fi
+    exit "$EXIT_OK"
+  fi
+
+  if [ "$ACTION" = "apply" ] && [ "$ASSUME_YES" != "1" ]; then
+    if [ ! -t 0 ]; then
+      echo "Not undoing anything: this would change files, and there is no terminal to ask you. Re-run with --yes, or use --dry-run to look first." >&2
+      exit "$EXIT_USAGE"
+    fi
+    for r in "${targets[@]}"; do
+      printf 'Undo %s (%s): %s file(s) added, %s replaced, %s preference domain(s)? [y/N] ' "$r" "$(run_when "$r")" \
+        "$(count_rows "$ROOT/$r/journal.tsv" NEW)" "$(count_rows "$ROOT/$r/journal.tsv" CHG)" "$(count_rows "$ROOT/$r/journal.tsv" DEF)"
+      read -r a || a=""
+      case "$a" in [yY]|[yY][eE][sS]) ;; *) echo "Nothing was changed."; exit "$EXIT_OK" ;; esac
+    done
+  fi
+
+  for r in "${targets[@]}"; do
+    process_run "$r"
+    [ "$N_FAILED" -gt 0 ] && N_ERROR=$((N_ERROR + N_FAILED))
+  done
+  LOG=/dev/null
+
+  if [ "$ACTION" = "apply" ] && [ "$RESTART_UI" = "1" ]; then
+    log "  Restarting Dock, Finder, SystemUIServer to apply the old preferences..."
+    killall Dock Finder SystemUIServer 2>/dev/null
+    log "  Some settings only take effect after logout/restart."
+  fi
+
+  section "Summary"
+  if [ "$ACTION" = "dry" ]; then
+    log "Would remove $T_REMOVED file(s), restore $T_RESTORED, put back $T_PREFS preference domain(s); $T_KEPT would be kept. Nothing was changed."
+  else
+    log "Removed $T_REMOVED file(s), restored $T_RESTORED, put back $T_PREFS preference domain(s); $T_KEPT kept."
+  fi
+  if [ "$T_KEPT" -gt 0 ]; then
+    log "Kept files were changed after the restore. To replace them (your version is saved first): migrate undo --force RUN_ID"
+  fi
+  log "Not undone: Homebrew packages, editor extensions and language versions the restore installed."
+  if [ "$N_ERROR" -gt 0 ]; then exit "$EXIT_FAIL"; fi
+  if [ "$T_KEPT" -gt 0 ]; then exit "$EXIT_WARN"; fi
+  exit "$EXIT_OK"
+}
+
+main

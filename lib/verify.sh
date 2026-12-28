@@ -55,7 +55,7 @@ machine_value() { sed -n "s/^$1=//p" "$MANIFEST/machine.txt" 2>/dev/null | head 
 
 check_exists() {
   if [ ! -d "$BASE" ]; then
-    check_fail "the data folder does not exist: $BASE (pass --data PATH, or copy it here first)"
+    check_fail "the data folder does not exist: $BASE (run: migrate --data PATH verify, or copy it here first)"
     return 1
   fi
   if [ ! -d "$PAYLOAD" ] && [ ! -d "$MANIFEST" ]; then

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# tests/lifecycle.sh - hermetic capture -> restore -> audit -> doctor lifecycle tests.
+# tests/lifecycle.sh - hermetic capture -> restore -> audit -> doctor -> undo lifecycle tests.
 #
 # Every test runs in a throwaway home with fake `brew`, `defaults`, `killall`,
 # `code`, `crontab` and `pyenv` first on PATH (tests/fixtures/fakebin). That
@@ -663,6 +663,145 @@ check "D7 the way forward is named" out_has "migrate --data PATH doctor"
 check "D7 doctor does not create the data folder" absent "$SB/nodata"
 run "" doctor --bogus
 check "D7 an unknown flag is a usage error (exit 2)" rc_is 2
+
+printf '\n== undo (reversible restore) ==\n'
+
+nruns() { ls -d "$S"/restores/restore-* 2>/dev/null | wc -l | tr -d ' '; }
+run_id() { ls -d "$S"/restores/restore-* 2>/dev/null | LC_ALL=C sort | sed -n "${1}p" | sed 's#.*/##'; }
+# kind of seed: a finished capture holding two preference domains, then a "new Mac"
+# that already has its own .zshrc and its own Dock settings.
+undo_world() {
+  sandbox "$1"; seed_home
+  cp "$P/com.apple.dock.plist" "$P/com.apple.finder.plist"
+  XENV=(CAPTURE_SECRETS=0); run "" capture
+  newhome_for_restore
+  echo 'old content' > "$H/.zshrc"
+  echo 'OLDDOCK' > "$P/com.apple.dock.plist"
+}
+
+undo_world u1
+run "" restore --yes
+check "U1 restore applied" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
+check "U1 a new dotfile was added" file_has "$H/.gitconfig" "Test User"
+check "U1 an existing dotfile was replaced" file_has "$H/.zshrc" "EDITOR=vim"
+check "U1 the Dock domain was replaced" bash -c '! grep -q OLDDOCK "$1"' _ "$P/com.apple.dock.plist"
+check "U1 a new preference domain was added" exists "$P/com.apple.finder.plist"
+check "U1 exactly one run was journaled" test "$(nruns)" = 1
+RID="$(run_id 1)"
+
+run "" undo --list
+check "U1 --list shows the run" out_has "$RID"
+check "U1 --list says it can be undone" out_has "can be undone"
+check "U1 --list exits 0" rc_is 0
+
+echo 'edited later' >> "$H/.cargo/config.toml"
+before_h="$(snap "$H")"; before_p="$(snap "$P")"; before_s="$(snap "$S")"
+run "" undo --dry-run
+check "U1 --dry-run says what would be removed" out_has "REMOVE"
+check "U1 --dry-run says what would be restored" out_has "RESTORE"
+check "U1 --dry-run names the edited file as kept" out_has "KEEP"
+check "U1 --dry-run mentions the preference domains" out_has "com.apple.finder"
+check "U1 --dry-run exits 3 because something would be kept" rc_is 3
+check "U1 --dry-run changes no files" test "$before_h" = "$(snap "$H")"
+check "U1 --dry-run changes no preferences" test "$before_p" = "$(snap "$P")"
+check "U1 --dry-run writes nothing to the state folder" test "$before_s" = "$(snap "$S")"
+
+run "" undo
+check "U1 without a terminal and without --yes it refuses (exit 2)" rc_is 2
+check "U1 and changes nothing" test "$before_h" = "$(snap "$H")"
+
+run "" undo --yes
+check "U1 undo finishes with the edited file kept (exit 3)" rc_is 3
+check "U1 the added dotfile is gone" absent "$H/.gitconfig"
+check "U1 the replaced dotfile has its original content back" file_has "$H/.zshrc" "old content"
+check "U1 other restored files are gone" absent "$H/.config/starship.toml"
+check "U1 a file edited after the restore is kept" file_has "$H/.cargo/config.toml" "edited later"
+check "U1 the kept file is named" out_has "KEEP"
+check "U1 the Dock domain is back to what it was" file_has "$P/com.apple.dock.plist" "OLDDOCK"
+check "U1 a domain that did not exist before is deleted again" absent "$P/com.apple.finder.plist"
+check "U1 the preferences were changed through the fake defaults" file_has "$FL" "defaults delete com.apple.finder"
+check "U1 the Dock was restarted" file_has "$FL" "killall Dock"
+check "U1 the run is marked undone" exists "$S/restores/$RID/undone"
+check "U1 undo keeps its own log with the run" exists "$S/restores/$RID/undo.log"
+check "U1 it says what it cannot undo" out_has "Not undone: Homebrew packages"
+
+run "" undo --list
+check "U1 --list shows the run as undone with the kept file" out_has "1 file(s) kept"
+run "" undo --yes
+check "U1 undoing again says everything is undone (exit 0)" rc_is 0
+check "U1 and says why" out_has "already been undone"
+
+# --force finishes the job, after saving the edited version.
+run "" undo --yes --force "$RID"
+check "U1 --force removes the edited file" absent "$H/.cargo/config.toml"
+check "U1 --force saved the edited version first" file_has "$S/restores/$RID/undo-overwritten/.cargo/config.toml" "edited later"
+check "U1 --force on a finished undo exits 0" rc_is 0
+run "" undo --yes "$RID"
+check "U1 undoing the same run again changes nothing (exit 0)" rc_is 0
+check "U1 and finds everything already as before" out_has "already as before"
+run "" undo --list
+check "U1 --list finally shows it as plainly undone" bash -c 'printf "%s\n" "$1" | grep -E "undone *$" >/dev/null && ! printf "%s\n" "$1" | grep -q kept' _ "$OUT"
+
+# Bad input.
+run "" undo nonsense
+check "U2 an unknown run is an error (exit 1)" rc_is 1
+check "U2 it points at --list" out_has "migrate undo --list"
+run "" undo ../../etc
+check "U2 a path is not accepted as a run id (exit 1)" rc_is 1
+run "" undo --bogus
+check "U2 an unknown flag is a usage error (exit 2)" rc_is 2
+
+# Two runs: undo is a stack, and never clobbers a later run's result.
+undo_world u3
+run "" restore --yes --only dotfiles
+echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
+run "" restore --yes --only dotfiles
+check "U3 two runs were journaled" test "$(nruns)" = 2
+R1="$(run_id 1)"; R2="$(run_id 2)"
+check "U3 the second run replaced the first run's file" file_has "$H/.zshrc" "second version"
+run "" undo --yes "$R1"
+check "U3 undoing the OLD run first keeps the file a later run changed (exit 3)" rc_is 3
+check "U3 the later run's version is untouched" file_has "$H/.zshrc" "second version"
+check "U3 but what only the old run added is removed" absent "$H/.gitconfig"
+run "" undo --yes
+check "U3 plain undo takes the newest run that is not undone" out_has "$R2"
+check "U3 the newest run is rolled back to the first run's version" file_has "$H/.zshrc" "EDITOR=vim"
+run "" undo --yes "$R1"
+check "U3 then the old run can finish (exit 0)" rc_is 0
+check "U3 and the original file is back" file_has "$H/.zshrc" "old content"
+
+# --all walks every run newest first.
+undo_world u4
+run "" restore --yes --only dotfiles
+echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
+run "" restore --yes --only dotfiles
+run "" undo --yes --all
+check "U4 --all undoes every run (exit 0)" rc_is 0
+check "U4 the original file is back" file_has "$H/.zshrc" "old content"
+check "U4 nothing the restores added is left" absent "$H/.gitconfig"
+run "" undo --yes
+check "U4 nothing left to undo" out_has "already been undone"
+
+# Safety guards, with hand-written journals.
+sandbox u5
+mkdir -p "$S/restores/restore-20250101-000000/backup" "$S/receipts"
+echo x > "$S/receipts/secrets"
+echo victim > "$SB/outside.txt"
+echo cur > "$H/gone.txt"
+printf 'NEW\tdeadbeef\t%s\nNEW\tdeadbeef\t%s/../outside.txt\nCHG\tabc\t%s/gone.txt\tgone.txt\nREC\tsecrets\n' \
+  "$SB/outside.txt" "$H" "$H" > "$S/restores/restore-20250101-000000/journal.tsv"
+run "" undo --yes
+check "U5 a path outside the home folder is never touched" file_has "$SB/outside.txt" "victim"
+check "U5 a path with .. in it is refused" out_has "has a '..' in it"
+check "U5 a missing backup is an error, not a silent skip (exit 1)" rc_is 1
+check "U5 the file whose backup is missing is left as it is" file_has "$H/gone.txt" "cur"
+check "U5 the secrets receipt is cleared with the run" absent "$S/receipts/secrets"
+check "U5 a run with failures is not marked undone" absent "$S/restores/restore-20250101-000000/undone"
+sandbox u6
+run "" undo
+check "U6 with nothing restored there is nothing to undo (exit 0)" rc_is 0
+check "U6 it says so" out_has "nothing to undo"
+check "U6 it creates no state folder" bash -c '[ -z "$(ls -A "$1")" ]' _ "$S"
 
 printf '\n== manifests ==\n'
 for m in example-homebrew example-macports; do

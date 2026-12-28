@@ -85,5 +85,29 @@ echo "== idempotence =="
 OUT="$(mig "$NEW" "$STATE_NEW" restore --plan --only dotfiles 2>&1)"; RC=$?
 check "a second plan has nothing left to do" bash -c '! printf "%s\n" "$1" | grep -qE "^  (NEW|CHG) "' _ "$OUT"
 
+echo "== doctor on the 'new' Mac =="
+OUT="$(mig "$NEW" "$STATE_NEW" doctor 2>&1)"; RC=$?
+printf '%s\n' "$OUT" | tail -25
+check "doctor has no failures (exit 0 or 3)" rc_in "$RC" 0 3
+check "doctor sees the restored key as private" bash -c 'printf "%s\n" "$1" | grep -q "all mode 600"' _ "$OUT"
+
+echo "== audit on the 'old' Mac (read-only) =="
+OUT="$(mig "$OLD" "$STATE_OLD" audit 2>&1)"; RC=$?
+check "audit finishes (exit 0 or 3)" rc_in "$RC" 0 3
+
+echo "== undo =="
+BEFORE="$(find "$NEW" -type f | LC_ALL=C sort | xargs shasum 2>/dev/null)"
+OUT="$(mig "$NEW" "$STATE_NEW" undo --dry-run --all 2>&1)"; RC=$?
+check "undo --dry-run finishes (exit 0 or 3)" rc_in "$RC" 0 3
+check "undo --dry-run changed nothing" test "$BEFORE" = "$(find "$NEW" -type f | LC_ALL=C sort | xargs shasum 2>/dev/null)"
+OUT="$(mig "$NEW" "$STATE_NEW" undo --yes --all 2>&1)"; RC=$?
+printf '%s\n' "$OUT" | tail -12
+check "undo --all finishes (exit 0 or 3)" rc_in "$RC" 0 3
+check "a file the restore added is gone" test ! -e "$NEW/.gitconfig"
+check "the restored private key is gone" test ! -e "$NEW/.ssh/id_ed25519"
+check "the secrets receipt is cleared" test ! -e "$STATE_NEW/receipts/secrets"
+OUT="$(mig "$NEW" "$STATE_NEW" undo --yes 2>&1)"; RC=$?
+check "a second undo has nothing left to do (exit 0)" test "$RC" = 0
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

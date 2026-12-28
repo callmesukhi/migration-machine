@@ -250,7 +250,8 @@ import_domain() {
   init_run || return 1
   if [ "$had" = "1" ]; then
     mkdir -p "$BACKUP/.defaults"
-    if ! defaults export "$domain" "$BACKUP/.defaults/$domain.plist" 2>>"$LOG"; then
+    # The first backup of a domain wins, so a second import never replaces the original.
+    if [ ! -f "$BACKUP/.defaults/$domain.plist" ] && ! defaults export "$domain" "$BACKUP/.defaults/$domain.plist" 2>>"$LOG"; then
       fail "could not back up the current '$domain' preferences; not importing it"
       return 1
     fi
@@ -702,6 +703,7 @@ phase_secrets() {
   fix_secret_permissions
   if [ "$N_ERROR" -eq "$errs_before" ]; then
     receipt_write secrets "restored from $dmg"
+    [ -n "$JOURNAL" ] && printf 'REC\tsecrets\n' >> "$JOURNAL"
     log "  Secrets restored. Verify with: ssh-add -l   and   gpg --list-secret-keys"
   else
     fail "some secret files could not be restored (see the errors above)"
@@ -747,7 +749,7 @@ main() {
   log "Migration restore started $(date)"
   log "Data folder: $BASE"
   if [ ! -d "$BASE" ]; then
-    fail "the data folder does not exist: $BASE (pass --data PATH, or copy it here first)"
+    fail "the data folder does not exist: $BASE (run: migrate --data PATH restore, or copy it here first)"
     exit "$EXIT_FAIL"
   fi
   if [ ! -d "$PAYLOAD" ] && [ ! -d "$MANIFEST" ]; then
