@@ -16,7 +16,13 @@ case "$1" in
     fi
     ;;
   import)  cp "$3" "$d/$2.plist" ;;
-  read)    [ -f "$d/$2.plist" ] ;;
+  read)
+    if [ -n "${3:-}" ]; then
+      # a single key: tests put its value in $FAKE_PREFS/.values/DOMAIN.KEY
+      [ -f "$d/.values/$2.$3" ] && cat "$d/.values/$2.$3"
+    else
+      [ -f "$d/$2.plist" ]
+    fi ;;
   delete)  rm -f "$d/$2.plist" ;;
   domains) ls "$d" | sed 's/\.plist$//' | paste -sd, - ;;
   *)       exit 1 ;;

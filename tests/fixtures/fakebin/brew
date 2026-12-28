@@ -25,7 +25,13 @@ case "$1" in
         if [ -n "${FAKE_BREW_DUMP_FAIL:-}" ]; then echo "Error: dump failed" >&2; exit 1; fi
         printf 'tap "homebrew/bundle"\nbrew "jq"\ncask "iterm2"\n' > "$file"
         ;;
-      check)   exit "${FAKE_BREW_CHECK_RC:-0}" ;;
+      check)
+        if [ "${FAKE_BREW_CHECK_RC:-0}" != "0" ]; then
+          echo "→ Formula jq needs to be installed or updated."
+          echo "→ Cask iterm2 needs to be installed or updated."
+          echo "brew bundle can't satisfy your Brewfile's dependencies."
+        fi
+        exit "${FAKE_BREW_CHECK_RC:-0}" ;;
       install)
         if [ -n "${FAKE_BREW_INSTALL_FAIL:-}" ]; then echo "Error: jq failed to install" >&2; exit 1; fi
         echo "Using jq"
@@ -37,5 +43,6 @@ case "$1" in
   list)      echo iterm2 ;;
   --version) echo "Homebrew 7.0.0" ;;
   --prefix)  echo /nonexistent ;;
+  --caskroom) echo "${FAKE_CASKROOM:-/nonexistent}" ;;
 esac
 exit 0

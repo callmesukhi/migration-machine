@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 #
-# tests/lifecycle.sh - hermetic capture -> restore lifecycle tests.
+# tests/lifecycle.sh - hermetic capture -> restore -> audit -> doctor lifecycle tests.
 #
-# Every test runs in a throwaway home with fake `brew`, `defaults`, `killall` and
-# `code` first on PATH (tests/fixtures/fakebin). That matters: the real `defaults`
+# Every test runs in a throwaway home with fake `brew`, `defaults`, `killall`,
+# `code`, `crontab` and `pyenv` first on PATH (tests/fixtures/fakebin). That
+# matters: the real `defaults`
 # talks to the logged-in user's preferences daemon and ignores $HOME, so a test
 # that reached it would change the real Mac's settings. Nothing here may touch the
 # real Homebrew, nvm, npm or preferences.
 #
 # The encrypted-bundle tests need macOS (hdiutil) and are skipped elsewhere.
 #
+# shellcheck disable=SC2088  # a literal "~" in expected output is the point of those checks
 set -u
 
 SOURCE="${BASH_SOURCE[0]}"
@@ -290,6 +292,24 @@ check "R7 toolchains finish cleanly" rc_is 0
 run "" restore --only nonsense
 check "R8 an unknown phase is a usage error (exit 2)" rc_is 2
 
+# R9: versions that are already installed are neither planned nor reinstalled.
+sandbox r9; seed_home; XENV=(CAPTURE_SECRETS=0 FAKE_PYENV_VERSIONS="3.11.4\n3.12.1")
+run "" capture
+check "R9 pyenv versions are captured" file_has "$D/manifest/toolchains/pyenv.txt" "3.12.1"
+newhome_for_restore
+cp "$FAKENVM" "$H/.nvm/nvm.sh" 2>/dev/null || { mkdir -p "$H/.nvm" && cp "$FAKENVM" "$H/.nvm/nvm.sh"; }
+XENV=(FAKE_PYENV_VERSIONS="3.11.4")
+run "" restore --plan --only toolchains
+check "R9 an installed python is not planned again" out_lacks "3.11.4 via pyenv"
+check "R9 a missing python is planned" out_has "3.12.1 via pyenv"
+check "R9 a missing node is planned" out_has "v20.1.0 via nvm"
+run "" restore --yes --only toolchains
+check "R9 only the missing python is installed" file_has "$FL" "pyenv install -s 3.12.1"
+check "R9 the installed python is left alone" bash -c '! grep -q "install -s 3.11.4" "$1"' _ "$FL"
+mkdir -p "$H/.nvm/versions/node/v20.1.0"
+run "" restore --plan --only toolchains
+check "R9 an installed node is not planned again" out_lacks "v20.1.0 via nvm"
+
 if [ "$MAC" = 1 ]; then
   printf '\n== secrets round trip (macOS) ==\n'
   sandbox s1; seed_home; seed_token
@@ -449,6 +469,200 @@ if [ "$MAC" = 1 ]; then
 else
   skip "V12 verify --secrets needs macOS (hdiutil)"
 fi
+
+printf '\n== audit (old Mac, read-only) ==\n'
+
+# gitq DIR ARGS...: run git on a repository without reading the real user's git config.
+gitq() {
+  local dir="$1"; shift
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.test \
+    GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.test \
+    git -c commit.gpgsign=false -c init.defaultBranch=main -C "$dir" "$@" >/dev/null 2>&1
+}
+# mkrepo NAME [pushed]: a repository under ~/code, with a bare "remote" when pushed.
+mkrepo() {
+  local dir="$H/code/$1"
+  mkdir -p "$dir"
+  gitq "$dir" init
+  echo one > "$dir/a.txt"
+  gitq "$dir" add a.txt; gitq "$dir" commit -m one
+  if [ "${2:-}" = "pushed" ]; then
+    git init --bare -q "$SB/remote-$1.git" >/dev/null 2>&1
+    gitq "$dir" remote add origin "$SB/remote-$1.git"
+    gitq "$dir" push -u origin main
+  fi
+}
+
+sandbox a1
+mkrepo clean pushed
+mkrepo dirty pushed;      echo new > "$H/code/dirty/untracked.txt"
+mkrepo unpushed pushed;   echo two >> "$H/code/unpushed/a.txt"; gitq "$H/code/unpushed" commit -am two
+mkrepo noremote
+mkrepo stashy pushed;     echo wip >> "$H/code/stashy/a.txt"; gitq "$H/code/stashy" stash
+mkrepo secretive pushed;  echo '.env' > "$H/code/secretive/.gitignore"
+gitq "$H/code/secretive" add .gitignore; gitq "$H/code/secretive" commit -m ignore; gitq "$H/code/secretive" push
+echo 'TOKEN=SUPERSECRETVALUE' > "$H/code/secretive/.env"
+mkdir -p "$H/code/webapp/node_modules/dep"; gitq "$H/code/webapp/node_modules/dep" init   # a dependency repo: skipped
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+before="$(snap "$H")"
+run "" audit
+check "A1 findings exit 3" rc_is 3
+check "A1 a repo with uncommitted work is flagged" out_has "1 uncommitted file(s)"
+check "A1 a commit on no remote is flagged by branch" out_has "branch 'main': 1 commit(s) that are on no remote"
+check "A1 a repo with no remote is flagged" out_has "no remote at all"
+check "A1 a stash is flagged" out_has "1 stash(es)"
+check "A1 a git-ignored secret is flagged by name" out_has "git-ignored files that look like secrets"
+check "A1 the .env file is named" out_has ".env"
+check "A1 the secret value is never printed" out_lacks "SUPERSECRETVALUE"
+check "A1 each risky repo is listed with a ~ path" out_has "~/code/dirty"
+check "A1 a fully pushed repo is not flagged" out_lacks "~/code/clean"
+check "A1 repositories inside node_modules are skipped" out_lacks "node_modules"
+check "A1 the summary counts risky repos" out_has "5 of 6 repositories"
+check "A1 audit changes nothing, not even .git indexes" test "$before" = "$(snap "$H")"
+
+# Everything pushed and nothing hand-installed: exit 0.
+sandbox a2
+mkrepo clean pushed
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "A2 nothing at risk exits 0" rc_is 0
+check "A2 it says so" out_has "all 1 repositories are fully pushed"
+
+# Folders outside the usual list need --root; with no usual folder it searches ~.
+sandbox a3
+mkdir -p "$H/clients"
+H_SAVE="$H"; H="$H/clients"; mkrepo lonely; H="$H_SAVE"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "A3 with no usual folder, ~ is searched" out_has "no remote at all"
+mkdir -p "$H/elsewhere/proj"; gitq "$H/elsewhere/proj" init
+mkdir -p "$H/code"
+run "" audit --root "$H/elsewhere"
+check "A3 --root adds a folder to search" out_has "~/elsewhere/proj"
+run "" audit --depth nope
+check "A3 a bad --depth is a usage error (exit 2)" rc_is 2
+run "" audit --bogus
+check "A3 an unknown flag is a usage error (exit 2)" rc_is 2
+
+# Apps: cask, App Store, Apple and hand-installed are told apart.
+sandbox a4
+mkapp() {   # mkapp DIR NAME BUNDLE-ID
+  mkdir -p "$1/$2.app/Contents"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n<key>CFBundleIdentifier</key>\n<string>%s</string>\n</dict>\n</plist>\n' "$3" > "$1/$2.app/Contents/Info.plist"
+}
+mkapp "$H/Apps" Hand com.example.hand
+mkapp "$H/Apps" Casked com.example.casked
+mkapp "$H/Apps" Store com.example.store; mkdir -p "$H/Apps/Store.app/Contents/_MASReceipt"
+mkapp "$H/Apps" Safari com.apple.Safari
+mkdir -p "$SB/caskroom/casked/1.0"; cp -R "$H/Apps/Casked.app" "$SB/caskroom/casked/1.0/Casked.app"
+XENV=(MIGRATE_APP_DIRS="$H/Apps" FAKE_CASKROOM="$SB/caskroom")
+run "" audit
+check "A4 a hand-installed app is flagged by name" out_has "1 app(s) were installed by hand"
+check "A4 the hand-installed app is named" out_has "Hand"
+check "A4 a cask app is not flagged" out_has "1 app(s) are Homebrew casks"
+check "A4 an App Store app is counted, not flagged" out_has "1 app(s) came from the Mac App Store"
+check "A4 an Apple app is ignored" out_lacks "Safari"
+
+# Launch agents, crontab, shell history.
+sandbox a5
+mkdir -p "$H/Library/LaunchAgents"
+echo '<plist/>' > "$H/Library/LaunchAgents/com.example.sync.plist"
+echo '<plist/>' > "$H/Library/LaunchAgents/com.apple.thing.plist"
+printf '# nightly\n0 3 * * * /usr/local/bin/backup\n\n' > "$SB/crontab.txt"
+echo 'ls' > "$H/.zsh_history"
+XENV=(MIGRATE_APP_DIRS="$SB/none" FAKE_CRONTAB="$SB/crontab.txt")
+run "" audit
+check "A5 a personal launch agent is flagged" out_has "1 personal launch agent(s)"
+check "A5 it is named" out_has "com.example.sync"
+check "A5 Apple launch agents are ignored" out_lacks "com.apple.thing"
+check "A5 only real crontab lines are counted" out_has "1 crontab line(s)"
+check "A5 shell history is explained, not copied" out_has ".zsh_history is not migrated"
+
+printf '\n== doctor (new Mac) ==\n'
+
+# A healthy new Mac: capture, restore everything it can without a network, then check.
+sandbox d1
+mkdir -p "$P/.values"; echo 2 > "$P/.values/NSGlobalDomain.KeyRepeat"
+seed_home
+printf '[user]\n\tname = Test User\n\temail = test@example.test\n' > "$H/.gitconfig"
+XENV=(CAPTURE_SECRETS=0)
+run "" capture
+newhome_for_restore
+mkdir -p "$P/.values"; echo 2 > "$P/.values/NSGlobalDomain.KeyRepeat"
+mkdir -p "$H/.ssh"; chmod 700 "$H/.ssh"
+printf 'fakekey\n' > "$H/.ssh/id_ed25519"; chmod 600 "$H/.ssh/id_ed25519"
+run "" restore --yes --skip-verify --only dotfiles
+run "" restore --yes --skip-verify --only config
+run "" restore --yes --skip-verify --only editors
+run "" restore --yes --skip-verify --only extras
+run "" restore --yes --skip-verify --only fonts
+mkdir -p "$H/.nvm/versions/node/v20.1.0" "$H/.nvm/alias"; cp "$FAKENVM" "$H/.nvm/nvm.sh"; echo 20 > "$H/.nvm/alias/default"
+before_h="$(snap "$H")"; before_p="$(snap "$P")"; before_s="$(snap "$S")"; fl_lines="$(wc -l < "$FL" | tr -d ' ')"
+run "" doctor
+if [ "$MAC" = 1 ]; then
+  check "D1 a restored Mac passes doctor" rc_is 0
+else
+  check "D1 a restored Mac has no failures (exit 0 or 3)" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
+fi
+check "D1 packages are confirmed" out_has "every package in the Brewfile is installed"
+check "D1 dotfiles are confirmed" out_has "dotfiles: all in place"
+check "D1 keys are confirmed private" out_has "all mode 600"
+check "D1 the key repeat rate is spot-checked" out_has "keyboard repeat rate matches (2)"
+check "D1 doctor changes no files" test "$before_h" = "$(snap "$H")"
+check "D1 doctor changes no preferences" test "$before_p" = "$(snap "$P")"
+check "D1 doctor creates no state or backups" test "$before_s" = "$(snap "$S")"
+check "D1 doctor ran no install" bash -c '! tail -n +"$(($2 + 1))" "$1" | grep -qE "bundle install|--install-extension|killall|pyenv install|import"' _ "$FL" "$fl_lines"
+check "D1 doctor did consult brew (read-only)" bash -c 'tail -n +"$(($2 + 1))" "$1" | grep -q "bundle check"' _ "$FL" "$fl_lines"
+
+# Drift is reported with the command that fixes it.
+echo 'edited later' >> "$H/.zshrc"
+run "" doctor
+check "D2 an edited file is reported as differing from the capture" out_has "differ from the capture"
+check "D2 the warning is exit 3" rc_is 3
+rm -f "$H/.gitconfig"
+run "" doctor
+check "D2 a missing file is reported with the restore command" out_has "migrate restore --only dotfiles"
+
+# Missing packages.
+XENV=(FAKE_BREW_CHECK_RC=1)
+run "" doctor
+check "D3 missing packages are counted" out_has "2 package(s) from the Brewfile are missing"
+check "D3 and named" out_has "Formula jq needs to be installed"
+
+# Wrong key permissions fail (exit 1), with the fix.
+XENV=()
+chmod 644 "$H/.ssh/id_ed25519"
+run "" doctor
+check "D4 a world-readable private key is a failure (exit 1)" rc_is 1
+check "D4 the fix is spelled out" out_has "chmod 600 ~/.ssh/id_ed25519"
+chmod 600 "$H/.ssh/id_ed25519"; chmod 755 "$H/.ssh"
+run "" doctor
+check "D4 a loose ~/.ssh is a failure (exit 1)" rc_is 1
+chmod 700 "$H/.ssh"
+
+# A different key repeat rate than the old Mac's.
+echo 6 > "$P/.values/NSGlobalDomain.KeyRepeat"
+run "" doctor
+check "D5 a different key repeat rate is a warning" out_has "keyboard repeat rate is '6'; the old Mac had 2"
+
+# Secrets bundle captured but not restored here (no hdiutil needed: doctor only looks).
+mkdir -p "$D/secrets"; : > "$D/secrets/secrets.dmg"
+run "" doctor
+check "D6 a captured bundle that was never restored is a warning" out_has "has not been restored"
+mkdir -p "$S/receipts"; echo "2026-01-01T00:00:00 secrets" > "$S/receipts/secrets"
+run "" doctor
+check "D6 with the receipt present it is confirmed" out_has "the encrypted bundle was restored on this Mac"
+
+# No data folder at all: the checks that do not need it still run, and nothing is created.
+sandbox d7
+mkdir -p "$H/.ssh"; chmod 700 "$H/.ssh"
+XENV=(MIGRATION_DATA="$SB/nodata")
+run "" doctor
+check "D7 no data folder is a warning, not a crash" rc_is 3
+check "D7 the way forward is named" out_has "migrate --data PATH doctor"
+check "D7 doctor does not create the data folder" absent "$SB/nodata"
+run "" doctor --bogus
+check "D7 an unknown flag is a usage error (exit 2)" rc_is 2
 
 printf '\n== manifests ==\n'
 for m in example-homebrew example-macports; do

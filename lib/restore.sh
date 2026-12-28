@@ -528,12 +528,17 @@ phase_toolchains() {
   confirm "Reinstall the captured language toolchains (node, python, ruby, global packages)?" || { log "Skipped."; return 0; }
   brew_env
 
-  local v nvmsh have missing
+  local v nvmsh nvmdir have missing
 
   # Node via nvm
   if [ -s "$t/nvm-node.txt" ]; then
     if nvmsh="$(find_nvm_sh)"; then
+      nvmdir="${NVM_DIR:-$HOME/.nvm}"
       while IFS= read -r v; do
+        # Versions live under $NVM_DIR/versions/node (older nvm: $NVM_DIR/v*).
+        if [ -d "$nvmdir/versions/node/v$v" ] || [ -d "$nvmdir/v$v" ]; then
+          log "  node v$v is already installed"; continue
+        fi
         if [ "$PLAN" = "1" ]; then plan_line "NODE" "v$v via nvm"; continue; fi
         # shellcheck disable=SC2016
         tc_run "node v$v (nvm)" /bin/bash -c '. "$1" && nvm install "$2"' _ "$nvmsh" "$v"
@@ -556,7 +561,9 @@ phase_toolchains() {
       warn "$tool versions were captured but $tool is not installed (brew install $tool), then: migrate restore --only toolchains"
       continue
     fi
+    have="$("$tool" versions --bare 2>/dev/null)"
     while IFS= read -r v; do
+      if printf '%s\n' "$have" | grep -qxF "$v"; then log "  $tool $v is already installed"; continue; fi
       if [ "$PLAN" = "1" ]; then plan_line "${tool%env}" "$v via $tool"; continue; fi
       tc_run "$tool $v" "$tool" install -s "$v"
     done < <(tc_list "$t/$tool.txt")
