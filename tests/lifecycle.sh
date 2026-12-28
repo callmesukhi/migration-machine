@@ -470,6 +470,22 @@ else
   skip "V12 verify --secrets needs macOS (hdiutil)"
 fi
 
+# A captured file that happens to end in .new is covered like any other; only the bundle's own temp file is exempt.
+sandbox v13; seed_home
+mkdir -p "$H/.hammerspoon"; echo 'init' > "$H/.hammerspoon/init.lua"; echo 'one' > "$H/.hammerspoon/init.lua.new"
+printf '%s\n' '~/.hammerspoon' > "$D/capture-extra-paths.txt"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+check "V13 a captured *.new file is listed in SHA256SUMS" bash -c 'grep -q "init.lua.new$" "$1"' _ "$D/SHA256SUMS"
+nf="$(cd "$D" && find payload -name 'init.lua.new' | head -1)"
+echo 'two' >> "$D/$nf"
+run "" verify
+check "V13 changing a *.new file fails verify (exit 1)" rc_is 1
+check "V13 and the file is named" out_has "changed: $nf"
+reseal
+echo 'x' > "$D/payload/stray.new"
+run "" verify
+check "V13 a stray *.new file added afterwards fails verify (exit 1)" rc_is 1
+
 printf '\n== audit (old Mac, read-only) ==\n'
 
 # gitq DIR ARGS...: run git on a repository without reading the real user's git config.
@@ -652,6 +668,15 @@ check "D6 a captured bundle that was never restored is a warning" out_has "has n
 mkdir -p "$S/receipts"; echo "2026-01-01T00:00:00 secrets" > "$S/receipts/secrets"
 run "" doctor
 check "D6 with the receipt present it is confirmed" out_has "the encrypted bundle was restored on this Mac"
+
+# A warning that comes only from the restore plan (node captured, nvm gone) must reach the summary count.
+run "" doctor
+warn_before="$(printf '%s\n' "$OUT" | sed -n 's/.* ok, \([0-9]*\) warning(s).*/\1/p' | tail -1)"
+rm -f "$H/.nvm/nvm.sh"
+run "" doctor
+warn_after="$(printf '%s\n' "$OUT" | sed -n 's/.* ok, \([0-9]*\) warning(s).*/\1/p' | tail -1)"
+check "D8 the missing nvm is reported" out_has "nvm is not installed"
+check "D8 and counted in the summary, not just printed" bash -c '[ "$2" -gt "$1" ]' _ "${warn_before:-0}" "${warn_after:-0}"
 
 # No data folder at all: the checks that do not need it still run, and nothing is created.
 sandbox d7

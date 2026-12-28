@@ -129,7 +129,10 @@ phase_status() {
   [ "$chg" -gt 0 ] && check_warn "$label: $chg differ from the capture (edited since, or not restored yet). See: migrate restore --plan --diff --only $ph"
   [ "$pend" -gt 0 ] && check_warn "$label: $pend item(s) still to install. Run: migrate restore --only $ph"
   if [ -n "$warns" ]; then
-    printf '%s\n' "$warns" | sed 's/^WARN: //' | while IFS= read -r w; do check_warn "$label: $w"; done
+    # A here-document, not a pipe: bash 3.2 would run a piped loop in a subshell and lose the warning count.
+    while IFS= read -r w; do check_warn "$label: ${w#WARN: }"; done <<EOF
+$warns
+EOF
   fi
   printf '%s\n' "$out" | grep -E '^  (NEW|CHG|EXT|NODE|py|rb|NPM|PIPX|CARGO|ASDF) ' | head -5 | while IFS= read -r l; do check_info "$l"; done
 }

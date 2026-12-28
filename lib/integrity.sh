@@ -52,7 +52,7 @@ integrity_compute() {
   (
     cd "$base" || exit 1
     find payload manifest secrets -type f ! -name .DS_Store ! -name .capture-in-progress \
-      ! -name '*.new' ! -path "*${_INT_NL}*" -print0 2>/dev/null > "$list"
+      ! -path secrets/secrets.dmg.new ! -path "*${_INT_NL}*" -print0 2>/dev/null > "$list"
     [ -s "$list" ] && _int_hash_files "$list" >> "$out"
     find payload manifest secrets -type l ! -path "*${_INT_NL}*" -print0 2>/dev/null > "$list"
     while IFS= read -r -d '' p; do
