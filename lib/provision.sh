@@ -12,6 +12,8 @@
 #   bash provision.sh -m homebrew --only dotfiles     # run a single step
 #   bash provision.sh -m ~/Downloads/friend.json --trust   # manifest from elsewhere
 #   bash provision.sh --list                          # list available manifests
+#   bash provision.sh -m homebrew --fingerprint 3fa9c2d1   # require the capture you noted
+#   bash provision.sh -m homebrew --skip-verify       # do not check the data folder (not advised)
 #   MIGRATE_UI=cli bash provision.sh -m homebrew      # force CLI UI
 #
 # A manifest can run commands on your Mac (each step's script and each
@@ -51,6 +53,8 @@ export MIGRATE_LOG="$BASE/logs/provision-$STAMP.log"
 . "$LIB_DIR/core.sh"
 # shellcheck disable=SC1091
 . "$LIB_DIR/ui.sh"
+# shellcheck disable=SC1091
+. "$LIB_DIR/integrity.sh"
 
 export KIT_DIR BASE PAYLOAD MIGRATE_ROOT MIGRATION_DATA
 
@@ -61,6 +65,8 @@ MANIFEST=""
 ONLY=""
 DRY_RUN=0
 TRUST="${MIGRATE_TRUST:-0}"
+SKIP_VERIFY=0
+FINGERPRINT=""
 
 list_manifests() {
   echo "Available manifests in $KIT_DIR/manifests:"
@@ -85,6 +91,8 @@ while [ $# -gt 0 ]; do
     --only)        shift; ONLY="$1" ;;
     --dry-run)     DRY_RUN=1 ;;
     --trust)       TRUST=1 ;;
+    --skip-verify) SKIP_VERIFY=1 ;;
+    --fingerprint) shift; FINGERPRINT="${1:-}" ;;
     --ui)          shift; export MIGRATE_UI="$1" ;;
     --list)        list_manifests; exit 0 ;;
     -h|--help)     grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -167,6 +175,40 @@ done
 if [ "$bad" -ne 0 ]; then
   echo "Nothing was run. Fix the manifest and try again." >&2
   exit 2
+fi
+
+# ----------------------------------------------------------------------------
+# The data folder must be complete and unchanged before any step uses it. This
+# runs once here; steps run `migrate restore`, which would repeat the check, so
+# MIGRATE_VERIFIED tells them it has already been done.
+# ----------------------------------------------------------------------------
+say_warn() { echo "WARNING: $*" >&2; warn "$*"; }
+verify_fail() {
+  echo "$1" >&2
+  err "data folder check failed: $1"
+  echo "Nothing was run." >&2
+  exit 1
+}
+if [ -d "$PAYLOAD" ] || [ -d "$BASE/manifest" ]; then
+  if [ -n "$FINGERPRINT" ] && ! integrity_fp_match "$BASE" "$FINGERPRINT"; then
+    verify_fail "The data folder's fingerprint does not match '$FINGERPRINT'. It is not the capture you noted."
+  fi
+  if [ "$SKIP_VERIFY" = "1" ]; then
+    say_warn "the data folder was NOT checked against SHA256SUMS (--skip-verify)"
+  elif integrity_incomplete "$BASE"; then
+    verify_fail "A capture into $BASE never finished (.capture-in-progress is present). Run capture again on the old Mac."
+  else
+    verify_rc=0
+    integrity_check "$BASE" || verify_rc=$?
+    case "$verify_rc" in
+      0) info "data folder verified: all $INT_N files match SHA256SUMS" ;;
+      2) say_warn "no SHA256SUMS in $BASE (captured by an older version): the data folder cannot be proven complete" ;;
+      *)
+        printf '%s' "$INT_REPORT" >&2
+        verify_fail "The data folder does not match SHA256SUMS ($INT_MISSING missing, $INT_CHANGED changed, $INT_EXTRA not in the list). Wait for any sync to finish and copy it again, then run: migrate verify. To go ahead anyway: --skip-verify" ;;
+    esac
+  fi
+  export MIGRATE_VERIFIED=1
 fi
 
 # ----------------------------------------------------------------------------

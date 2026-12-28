@@ -26,6 +26,11 @@
 #   migrate restore --yes         # run all phases without prompting
 #   migrate restore --only PHASE  # one phase:
 #       brew dotfiles config editors apps macos browser fonts extras toolchains secrets
+#   migrate restore --fingerprint ID   # refuse unless the folder is the capture you noted
+#   migrate restore --skip-verify      # do not check the folder against SHA256SUMS (not advised)
+#
+# Before anything else it checks the data folder against SHA256SUMS, so a
+# half-synced or altered folder is refused instead of half-restored.
 #
 # `--dry-run` is accepted as an alias for `--plan`.
 #
@@ -39,6 +44,8 @@ PLAN=0
 DIFF=0
 ASSUME_YES=0
 ONLY=""
+SKIP_VERIFY=0
+FINGERPRINT=""
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
@@ -47,6 +54,8 @@ while [ $# -gt 0 ]; do
     --plan|--dry-run) PLAN=1 ;;
     --diff)           DIFF=1 ;;
     --yes|-y)         ASSUME_YES=1 ;;
+    --skip-verify)    SKIP_VERIFY=1 ;;
+    --fingerprint)    shift; FINGERPRINT="${1:-}" ;;
     --only)
       shift
       ONLY="${1:-}"
@@ -69,12 +78,15 @@ SECRETS_DIR="$BASE/secrets"
 LOGS="$BASE/logs"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
-if mkdir -p "$LOGS" 2>/dev/null; then LOG="$LOGS/restore-$STAMP.log"; else LOG=/dev/null; fi
+# Never create the data folder: a mistyped --data path must not turn into an empty one.
+if [ -z "${MIGRATE_NO_LOG:-}" ] && [ -d "$BASE" ] && mkdir -p "$LOGS" 2>/dev/null; then LOG="$LOGS/restore-$STAMP.log"; else LOG=/dev/null; fi
 
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
 # shellcheck source=scan.sh
 . "$LIB_DIR/scan.sh"
+# shellcheck source=integrity.sh
+. "$LIB_DIR/integrity.sh"
 
 install_traps
 
@@ -658,23 +670,18 @@ phase_secrets() {
     return 1
   fi
 
-  local mnt pw="" try=0 opened=0 item errs_before="$N_ERROR"
-  make_private_mountpoint mnt || { fail "could not create a private mount point"; return 1; }
-  while [ "$try" -lt 3 ]; do
-    try=$((try + 1))
-    read_secret pw "Passphrase for secrets bundle: " || { fail "no passphrase was provided; secrets NOT restored"; return 1; }
-    if printf '%s' "$pw" | hdiutil attach "$dmg" -stdinpass -readonly -nobrowse -noverify \
-         -noautoopen -mountpoint "$mnt" >>"$LOG" 2>&1; then
-      opened=1; break
-    fi
-    hint "That passphrase did not open the bundle."
-  done
-  pw=""
-  if [ "$opened" -ne 1 ]; then
-    fail "could not open the secrets bundle (wrong passphrase, or the file is damaged). Nothing was restored from it."
+  local mnt item errs_before="$N_ERROR" arc=0
+  attach_bundle "$dmg" mnt || arc=$?
+  case "$arc" in
+    0) ;;
+    1) fail "no passphrase was provided; secrets NOT restored"; return 1 ;;
+    *) fail "could not open the secrets bundle (wrong passphrase, or the file is damaged). Nothing was restored from it."; return 1 ;;
+  esac
+
+  if [ -z "$mnt" ] || [ ! -d "$mnt" ]; then
+    fail "internal error: the opened bundle has no mount point; nothing was restored"
     return 1
   fi
-
   log "  Bundle opened. Restoring secret material into your home folder..."
   ensure_private_dir "$HOME/.ssh"
   for item in "$mnt"/.[!.]* "$mnt"/*; do
@@ -683,12 +690,7 @@ phase_secrets() {
     place "$item" "$HOME/$(basename "$item")"
   done
 
-  if hdiutil detach "$mnt" >>"$LOG" 2>&1 || hdiutil detach -force "$mnt" >>"$LOG" 2>&1; then
-    cleanup_forget_mountpoint "$mnt"
-    rmdir "$mnt" 2>/dev/null
-  else
-    warn "could not detach the bundle; it will be retried on exit"
-  fi
+  detach_bundle "$mnt" || warn "could not detach the bundle; it will be retried on exit"
   log "  Fixing permissions..."
   fix_secret_permissions
   if [ "$N_ERROR" -eq "$errs_before" ]; then
@@ -697,6 +699,38 @@ phase_secrets() {
   else
     fail "some secret files could not be restored (see the errors above)"
   fi
+}
+
+# ----------------------------------------------------------------------------
+# Is the data folder complete and unchanged? Checked before anything is touched.
+# ----------------------------------------------------------------------------
+verify_data_folder() {
+  local rc=0
+  if [ -n "$FINGERPRINT" ] && ! integrity_fp_match "$BASE" "$FINGERPRINT"; then
+    fail "the data folder's fingerprint does not match '$FINGERPRINT'. It is not the capture you noted (or SHA256SUMS is missing). Nothing was restored."
+    return 1
+  fi
+  if [ "${MIGRATE_VERIFIED:-0}" = "1" ]; then return 0; fi
+  if [ "$SKIP_VERIFY" = "1" ]; then
+    warn "the data folder was NOT checked against SHA256SUMS (--skip-verify)"
+    return 0
+  fi
+  if integrity_incomplete "$BASE"; then
+    fail "a capture into this folder never finished (.capture-in-progress is present). Run 'migrate capture' again on the old Mac. Nothing was restored."
+    return 1
+  fi
+  integrity_check "$BASE" || rc=$?
+  case "$rc" in
+    0) log "Data folder verified: all $INT_N files match SHA256SUMS." ;;
+    2) warn "no SHA256SUMS in the data folder (captured by an older version), so it cannot be proven complete. Run 'migrate capture' again to get one." ;;
+    *)
+      fail "the data folder does not match SHA256SUMS ($INT_MISSING missing, $INT_CHANGED changed, $INT_EXTRA not in the list). Nothing was restored."
+      printf '%s' "$INT_REPORT" | tee -a "$LOG" >&2
+      hint "Wait for any sync to finish and copy the whole folder again, then run: migrate verify"
+      hint "To restore from it anyway (not advised): migrate restore --skip-verify"
+      return 1 ;;
+  esac
+  return 0
 }
 
 # ----------------------------------------------------------------------------
@@ -713,6 +747,7 @@ main() {
     fail "nothing to restore: $BASE has no payload/ or manifest/ folder. Run 'migrate capture' on the old Mac first."
     exit "$EXIT_FAIL"
   fi
+  verify_data_folder || exit "$EXIT_FAIL"
   if [ "$PLAN" = "1" ]; then
     log "*** PLAN ONLY: nothing will be changed ***"
   else

@@ -86,6 +86,10 @@ seed_token() { printf 'export GITHUB_TOKEN=%s\n' "$FAKE_TOKEN" > "$H/.zprofile";
 # Snapshot a tree (paths and checksums) to prove a command changed nothing.
 snap() { (cd "$1" && find . -type f -o -type l | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$f" "$(cksum < "$f" 2>/dev/null)"; done); }
 
+# The restore tests edit the captured folder on purpose; re-seal it so only the
+# integrity tests below see a "tampered" folder.
+reseal() { ( . "$REPO/lib/integrity.sh"; integrity_write "$D" ); }
+
 newhome_for_restore() {   # a fresh "new Mac" that shares the captured data folder
   H="$SB/newhome"; P="$SB/newprefs"; S="$SB/newstate"; TM="$SB/newtmp"
   rm -rf "$H" "$P" "$S" "$TM"; mkdir -p "$H" "$P" "$S" "$TM"
@@ -169,11 +173,23 @@ if [ "$MAC" = 1 ]; then
     ( env -i HOME="$H" TMPDIR="$TM" LC_ALL=C PATH="$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         MIGRATION_DATA="$D" MIGRATE_STATE_DIR="$S" MIGRATE_BREW_PATHS="" FAKE_PREFS="$P" FAKE_LOG="$FL" \
         python3 - "$BASH" "$REPO/migrate" <<'PY'
-import os, signal, subprocess, sys, time
+import os, select, signal, subprocess, sys, time
 p = subprocess.Popen([sys.argv[1], sys.argv[2], "capture"], stdin=subprocess.PIPE,
-                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-time.sleep(4)               # it is now waiting at the passphrase prompt
-os.killpg(p.pid, signal.SIGINT)
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                     # a shell that started us in the background leaves SIGINT ignored
+                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+seen = b""
+deadline = time.time() + 90
+while time.time() < deadline and b"Passphrase for the encrypted bundle" not in seen:
+    ready, _, _ = select.select([p.stdout], [], [], 1)
+    if ready:
+        chunk = os.read(p.stdout.fileno(), 4096)
+        if not chunk:
+            break
+        seen += chunk
+if b"Passphrase for the encrypted bundle" not in seen:
+    os.killpg(p.pid, signal.SIGKILL); sys.exit(98)
+os.killpg(p.pid, signal.SIGINT)   # it is now waiting at the passphrase prompt
 try:
     p.wait(timeout=20)
 except subprocess.TimeoutExpired:
@@ -201,6 +217,7 @@ echo 'old content' > "$H/.zshrc"
 mkdir -p "$H/Library/Application Support/Code/User"
 echo '{"old": true}' > "$H/Library/Application Support/Code/User/settings.json"
 printf '%s\n' "ms-python.python" "bad.broken-extension" > "$D/manifest/code-extensions.txt"
+reseal
 
 before="$(snap "$H")"; prefs_before="$(snap "$P")"
 run "" restore --plan
@@ -244,7 +261,7 @@ check "R4 --diff does not print the existing credential either" out_lacks "ghp_z
 sandbox r5; seed_home; XENV=(CAPTURE_SECRETS=0)
 run "" capture
 newhome_for_restore
-rm -f "$D/manifest/Brewfile"
+rm -f "$D/manifest/Brewfile"; reseal
 run "" restore --yes --only brew
 check "R5 a missing Brewfile is an error when Homebrew was captured" rc_is 1
 
@@ -299,6 +316,138 @@ if [ "$MAC" = 1 ]; then
   check "S3 an unrelated ~/.ssh/id_* does not count as restored" bash -c '! test -f "$1/receipts/secrets"' _ "$S"
 else
   skip "S1-S3 secrets round trip needs macOS (hdiutil)"
+fi
+
+printf '\n== integrity (verify, tamper, fingerprint) ==\n'
+
+# A capture with no credentials, then helpers to damage it in different ways.
+fresh_capture() { sandbox "$1"; seed_home; XENV=(CAPTURE_SECRETS=0); run "" capture; }
+
+fresh_capture v1
+check "V1 capture writes SHA256SUMS" exists "$D/SHA256SUMS"
+check "V1 SHA256SUMS lists payload and manifest files" bash -c 'grep -q "  payload/dotfiles/.zshrc$" "$1" && grep -q "  manifest/Brewfile$" "$1"' _ "$D/SHA256SUMS"
+check "V1 a finished capture leaves no in-progress marker" absent "$D/.capture-in-progress"
+check "V1 capture prints the folder fingerprint" out_has "Fingerprint: "
+FP="$(cut -c1-16 <<EOF
+$(cd "$D" && { shasum -a 256 SHA256SUMS 2>/dev/null || sha256sum SHA256SUMS; })
+EOF
+)"
+check "V1 the printed fingerprint is the hash of SHA256SUMS" out_has "Fingerprint: $FP"
+check "V1 the checksum list verifies independently with shasum" bash -c 'cd "$1" && grep -v "^[0-9a-f]*  .*\\.dmg$" SHA256SUMS | { shasum -a 256 -c - 2>/dev/null || sha256sum -c - 2>/dev/null; } >/dev/null' _ "$D"
+
+run "" verify
+check "V2 verify of an intact folder has no failures" out_has "0 failure(s)"
+check "V2 verify of an intact folder exits 0 or 3, never 1" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
+check "V2 verify changes nothing in the data folder" bash -c '[ -z "$(cd "$1" && find . -newer SHA256SUMS -type f ! -path "./logs/*" | head -1)" ]' _ "$D"
+
+# Tampered file
+echo 'export EVIL=1' >> "$D/payload/dotfiles/.zshrc"
+run "" verify
+check "V3 a changed file fails verify (exit 1)" rc_is 1
+check "V3 the changed file is named" out_has "changed: payload/dotfiles/.zshrc"
+newhome_for_restore
+run "" restore --yes
+check "V3 restore refuses a tampered folder (exit 1)" rc_is 1
+check "V3 restore says nothing was restored" out_has "Nothing was restored"
+check "V3 restore placed no files" test -z "$(find "$H" -type f | head -1)"
+run "" restore --plan
+check "V3 even --plan refuses a tampered folder" rc_is 1
+run "" restore --yes --only dotfiles --skip-verify
+check "V3 --skip-verify is honoured but warned about (exit 3)" rc_is 3
+check "V3 --skip-verify says it skipped the check" out_has "NOT checked"
+
+# Missing, extra and swapped-for-symlink files
+fresh_capture v4
+rm -f "$D/payload/dotfiles/.gitconfig"
+run "" verify
+check "V4 a missing file fails verify" rc_is 1
+check "V4 the missing file is named" out_has "missing: payload/dotfiles/.gitconfig"
+
+fresh_capture v5
+mkdir -p "$D/payload/extra/.ssh"; echo 'ssh-rsa AAAA attacker' > "$D/payload/extra/.ssh/authorized_keys"
+run "" verify
+check "V5 a file added after capture fails verify" rc_is 1
+check "V5 the added file is named" out_has "extra: payload/extra/.ssh/authorized_keys"
+newhome_for_restore
+run "" restore --yes --only extras
+check "V5 restore does not place the added file" absent "$H/.ssh/authorized_keys"
+
+fresh_capture v6
+rm -f "$D/payload/dotfiles/.gitconfig"; ln -s /etc/hosts "$D/payload/dotfiles/.gitconfig"
+run "" verify
+check "V6 a file swapped for a symlink fails verify" rc_is 1
+
+# Unfinished capture and older captures
+fresh_capture v7
+date > "$D/.capture-in-progress"
+run "" verify
+check "V7 an unfinished capture fails verify" rc_is 1
+check "V7 the reason is given" out_has "never finished"
+newhome_for_restore
+run "" restore --yes
+check "V7 restore refuses an unfinished capture" rc_is 1
+check "V7 nothing was placed" test -z "$(find "$H" -type f | head -1)"
+
+fresh_capture v8
+rm -f "$D/SHA256SUMS"
+run "" verify
+check "V8 a folder from an older capture warns (exit 3)" rc_is 3
+check "V8 the warning says why" out_has "no SHA256SUMS"
+newhome_for_restore
+run "" restore --yes --only dotfiles
+check "V8 restore still works but warns (exit 3)" rc_is 3
+check "V8 and places the file" file_has "$H/.gitconfig" "Test User"
+
+# Fingerprint
+fresh_capture v9
+FP9="$(printf '%s' "$OUT" | sed -n 's/^Fingerprint: \([0-9a-f]*\).*/\1/p')"
+run "" verify --fingerprint "$FP9"
+check "V9 verify accepts the fingerprint capture printed" out_has "fingerprint matches"
+run "" verify --fingerprint deadbeefdeadbeef
+check "V9 verify rejects a different fingerprint (exit 1)" rc_is 1
+newhome_for_restore
+run "" restore --yes --only dotfiles --fingerprint deadbeefdeadbeef
+check "V9 restore rejects a different fingerprint (exit 1)" rc_is 1
+run "" restore --yes --only dotfiles --fingerprint "$FP9"
+check "V9 restore with the right fingerprint exits 0" rc_is 0
+
+# Credentials found in plaintext (scan was off) are reported by verify
+sandbox v10; seed_home; seed_token; XENV=(CAPTURE_SECRETS=0 CAPTURE_SCAN=0)
+run "" capture
+run "" verify
+check "V10 verify reports a credential sitting in plaintext (exit 3)" rc_is 3
+check "V10 it names the file but never prints the secret" bash -c 'printf "%s\n" "$1" | grep -q "payload/dotfiles/.zprofile" && ! printf "%s\n" "$1" | grep -qF "$2"' _ "$OUT" "$FAKE_TOKEN"
+
+# provision checks the folder once, then tells its steps not to repeat it
+fresh_capture v11
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"rec","title":"Rec","run":"tests/fixtures/steps/record_env.sh","validation":"","required":false}]}' > "$D/prov.json"
+mkdir -p "$SB/markers"
+XENV=(MARKER_DIR="$SB/markers")
+run "" provision -m "$D/prov.json" --ui cli
+check "V11 provision on an intact folder runs (exit 0)" rc_is 0
+check "V11 steps are told the folder was already verified" file_has "$SB/markers/verified" "1"
+echo tamper >> "$D/payload/dotfiles/.zshrc"; rm -f "$SB/markers/verified"
+run "" provision -m "$D/prov.json" --ui cli
+check "V11 provision refuses a tampered folder (exit 1)" rc_is 1
+check "V11 provision ran no step" absent "$SB/markers/verified"
+run "" provision -m "$D/prov.json" --ui cli --skip-verify
+check "V11 provision --skip-verify goes ahead" rc_is 0
+check "V11 and warns that it skipped the check" out_has "NOT checked"
+
+# verify --secrets proves the passphrase still opens the bundle (macOS)
+if [ "$MAC" = 1 ]; then
+  sandbox v12; seed_home
+  run "$GOODIN" capture
+  run "$PASS1\n" verify --secrets
+  check "V12 verify --secrets opens the bundle with the right passphrase" out_has "passphrase opened the bundle"
+  run "wrong-1\nwrong-2\nwrong-3\n" verify --secrets
+  check "V12 a wrong passphrase fails verify (exit 1)" rc_is 1
+  check "V12 no mount or temp folder left behind" bash -c 'ls "$1"/migmnt.* >/dev/null 2>&1 && exit 1; mount | grep -q migmnt && exit 1; exit 0' _ "$TM"
+  rm -f "$D/secrets/secrets.dmg"; reseal
+  run "" verify
+  check "V12 a missing bundle fails verify when capture made one" rc_is 1
+else
+  skip "V12 verify --secrets needs macOS (hdiutil)"
 fi
 
 printf '\n== manifests ==\n'

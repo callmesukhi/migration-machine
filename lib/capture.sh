@@ -59,6 +59,8 @@ mkdir -p "$BASE" "$LOGS" || { echo "ERROR: cannot create $BASE" >&2; exit 1; }
 . "$LIB_DIR/common.sh"
 # shellcheck source=scan.sh
 . "$LIB_DIR/scan.sh"
+# shellcheck source=integrity.sh
+. "$LIB_DIR/integrity.sh"
 
 install_traps
 
@@ -778,8 +780,13 @@ publish() {
     fail "could not copy everything into $BASE (see $LOG). The folder is incomplete; fix the problem and re-run capture."
     return 1   # the marker stays on purpose: it flags an incomplete folder
   fi
+  if ! integrity_write "$BASE"; then
+    fail "could not write $BASE/SHA256SUMS, so the folder cannot be verified later. Re-run capture."
+    return 1
+  fi
   rm -f "$marker"
   log "  + payload/ and manifest/ published"
+  log "  + SHA256SUMS written ($(wc -l < "$BASE/SHA256SUMS" | tr -d ' ') files)"
   return 0
 }
 
@@ -811,6 +818,7 @@ write_reports() {
 # MAIN
 # ----------------------------------------------------------------------------
 main() {
+  local fp
   log "Migration capture started $(date)"
   log "Data folder: $BASE"
   log "macOS: $(sw_vers -productVersion 2>/dev/null)  Host: $(hostname 2>/dev/null)"
@@ -837,7 +845,10 @@ main() {
   if [ "$N_ERROR" -gt 0 ]; then
     log "Something important failed. Fix it and run capture again before you wipe or sell the old Mac."
   else
-    log "Next: move or sync the data folder to the new Mac, then run: migrate restore"
+    fp="$(integrity_fingerprint "$BASE" 2>/dev/null | cut -c1-16)"
+    [ -n "$fp" ] && log "Fingerprint: $fp  (to check on the new Mac that the folder is the one captured here: migrate verify --fingerprint $fp)"
+    log "Next: move or sync the data folder to the new Mac, check it with: migrate verify"
+    log "      then preview with: migrate restore --plan"
   fi
   finish_code
   exit $?

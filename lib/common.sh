@@ -230,6 +230,39 @@ prompt_new_passphrase() {
   return 1
 }
 
+# attach_bundle DMG VAR -> asks for the passphrase (3 tries) and opens the bundle
+# read-only at a private mount point, which is stored in VAR.
+# Returns 0 opened, 1 no passphrase was given, 2 it could not be opened.
+# The locals are deliberately unusual names: a local called "mnt" would shadow a
+# caller's variable of the same name and the result would never reach the caller.
+attach_bundle() {
+  local _ab_dmg="$1" _ab_var="$2" _ab_dir _ab_pw="" _ab_try=0
+  make_private_mountpoint _ab_dir || { fail "could not create a private mount point"; return 1; }
+  while [ "$_ab_try" -lt 3 ]; do
+    _ab_try=$((_ab_try + 1))
+    read_secret _ab_pw "Passphrase for secrets bundle: " || return 1
+    if printf '%s' "$_ab_pw" | hdiutil attach "$_ab_dmg" -stdinpass -readonly -nobrowse -noverify \
+         -noautoopen -mountpoint "$_ab_dir" >>"$LOG" 2>&1; then
+      _ab_pw=""
+      printf -v "$_ab_var" '%s' "$_ab_dir"
+      return 0
+    fi
+    hint "That passphrase did not open the bundle."
+  done
+  _ab_pw=""
+  return 2
+}
+
+# detach_bundle MNT -> detach and remove the private mount point.
+detach_bundle() {
+  if hdiutil detach "$1" >>"$LOG" 2>&1 || hdiutil detach -force "$1" >>"$LOG" 2>&1; then
+    cleanup_forget_mountpoint "$1"
+    rmdir "$1" 2>/dev/null
+    return 0
+  fi
+  return 1
+}
+
 # ----------------------------------------------------------------------------
 # Receipts: a small per-machine record that a phase really completed, so a
 # manifest validation can ask "was this restored?" instead of guessing from
