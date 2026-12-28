@@ -80,9 +80,17 @@ find_repos() {
 
 # audit_repo DIR -> prints findings, one per line (nothing when the repo is safe).
 audit_repo() {
-  local repo="$1" n b c ref secrets tags
-  n="$(git -C "$repo" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
-  [ "${n:-0}" -gt 0 ] && echo "$n uncommitted file(s)"
+  local repo="$1" n b c ref secrets tags st
+  # Explicit flags, because the repository's or the user's git config may hide work
+  # from plain `git status`: status.showUntrackedFiles=no drops untracked files and
+  # submodule.<name>.ignore drops a submodule's changes. A status that fails is
+  # reported; it is never counted as "nothing uncommitted".
+  if st="$(git -C "$repo" status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null)"; then
+    n="$(printf '%s' "$st" | grep -c .)"
+    [ "${n:-0}" -gt 0 ] && echo "$n uncommitted file(s)"
+  else
+    echo "uncommitted changes: could not be checked"
+  fi
 
   if [ -z "$(git -C "$repo" remote 2>/dev/null)" ]; then
     echo "no remote at all: this repository exists only on this Mac"

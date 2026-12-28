@@ -668,6 +668,7 @@ verify_bundle() {
     fail "the encrypted bundle was created but could not be re-opened to verify it"
     return 1
   fi
+  cleanup_forget_image "$dmg"
   out="$(diff -rq -x .fseventsd -x .Spotlight-V100 -x .Trashes -x .DS_Store -x .TemporaryItems \
            -x .DocumentRevisions-V100 -x .VolumeIcon.icns "$src" "$mnt" 2>&1)" || rc=$?
   if hdiutil detach "$mnt" >>"$LOG" 2>&1 || hdiutil detach -force "$mnt" >>"$LOG" 2>&1; then
@@ -693,6 +694,27 @@ capture_secrets() {
   stage_all_secrets
 }
 
+# bundle_is_encrypted DMG -> 0 when hdiutil confirms the image is encrypted.
+# When the Mac is busy, `hdiutil create` can return while its helper still holds the
+# new image attached, and then the question fails. That is not "not encrypted": the
+# image is detached (nothing else may have it open, it sits in the private staging
+# folder) and the question asked again, and the message says which of the two it was.
+bundle_is_encrypted() {
+  local out="" i
+  for i in 1 2 3; do
+    out="$(hdiutil isencrypted "$1" 2>>"$LOG")"
+    case "$out" in *"encrypted: YES"*|*"encrypted: NO"*) break ;; esac
+    eject_image "$1"
+    [ "$i" -lt 3 ] && sleep 1
+  done
+  case "$out" in
+    *"encrypted: YES"*) return 0 ;;
+    *"encrypted: NO"*)  fail "the bundle was created but is NOT encrypted; discarding it" ;;
+    *)                  fail "could not confirm that the bundle is encrypted (hdiutil isencrypted failed 3 times, see $LOG); discarding it. Re-run capture." ;;
+  esac
+  return 1
+}
+
 build_bundle() {
   local count dmg="$STAGE/secrets.dmg"
   count="$(find "$S_SECRETS" -type f 2>/dev/null | wc -l | tr -d ' ')"
@@ -708,23 +730,27 @@ build_bundle() {
     BUNDLE_STATE="failed"
     return 1
   fi
+  # Whatever happens next, the exit cleanup detaches this image if it is still
+  # attached: an attached image is unlocked, even with no mount point.
+  cleanup_image "$dmg"
   if ! printf '%s' "$PASSPHRASE" | hdiutil create -srcfolder "$S_SECRETS" -encryption AES-256 \
         -stdinpass -volname "MigrationSecrets" -format UDZO "$dmg" >>"$LOG" 2>&1; then
     fail "hdiutil could not create the encrypted bundle (see $LOG)"
+    eject_image "$dmg"; rm -f "$dmg"
     PASSPHRASE=""
     BUNDLE_STATE="failed"
     return 1
   fi
-  if ! hdiutil isencrypted "$dmg" 2>/dev/null | grep -q 'encrypted: YES'; then
-    fail "the bundle was created but is NOT encrypted; discarding it"
-    rm -f "$dmg"; PASSPHRASE=""; BUNDLE_STATE="failed"
+  eject_image "$dmg"
+  if ! bundle_is_encrypted "$dmg"; then
+    eject_image "$dmg"; rm -f "$dmg"; PASSPHRASE=""; BUNDLE_STATE="failed"
     return 1
   fi
   if verify_bundle "$dmg" "$S_SECRETS" "$PASSPHRASE"; then
     BUNDLE_STATE="ok"
     log "  + encrypted bundle created and verified ($(human_size "$dmg"))"
   else
-    rm -f "$dmg"
+    eject_image "$dmg"; rm -f "$dmg"
     BUNDLE_STATE="failed"
   fi
   PASSPHRASE=""

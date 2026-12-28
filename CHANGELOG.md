@@ -139,6 +139,26 @@ All notable changes to this project are documented here. The format is based on
   manifests validate with `steps/secrets.sh --check` and `doctor` compares the receipt
   with the bundle in the data folder, so a newer capture, or another data folder, is no
   longer taken as already restored.
+- Undoing an older restore no longer throws away the preferences a later restore
+  imported into the same domain: the domain is kept until the later run is undone
+  (`undo --all` goes newest first), or `--force` replaces it after exporting the
+  current settings. Undo already worked this way for files.
+- With nvm, restore installed the npm global packages into whichever node the restore
+  process happened to run, not the captured default a new terminal starts. They now go
+  through the default's own npm, and are not installed at all if nvm cannot find it.
+- `audit` read `git status` through the user's git config, so
+  `status.showUntrackedFiles=no` (or a submodule's `ignore` setting) hid local-only work
+  and the repository was called safe. It now asks for untracked files and submodule
+  changes explicitly, and reports a status that fails instead of reading it as clean.
+- Exit cleanup ejected any attached image whose path ended in `secrets/secrets.dmg`, so
+  it could force-detach another capture's open bundle. It now matches the full path
+  (symlinks resolved), and a bundle that opened is closed by its own mount point only.
+- When the Mac was busy, `hdiutil create` could return while its helper still held the
+  new bundle attached. Capture then read the failed `isencrypted` check as "NOT
+  encrypted", threw a good bundle away, and left the image attached, so unlocked, after
+  it exited. Capture now detaches the new image before checking it and asks again, says
+  "could not confirm" when hdiutil never answers, and its exit cleanup detaches the
+  image whatever happened.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

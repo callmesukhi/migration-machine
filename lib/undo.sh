@@ -9,8 +9,9 @@
 # (or deleted when the domain did not exist before).
 #
 # It never destroys work you did after the restore: a file that no longer matches
-# what the restore wrote is KEPT and reported. With --force it is replaced anyway,
-# after your version is saved to <run>/undo-overwritten/.
+# what the restore wrote is KEPT and reported, and so is a preference domain that a
+# later restore imported too (undo the later run first). With --force they are
+# replaced anyway, after the current version is saved to <run>/undo-overwritten/.
 #
 # Usage:
 #   migrate undo                # undo the newest run that is not undone yet (asks first)
@@ -115,7 +116,7 @@ do_list() {
     if is_undone "$r"; then
       kept="$(sed -n 's/.* kept=\([0-9]*\).*/\1/p' "$ROOT/$r/undone" | head -1)"
       status="undone"
-      [ "${kept:-0}" -gt 0 ] && status="undone ($kept file(s) kept: edited since; --force to finish)"
+      [ "${kept:-0}" -gt 0 ] && status="undone ($kept item(s) kept: changed since; --force to finish)"
     else
       status="can be undone"
     fi
@@ -213,8 +214,12 @@ undo_file() {
 # A domain that an earlier undo of this run already put back is skipped: a retry
 # (undo --force RUN_ID, to finish files that were kept) must not delete or overwrite
 # preferences an app has written since.
+# A domain that a later restore also imported, and that the later run has not put
+# back yet, is KEPT: importing this run's older backup would silently throw away the
+# later run's settings (undo_file has the same rule for files, through their digest).
+# With --force it is done anyway, after the current settings are exported.
 undo_pref() {
-  local kind="$1" domain="$2" had="$3" bp done_list="$RUN/undo-prefs.done"
+  local kind="$1" domain="$2" had="$3" bp done_list="$RUN/undo-prefs.done" later=""
   if [ -f "$done_list" ] && grep -qxF -- "$domain" "$done_list"; then
     N_SAME=$((N_SAME + 1)); return
   fi
@@ -224,30 +229,76 @@ undo_pref() {
         warn "refusing to delete the global preference domain '$domain'"; N_KEPT=$((N_KEPT + 1)); return
       fi ;;
   esac
+  later="$(later_owner "$(basename "$RUN")" "$domain")"
+  if [ -n "$later" ] && [ "$FORCE" != "1" ]; then
+    say "KEEP" "$domain" "(a later restore, $later, imported it too: undo that run first, or --force to replace it; the current settings are saved first)"
+    N_KEPT=$((N_KEPT + 1)); return
+  fi
   if [ "$had" = "1" ]; then
     bp="$RUN/backup/.defaults/$domain.plist"
     if [ ! -f "$bp" ]; then
       fail "the backup of preference domain '$domain' is missing; it was not changed"
       N_FAILED=$((N_FAILED + 1)); return
     fi
-    if [ "$ACTION" = "dry" ]; then say "PREFS" "$domain" "(put back what it was)"; N_PREFS=$((N_PREFS + 1)); return; fi
+  fi
+  if [ "$ACTION" = "dry" ]; then
+    say "PREFS" "$domain" "$([ "$had" = 1 ] && echo '(put back what it was)' || echo '(did not exist before; would be deleted)')${later:+ (overrides $later; the current settings would be saved first)}"
+    N_PREFS=$((N_PREFS + 1)); RELEASED="$RELEASED$(basename "$RUN")$TAB$domain$NL"
+    return
+  fi
+  if [ -n "$later" ] && ! save_current_pref "$domain"; then
+    fail "could not save the current '$domain' preferences first; it was not changed"
+    N_FAILED=$((N_FAILED + 1)); return
+  fi
+  if [ "$had" = "1" ]; then
     if defaults import "$domain" "$bp" 2>>"$LOG"; then
       say "PREFS" "$domain" "(put back what it was)"; N_PREFS=$((N_PREFS + 1))
       printf '%s\n' "$domain" >> "$done_list"
       [ "$kind" = "sys" ] && RESTART_UI=1
     else
-      fail "could not put back preference domain '$domain'"; N_FAILED=$((N_FAILED + 1))
+      fail "could not put back preference domain '$domain'"; N_FAILED=$((N_FAILED + 1)); return
     fi
   else
-    if [ "$ACTION" = "dry" ]; then say "PREFS" "$domain" "(did not exist before; would be deleted)"; N_PREFS=$((N_PREFS + 1)); return; fi
     if defaults delete "$domain" 2>>"$LOG"; then
       say "PREFS" "$domain" "(did not exist before; deleted)"; N_PREFS=$((N_PREFS + 1))
       printf '%s\n' "$domain" >> "$done_list"
       [ "$kind" = "sys" ] && RESTART_UI=1
     else
-      fail "could not delete preference domain '$domain'"; N_FAILED=$((N_FAILED + 1))
+      fail "could not delete preference domain '$domain'"; N_FAILED=$((N_FAILED + 1)); return
     fi
   fi
+  RELEASED="$RELEASED$(basename "$RUN")$TAB$domain$NL"
+}
+
+# Domains put back by this invocation, as "RUN<TAB>DOMAIN" lines. In a dry run nothing
+# is written, so this is how `--all --dry-run` knows the newer run would release a domain.
+RELEASED=""
+
+# later_owner RUN DOMAIN -> the newest restore run after RUN that imported DOMAIN and
+# has not put it back; prints nothing when there is none.
+later_owner() {
+  local run="$1" domain="$2" r after=0 owner=""
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    if [ "$after" = "0" ]; then [ "$r" = "$run" ] && after=1; continue; fi
+    awk -F'\t' -v d="$domain" '$1 == "DEF" && $3 == d { f = 1 } END { exit !f }' "$ROOT/$r/journal.tsv" 2>/dev/null || continue
+    [ -f "$ROOT/$r/undo-prefs.done" ] && grep -qxF -- "$domain" "$ROOT/$r/undo-prefs.done" && continue
+    printf '%s' "$RELEASED" | grep -qxF -- "$r$TAB$domain" && continue
+    owner="$r"
+  done <<EOF
+$(list_runs)
+EOF
+  [ -n "$owner" ] && printf '%s\n' "$owner"
+  return 0
+}
+
+# save_current_pref DOMAIN -> export the domain into <run>/undo-overwritten/.defaults/.
+save_current_pref() {
+  local base sd n=1
+  base="$RUN/undo-overwritten/.defaults/$1.plist"
+  sd="$base"
+  while [ -e "$sd" ]; do n=$((n + 1)); sd="$base.$n"; done
+  mkdir -p "$(dirname "$sd")" && defaults export "$1" "$sd" 2>>"$LOG"
 }
 
 process_run() {
@@ -364,7 +415,7 @@ EOF
     log "Removed $T_REMOVED file(s), restored $T_RESTORED, put back $T_PREFS preference domain(s); $T_KEPT kept."
   fi
   if [ "$T_KEPT" -gt 0 ]; then
-    log "Kept files were changed after the restore. To replace them (your version is saved first): migrate undo --force RUN_ID"
+    log "Kept items were changed after the restore, by you or by a later restore. To replace them (the current version is saved first): migrate undo --force RUN_ID"
   fi
   log "Not undone: Homebrew packages, editor extensions and language versions the restore installed."
   if [ "$N_ERROR" -gt 0 ]; then exit "$EXIT_FAIL"; fi

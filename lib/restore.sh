@@ -559,7 +559,7 @@ phase_toolchains() {
   confirm "Reinstall the captured language toolchains (node, python, ruby, global packages)?" || { log "Skipped."; return 0; }
   brew_env
 
-  local v nvmsh nvmdir have missing
+  local v nvmsh nvmdir have missing nvm_default="" npm_bin="" npm_path="$PATH"
 
   # Node via nvm
   if [ -s "$t/nvm-node.txt" ]; then
@@ -574,10 +574,19 @@ phase_toolchains() {
         # shellcheck disable=SC2016
         tc_run "node v$v (nvm)" /bin/bash -c '. "$1" && nvm install "$2"' _ "$nvmsh" "$v"
       done < <(tc_list "$t/nvm-node.txt")
-      if [ -s "$t/nvm-default.txt" ] && [ "$PLAN" != "1" ]; then
-        v="$(cat "$t/nvm-default.txt")"
+      if [ -s "$t/nvm-default.txt" ]; then
+        nvm_default="$(cat "$t/nvm-default.txt")"
+        if [ "$PLAN" != "1" ]; then
+          # shellcheck disable=SC2016
+          /bin/bash -c '. "$1" && nvm alias default "$2"' _ "$nvmsh" "$nvm_default" >>"$LOG" 2>&1 && log "  + nvm default = $nvm_default"
+        fi
+        # Global npm packages belong to one node version, and a new terminal starts
+        # nvm's default, which was set above in a child shell only. This process may
+        # still run another node, so the npm globals below go through the default's
+        # own npm instead.
         # shellcheck disable=SC2016
-        /bin/bash -c '. "$1" && nvm alias default "$2"' _ "$nvmsh" "$v" >>"$LOG" 2>&1 && log "  + nvm default = $v"
+        v="$(/bin/bash -c '. "$1" --no-use >/dev/null 2>&1; nvm which "$2" 2>/dev/null' _ "$nvmsh" "$nvm_default" | tail -1)"
+        case "$v" in /*) [ -x "$v" ] && npm_bin="$(dirname "$v")" ;; esac
       fi
     else
       warn "node versions were captured but nvm is not installed. Install nvm (brew install nvm), then: migrate restore --only toolchains"
@@ -602,21 +611,29 @@ phase_toolchains() {
 
   # npm globals
   if [ -s "$t/npm-global.txt" ]; then
-    if has_cmd npm; then
+    [ -n "$npm_bin" ] && PATH="$npm_bin:$PATH"
+    if [ -n "$nvm_default" ] && [ -z "$npm_bin" ]; then
+      if [ "$PLAN" = "1" ]; then
+        plan_line "NPM" "install -g $(tc_list "$t/npm-global.txt" | paste -sd' ' -) (into node $nvm_default, once nvm has it)"
+      else
+        warn "nvm could not find node $nvm_default (the captured default), so the npm global packages were not installed: they would land in another node version. Fix nvm, then: migrate restore --only toolchains"
+      fi
+    elif has_cmd npm; then
       have="$(npm_read ls -g --depth=0 --parseable 2>/dev/null | sed 's#.*/node_modules/##')"
       missing=""
       while IFS= read -r v; do
         printf '%s\n' "$have" | grep -qxF "$v" || missing="$missing $v"
       done < <(tc_list "$t/npm-global.txt")
-      if [ -z "$missing" ]; then log "  npm global packages: all present"
-      elif [ "$PLAN" = "1" ]; then plan_line "NPM" "install -g$missing"
+      if [ -z "$missing" ]; then log "  npm global packages: all present${npm_bin:+ (node $nvm_default)}"
+      elif [ "$PLAN" = "1" ]; then plan_line "NPM" "install -g$missing${npm_bin:+ (into node $nvm_default)}"
       else
         # shellcheck disable=SC2086
-        tc_run "npm global packages:$missing" npm install -g $missing
+        tc_run "npm global packages:$missing${npm_bin:+ (into node $nvm_default)}" npm install -g $missing
       fi
     else
       warn "npm global packages were captured but npm is not installed (install node first), then: migrate restore --only toolchains"
     fi
+    PATH="$npm_path"
   fi
 
   # pipx

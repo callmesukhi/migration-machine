@@ -767,7 +767,7 @@ check "U1 undo keeps its own log with the run" exists "$S/restores/$RID/undo.log
 check "U1 it says what it cannot undo" out_has "Not undone: Homebrew packages"
 
 run "" undo --list
-check "U1 --list shows the run as undone with the kept file" out_has "1 file(s) kept"
+check "U1 --list shows the run as undone with the kept file" out_has "1 item(s) kept"
 run "" undo --yes
 check "U1 undoing again says everything is undone (exit 0)" rc_is 0
 check "U1 and says why" out_has "already been undone"
@@ -1145,6 +1145,127 @@ if [ "$MAC" = 1 ]; then
     bash -c '[ "$(awk "NR == 1 { print \$2 }" "$1")" = "$2" ]' _ "$S/receipts/secrets" "$(sha_of "$D/secrets/secrets.dmg")"
 else
   skip "H2 needs macOS (hdiutil)"
+fi
+
+printf '\n== review follow-ups, round 4 ==\n'
+
+# --- I1: undoing an older run never throws away a later run's preference import --
+undo_world i1
+run "" restore --yes --only macos
+echo 'SECONDDOCK' > "$D/manifest/macos-defaults/com.apple.dock.plist"; reseal
+run "" restore --yes --only macos
+check "I1 two preference runs were journaled" test "$(nruns)" = 2
+R1="$(run_id 1)"; R2="$(run_id 2)"
+run "" undo --dry-run --all
+check "I1 --all --dry-run knows the newer run releases the domain first" out_lacks "KEEP"
+check "I1 and it would finish cleanly (exit 0)" rc_is 0
+run "" undo --yes "$R1"
+check "I1 undoing the OLDER run keeps a domain the later run imported (exit 3)" rc_is 3
+check "I1 the later run's preferences are untouched" file_has "$P/com.apple.dock.plist" "SECONDDOCK"
+check "I1 the later run is named" out_has "a later restore, $R2, imported it too"
+run "" undo --list
+check "I1 --list says the older run has kept items" out_has "item(s) kept"
+run "" undo --yes
+check "I1 plain undo then takes the later run" out_has "$R2"
+check "I1 which puts back what the older run imported" file_has "$P/com.apple.dock.plist" "autohide"
+run "" undo --yes "$R1"
+check "I1 then the older run can finish (exit 0)" rc_is 0
+check "I1 and the original preferences are back" file_has "$P/com.apple.dock.plist" "OLDDOCK"
+
+undo_world i1f
+run "" restore --yes --only macos
+echo 'SECONDDOCK' > "$D/manifest/macos-defaults/com.apple.dock.plist"; reseal
+run "" restore --yes --only macos
+R1="$(run_id 1)"
+run "" undo --yes --force "$R1"
+check "I1 --force replaces it anyway (exit 0)" rc_is 0
+check "I1 --force put back the original preferences" file_has "$P/com.apple.dock.plist" "OLDDOCK"
+check "I1 --force saved the later run's preferences first" file_has "$S/restores/$R1/undo-overwritten/.defaults/com.apple.dock.plist" "SECONDDOCK"
+
+# --- I2: npm globals go into the node a new terminal starts (nvm's default) ------
+fresh_capture i2
+printf 'typescript\n' > "$D/manifest/toolchains/npm-global.txt"; reseal
+newhome_for_restore
+mkdir -p "$H/.nvm/versions/node/v20.1.0/bin" "$SB/node18/bin"
+cp "$FAKENVM" "$H/.nvm/nvm.sh"
+printf '#!/bin/sh\nexit 0\n' > "$H/.nvm/versions/node/v20.1.0/bin/node"
+printf '#!/bin/sh\necho "npm20 $*" >> "$FAKE_LOG"\n' > "$H/.nvm/versions/node/v20.1.0/bin/npm"
+printf '#!/bin/sh\necho "npm18 $*" >> "$FAKE_LOG"\n' > "$SB/node18/bin/npm"
+chmod +x "$H/.nvm/versions/node/v20.1.0/bin/node" "$H/.nvm/versions/node/v20.1.0/bin/npm" "$SB/node18/bin/npm"
+XENV=(PATH="$SB/node18/bin:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" restore --plan --only toolchains
+check "I2 the plan names the node the globals go into" out_has "into node 20"
+run "" restore --yes --only toolchains
+check "I2 toolchains finish cleanly" rc_is 0
+check "I2 the globals are installed with the restored default's npm" file_has "$FL" "npm20 install -g typescript"
+check "I2 not with the npm this process inherited" bash -c '! grep -q "npm18 install" "$1"' _ "$FL"
+rm -f "$H/.nvm/versions/node/v20.1.0/bin/node"; : > "$FL"
+run "" restore --yes --only toolchains
+check "I2 a default nvm cannot find is a warning (exit 3)" rc_is 3
+check "I2 the reason is given" out_has "nvm could not find node 20"
+check "I2 and nothing is installed into the wrong node" bash -c '! grep -q "install -g" "$1"' _ "$FL"
+
+# --- I3: git config cannot hide work from the audit -----------------------------
+sandbox i3
+mkrepo quiet pushed; echo 'work' > "$H/code/quiet/important-work.txt"
+gitq "$H/code/quiet" config status.showUntrackedFiles no
+mkrepo broken pushed; printf 'junk' > "$H/code/broken/.git/index"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "I3 findings exit 3" rc_is 3
+check "I3 an untracked file is found with status.showUntrackedFiles=no" out_has "~/code/quiet"
+check "I3 and counted" out_has "1 uncommitted file(s)"
+check "I3 a status that fails is reported, not read as clean" out_has "uncommitted changes: could not be checked"
+
+# --- I4: only the exact image this command opened is ejected --------------------
+sandbox i4
+mkdir -p "$SB/hd" "$SB/caps/current/secrets" "$SB/caps/other/secrets"; ln -s "$SB/caps" "$SB/link"
+printf '#!/bin/sh\ncase "$1" in\n  info) cat "$FAKE_HD_INFO" ;;\n  attach) exit 0 ;;\n  *) echo "hdiutil $*" >> "$FAKE_LOG" ;;\nesac\n' > "$SB/hd/hdiutil"; chmod +x "$SB/hd/hdiutil"
+hd_info() { printf '================================================\nimage-path      : %s\nimage-alias     : %s\n/dev/%s\tGUID_partition_scheme\t\n/dev/%ss1\tApple_HFS\t\n' "$1" "$1" "$2" "$2"; }
+hd() { env -i HOME="$H" TMPDIR="$TM" PATH="$SB/hd:/usr/bin:/bin" FAKE_LOG="$FL" FAKE_HD_INFO="$SB/info" "$BASH" -c "$1" _ "$REPO" "$2"; }
+hd_info "$SB/caps/other/secrets/secrets.dmg" disk9 > "$SB/info"
+hd '. "$1/lib/common.sh"; eject_image "$2"' "$SB/caps/current/secrets/secrets.dmg"
+check "I4 another capture's open bundle is not ejected" bash -c '! grep -q detach "$1"' _ "$FL"
+hd_info "$SB/link/current/secrets/secrets.dmg" disk7 > "$SB/info"
+hd '. "$1/lib/common.sh"; eject_image "$2"' "$SB/caps/current/secrets/secrets.dmg"
+check "I4 the same file opened through a symlinked folder is ejected" file_has "$FL" "hdiutil detach /dev/disk7"
+out="$(printf 'pw\n' | hd '. "$1/lib/common.sh"; LOG=/dev/null; attach_bundle "$2" m >/dev/null 2>&1; printf "[%s]" "${_CLEAN_IMAGES[*]-}"' "$SB/caps/current/secrets/secrets.dmg")"
+check "I4 an opened bundle is left to its mount point, not ejected by file at exit" test "$out" = "[]"
+
+# --- I5: hdiutil create leaving the new bundle attached is not "not encrypted" ----
+# Seen on a busy Mac: create returned while its helper still held the image attached,
+# isencrypted failed, capture threw the bundle away as "NOT encrypted" and left it
+# attached (unlocked) after it exited. The stand-in hdiutil does the same on purpose.
+if [ "$MAC" = 1 ]; then
+  sandbox i5; seed_home; seed_token
+  mkdir -p "$SB/hdw"
+  cat > "$SB/hdw/hdiutil" <<'HDW'
+#!/bin/bash
+real=/usr/bin/hdiutil
+case "$1" in
+  create)
+    pw="$(cat)"; printf '%s' "$pw" | "$real" "$@" || exit $?
+    printf '%s' "$pw" | "$real" attach -nomount -stdinpass "${@: -1}" 2>/dev/null | awk '/^\/dev\/disk/ {print $1; exit}' > "$HDW_DEV" ;;
+  isencrypted)
+    if "$real" info 2>/dev/null | grep -qF -- "$2"; then echo "hdiutil: isencrypted failed - Resource busy" >&2; exit 1; fi
+    exec "$real" "$@" ;;
+  *) exec "$real" "$@" ;;
+esac
+HDW
+  chmod +x "$SB/hdw/hdiutil"
+  XENV=(PATH="$SB/hdw:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HDW_DEV="$SB/hdw.dev")
+  run "$GOODIN" capture
+  check "I5 the stand-in really left the new bundle attached" test -s "$SB/hdw.dev"
+  check "I5 capture detaches it and keeps the bundle (exit 3)" rc_is 3
+  check "I5 the encrypted bundle exists" exists "$D/secrets/secrets.dmg"
+  check "I5 nothing of this capture is left attached" bash -c '! hdiutil info 2>/dev/null | grep -qF -- "$1"' _ "$SB/"
+  # Never leave a test image attached on the machine running the tests.
+  dev="$(cat "$SB/hdw.dev" 2>/dev/null)"
+  if [ -n "$dev" ] && hdiutil info 2>/dev/null | awk -v d="$dev" '/^image-path/ {ip=$0} $1 == d {print ip; exit}' | grep -qF -- "$SB/"; then
+    hdiutil detach -force "$dev" >/dev/null 2>&1
+  fi
+else
+  skip "I5 needs macOS (hdiutil)"
 fi
 
 printf '\n== manifests ==\n'

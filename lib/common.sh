@@ -77,23 +77,46 @@ cleanup_dir()        { _CLEAN_DIRS+=("$1"); }
 cleanup_mountpoint() { _CLEAN_MOUNTS+=("$1"); }
 cleanup_image()      { _CLEAN_IMAGES+=("$1"); }
 
+# canon_path PATH -> PATH with the symlinks in its folder resolved (/tmp/x -> /private/tmp/x).
+canon_path() {
+  local d
+  if d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)"; then
+    printf '%s/%s\n' "${d%/}" "$(basename "$1")"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # eject_image DMG -> detach a disk image by its file, even if it never mounted.
 # A failed "hdiutil attach" can leave the image attached with no mount point, and
 # a detach by mount point cannot find it. Does nothing if the image is not attached.
+# Only that exact file is matched: every capture names its bundle secrets/secrets.dmg,
+# so another capture's open bundle must never be detached (-force ignores open files).
+# hdiutil reports the path as it was given, so both sides are compared resolved.
 eject_image() {
-  local dev
+  local want ip dev
   has_cmd hdiutil || return 0
-  dev="$(hdiutil info 2>/dev/null | awk -v want="$1" '
-    BEGIN { n = split(want, w, "/"); tail = w[n - 1] "/" w[n] }
-    /^image-path/ {
-      sub(/^image-path[ ]*:[ ]*/, "")
-      hit = (length($0) >= length(tail) && substr($0, length($0) - length(tail) + 1) == tail)
-      seen = 0
-      next
-    }
-    hit && !seen && $1 ~ /^\/dev\/disk[0-9]+$/ { print $1; seen = 1 }')"
-  [ -n "$dev" ] || return 0
-  hdiutil detach "$dev" >/dev/null 2>&1 || hdiutil detach -force "$dev" >/dev/null 2>&1
+  want="$(canon_path "$1")"
+  while IFS="$TAB" read -r ip dev; do
+    [ -n "$dev" ] || continue
+    [ "$ip" = "$1" ] || [ "$(canon_path "$ip")" = "$want" ] || continue
+    hdiutil detach "$dev" >/dev/null 2>&1 || hdiutil detach -force "$dev" >/dev/null 2>&1
+  done <<EOF
+$(hdiutil info 2>/dev/null | awk '
+  /^image-path/ { sub(/^image-path[ ]*:[ ]*/, ""); ip = $0; seen = 0; next }
+  ip != "" && !seen && $1 ~ /^\/dev\/disk[0-9]+$/ { printf "%s\t%s\n", ip, $1; seen = 1 }')
+EOF
+}
+
+# Forget an image once it is mounted: from then on it is detached by its mount point,
+# and a later eject by file could reach a copy someone else opened.
+cleanup_forget_image() {
+  local keep=() m
+  for m in ${_CLEAN_IMAGES[@]+"${_CLEAN_IMAGES[@]}"}; do
+    [ "$m" = "$1" ] || keep+=("$m")
+  done
+  _CLEAN_IMAGES=()
+  for m in ${keep[@]+"${keep[@]}"}; do _CLEAN_IMAGES+=("$m"); done
 }
 
 # Forget a mountpoint after it was detached on purpose.
@@ -275,6 +298,7 @@ attach_bundle() {
     if printf '%s' "$_ab_pw" | hdiutil attach "$_ab_dmg" -stdinpass -readonly -nobrowse -noverify \
          -noautoopen -mountpoint "$_ab_dir" >>"$LOG" 2>&1; then
       _ab_pw=""
+      cleanup_forget_image "$_ab_dmg"
       printf -v "$_ab_var" '%s' "$_ab_dir"
       return 0
     fi
