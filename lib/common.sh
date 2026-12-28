@@ -328,6 +328,20 @@ has_cmd() { command -v "$1" >/dev/null 2>&1; }
 # network version check, so capture, plan and doctor leave nothing behind.
 npm_read() { NPM_CONFIG_UPDATE_NOTIFIER=false npm_config_logs_max=0 npm "$@"; }
 
+# swap_in TMP DEST -> rename TMP over DEST in one step. When DEST is a symlink to a
+# folder, a plain "mv" would move TMP inside that folder and leave the link alone,
+# so the folder-symlink case asks mv to treat DEST as the thing to replace.
+swap_in() {
+  if [ -L "$2" ] && [ -d "$2" ]; then
+    case "$(uname)" in
+      Darwin|*BSD) mv -fh "$1" "$2" ;;
+      *)           mv -fT "$1" "$2" ;;
+    esac
+  else
+    mv -f "$1" "$2"
+  fi
+}
+
 # sha256_of PATH -> hex digest of a file; for a symlink, of its target text.
 sha256_of() {
   local f="$1"

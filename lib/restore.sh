@@ -94,6 +94,7 @@ N_NEW=0
 N_CHG=0
 N_SAME=0
 N_DEF=0
+N_SKIP=0   # files place_file left alone (a folder in the way, an unsafe name)
 
 RUN_DIR=""
 BACKUP=""
@@ -153,9 +154,10 @@ plan_detail() {
 
 place_file() {
   local src="$1" dest="$2" kind b tmp sha rel
-  case "$dest" in *"$TAB"*|*"$NL"*) warn "skipping a path that contains a tab or newline: $dest"; return 0 ;; esac
+  case "$dest" in *"$TAB"*|*"$NL"*) warn "skipping a path that contains a tab or newline: $dest"; N_SKIP=$((N_SKIP + 1)); return 0 ;; esac
   if [ -d "$dest" ] && [ ! -L "$dest" ]; then
     warn "cannot place $(tilde "$dest"): a folder is in the way"
+    N_SKIP=$((N_SKIP + 1))
     return 0
   fi
 
@@ -195,7 +197,7 @@ place_file() {
     return 1
   fi
   tmp="$dest.migrate-tmp.$$"
-  if cp -pP "$src" "$tmp" 2>>"$LOG" && mv -f "$tmp" "$dest" 2>>"$LOG"; then
+  if cp -pP "$src" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
     sha="$(sha256_of "$dest")"
     if [ "$kind" = "NEW" ]; then
       printf 'NEW\t%s\t%s\n' "$sha" "$dest" >> "$JOURNAL"
@@ -656,6 +658,43 @@ fix_secret_permissions() {
   return 0
 }
 
+# Preference exports that capture withheld because they hold a credential travel in
+# the bundle under .migration-machine/withheld/manifest/. They are imported through
+# the same journaled importer as every other domain, so undo can put them back; a
+# domain that could not be imported counts as skipped.
+restore_withheld_prefs() {
+  local dir="$1" plist domain kind before
+  [ -d "$dir" ] || return 0
+  for plist in "$dir"/app-prefs-*.plist "$dir"/macos-defaults/*.plist; do
+    [ -f "$plist" ] || continue
+    domain="$(basename "$plist")"
+    case "$plist" in
+      */macos-defaults/*) kind=sys; domain="${domain%.plist}" ;;
+      *)                  kind=app; domain="${domain#app-prefs-}"; domain="${domain%.plist}" ;;
+    esac
+    before="$N_DEF"
+    import_domain "$kind" "$domain" "$plist"
+    [ "$N_DEF" -gt "$before" ] || N_SKIP=$((N_SKIP + 1))
+  done
+  return 0
+}
+
+# Everything under .migration-machine/ in the bundle is placed as it is, except the
+# preference exports above, which restore_withheld_prefs imports instead of leaving
+# them lying in the home folder where nothing would ever apply them.
+place_bundle_meta() {
+  local mnt="$1" item="$2" f rel
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    rel="${f#"$mnt"/}"
+    case "$rel" in
+      .migration-machine/withheld/manifest/app-prefs-*.plist|.migration-machine/withheld/manifest/macos-defaults/*.plist) continue ;;
+    esac
+    is_junk_name "$(basename "$f")" && continue
+    place_file "$f" "$HOME/$rel"
+  done < <(find "$item" \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort)
+}
+
 phase_secrets() {
   should_run secrets || return 0
   section "Secrets (encrypted bundle)"
@@ -678,7 +717,7 @@ phase_secrets() {
     return 1
   fi
 
-  local mnt item errs_before="$N_ERROR" arc=0
+  local mnt item errs_before="$N_ERROR" skips_before="$N_SKIP" arc=0
   attach_bundle "$dmg" mnt || arc=$?
   case "$arc" in
     0) ;;
@@ -695,13 +734,20 @@ phase_secrets() {
   for item in "$mnt"/.[!.]* "$mnt"/*; do
     [ -e "$item" ] || [ -L "$item" ] || continue
     is_junk_name "$(basename "$item")" && continue
-    place "$item" "$HOME/$(basename "$item")"
+    if [ "$(basename "$item")" = ".migration-machine" ]; then
+      place_bundle_meta "$mnt" "$item"
+    else
+      place "$item" "$HOME/$(basename "$item")"
+    fi
   done
+  restore_withheld_prefs "$mnt/.migration-machine/withheld/manifest"
 
   detach_bundle "$mnt" || warn "could not detach the bundle; it will be retried on exit"
   log "  Fixing permissions..."
   fix_secret_permissions
-  if [ "$N_ERROR" -eq "$errs_before" ]; then
+  if [ "$N_SKIP" -gt "$skips_before" ]; then
+    fail "$((N_SKIP - skips_before)) secret item(s) were skipped (see the warnings above), so the secrets step is NOT marked as done. Fix the cause and run: migrate restore --only secrets"
+  elif [ "$N_ERROR" -eq "$errs_before" ]; then
     receipt_write secrets "restored from $dmg"
     [ -n "$JOURNAL" ] && printf 'REC\tsecrets\n' >> "$JOURNAL"
     log "  Secrets restored. Verify with: ssh-add -l   and   gpg --list-secret-keys"
@@ -773,6 +819,7 @@ main() {
     log "No changes were made. Run again without --plan to apply."
   else
     log "Applied: $N_NEW new file(s), $N_CHG changed, $N_SAME already identical, $N_DEF preference domain(s) imported."
+    [ "$N_SKIP" -gt 0 ] && log "Skipped: $N_SKIP file(s) could not be placed (see the warnings above)."
     if [ -n "$RUN_DIR" ]; then
       log "Overwritten originals and the undo journal: $RUN_DIR"
       log "Undo this run with: migrate undo"

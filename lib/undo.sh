@@ -200,7 +200,7 @@ undo_file() {
     return
   fi
   tmp="$dest.migrate-undo.$$"
-  if mkdir -p "$(dirname "$dest")" 2>>"$LOG" && cp -pP "$b" "$tmp" 2>>"$LOG" && mv -f "$tmp" "$dest" 2>>"$LOG"; then
+  if mkdir -p "$(dirname "$dest")" 2>>"$LOG" && cp -pP "$b" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
     say "RESTORE" "$(tilde "$dest")"; N_RESTORED=$((N_RESTORED + 1))
   else
     rm -f "$tmp"

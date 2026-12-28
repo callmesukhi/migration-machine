@@ -380,13 +380,26 @@ capture_dev() {
   return 0
 }
 
-# Export a preferences domain. `defaults export` succeeds with an empty 42-byte
-# plist for apps that were never opened, so those are dropped instead of counted.
+# An empty preferences domain exports as a 42-byte plist with no keys (apps that
+# were never opened). plist_is_empty asks plutil whether there are any top-level
+# keys; when plutil cannot read the file it falls back to that exact size. A cutoff
+# with slack above 42 bytes would drop real settings: a binary plist holding one
+# key such as "autohide" is only 56 bytes.
+plist_is_empty() {
+  local out size
+  if has_cmd plutil && out="$(plutil -p "$1" 2>/dev/null)"; then
+    ! printf '%s\n' "$out" | grep -qE '^  "'
+    return
+  fi
+  size="$(wc -c < "$1" 2>/dev/null | tr -d ' ')"
+  [ "${size:-0}" -le 42 ]
+}
+
+# Export a preferences domain; domains with nothing in them are dropped, not counted.
 export_domain() {
-  local domain="$1" out="$2" size
+  local domain="$1" out="$2"
   defaults export "$domain" "$out" 2>/dev/null || { rm -f "$out"; return 1; }
-  size="$(wc -c < "$out" 2>/dev/null | tr -d ' ')"
-  if [ "${size:-0}" -le 64 ]; then rm -f "$out"; return 1; fi
+  if plist_is_empty "$out"; then rm -f "$out"; return 1; fi
   return 0
 }
 

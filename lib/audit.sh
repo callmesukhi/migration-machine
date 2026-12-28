@@ -49,6 +49,10 @@ export GIT_OPTIONAL_LOCKS=0
 
 SECRET_NAMES='(^|/)(\.env(\.[A-Za-z0-9_.-]+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|local\.properties|terraform\.tfvars|[A-Za-z0-9_.-]+\.tfvars|[A-Za-z0-9_.-]+\.(pem|p12|pfx|key|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|service-account[A-Za-z0-9_.-]*\.json|secrets?\.(json|ya?ml|toml))$'
 
+# Folders of third-party code inside a repository. Their files are not yours, so they
+# are not reported as local-only credentials.
+DEPENDENCY_DIRS='(^|/)(node_modules|vendor|Pods|bower_components|site-packages|venv|\.venv|\.tox|\.terraform|\.cache|\.gradle)/'
+
 # ----------------------------------------------------------------------------
 # Git work that exists only here
 # ----------------------------------------------------------------------------
@@ -76,7 +80,7 @@ find_repos() {
 
 # audit_repo DIR -> prints findings, one per line (nothing when the repo is safe).
 audit_repo() {
-  local repo="$1" n b c secrets
+  local repo="$1" n b c ref secrets
   n="$(git -C "$repo" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
   [ "${n:-0}" -gt 0 ] && echo "$n uncommitted file(s)"
 
@@ -84,18 +88,37 @@ audit_repo() {
     echo "no remote at all: this repository exists only on this Mac"
   fi
 
-  # Commits reachable from a local branch but from no remote branch.
-  git -C "$repo" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null | while IFS= read -r b; do
-    [ -n "$b" ] || continue
-    c="$(git -C "$repo" rev-list --count "refs/heads/$b" --not --remotes 2>/dev/null)"
+  # Commits reachable from a local branch but from no remote branch. Full ref names
+  # are used end to end: a short name can be ambiguous (a branch and a tag that are
+  # both called "release" shorten to "heads/release"). A check that fails is reported;
+  # it is never counted as "nothing to push".
+  git -C "$repo" for-each-ref --format='%(refname)' refs/heads 2>/dev/null | while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    b="${ref#refs/heads/}"
+    if ! c="$(git -C "$repo" rev-list --count "$ref" --not --remotes 2>/dev/null)"; then
+      echo "branch '$b': could not be checked"
+      continue
+    fi
     [ "${c:-0}" -gt 0 ] && echo "branch '$b': $c commit(s) that are on no remote"
   done
+
+  # Commits made on a detached HEAD belong to no branch, so the loop above misses them.
+  if ! git -C "$repo" symbolic-ref -q HEAD >/dev/null 2>&1; then
+    if c="$(git -C "$repo" rev-list --count HEAD --not --remotes --branches 2>/dev/null)"; then
+      [ "${c:-0}" -gt 0 ] && echo "detached HEAD: $c commit(s) that are on no remote and on no branch"
+    else
+      echo "detached HEAD: could not be checked"
+    fi
+  fi
 
   n="$(git -C "$repo" stash list 2>/dev/null | wc -l | tr -d ' ')"
   [ "${n:-0}" -gt 0 ] && echo "$n stash(es) (stashes are never pushed)"
 
-  secrets="$(git -C "$repo" ls-files --others --ignored --exclude-standard --directory 2>/dev/null \
-    | grep -E "$SECRET_NAMES" | head -6 | paste -sd, - | sed 's/,/, /g')"
+  # Every ignored file is listed (no --directory), so a credential inside an ignored
+  # folder such as private/.env is seen. Dependency folders are skipped: they hold
+  # thousands of files with names like .env.example that are not yours.
+  secrets="$(git -C "$repo" ls-files --others --ignored --exclude-standard 2>/dev/null \
+    | grep -vE "$DEPENDENCY_DIRS" | grep -E "$SECRET_NAMES" | head -6 | paste -sd, - | sed 's/,/, /g')"
   [ -n "$secrets" ] && echo "git-ignored files that look like secrets (so on no remote): $secrets"
   return 0
 }

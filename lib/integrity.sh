@@ -45,19 +45,24 @@ _int_hash_files() {
 }
 
 # integrity_compute BASE OUT -> unsorted "hash  path" lines for what is on disk now.
+# BASE and OUT may be relative; they are made absolute before the shell changes
+# directory. Any hashing failure is an error: an empty or partial list must never
+# be mistaken for a complete one.
 integrity_compute() {
-  local base="$1" out="$2" list rc=0 p h
+  local base out="$2" list rc=0 p h
+  base="$(cd "$1" 2>/dev/null && pwd)" || return 1
+  case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
   list="$(mktemp "${TMPDIR:-/tmp}/migint.XXXXXX")" || return 1
-  : > "$out"
+  if ! : > "$out"; then rm -f "$list"; return 1; fi
   (
     cd "$base" || exit 1
     find payload manifest secrets -type f ! -name .DS_Store ! -name .capture-in-progress \
       ! -path secrets/secrets.dmg.new ! -path "*${_INT_NL}*" -print0 2>/dev/null > "$list"
-    [ -s "$list" ] && _int_hash_files "$list" >> "$out"
+    if [ -s "$list" ]; then _int_hash_files "$list" >> "$out" || exit 1; fi
     find payload manifest secrets -type l ! -path "*${_INT_NL}*" -print0 2>/dev/null > "$list"
     while IFS= read -r -d '' p; do
       h="$(printf 'link:%s' "$(readlink "$p")" | _int_sha_stdin)"
-      printf '%s  %s\n' "$h" "$p" >> "$out"
+      printf '%s  %s\n' "$h" "$p" >> "$out" || exit 1
     done < "$list"
     exit 0
   ) || rc=1
@@ -66,7 +71,9 @@ integrity_compute() {
 }
 
 integrity_write() {
-  local base="$1" raw="$1/$INTEGRITY_NAME.raw" tmp="$1/$INTEGRITY_NAME.tmp"
+  local base raw tmp
+  base="$(cd "$1" 2>/dev/null && pwd)" || return 1
+  raw="$base/$INTEGRITY_NAME.raw"; tmp="$base/$INTEGRITY_NAME.tmp"
   integrity_compute "$base" "$raw" || { rm -f "$raw"; return 1; }
   if LC_ALL=C sort "$raw" > "$tmp" && mv -f "$tmp" "$base/$INTEGRITY_NAME"; then
     rm -f "$raw"
@@ -81,7 +88,10 @@ integrity_check() {
   INT_N=0; INT_MISSING=0; INT_CHANGED=0; INT_EXTRA=0; INT_REPORT=""
   [ -f "$sums" ] || return 2
   work="$(mktemp -d "${TMPDIR:-/tmp}/migint.XXXXXX")" || return 1
-  if ! integrity_compute "$base" "$work/actual.raw"; then rm -rf "$work"; return 1; fi
+  if ! integrity_compute "$base" "$work/actual.raw"; then
+    INT_REPORT="  could not hash the data folder (an unreadable file, or no sha256 tool)${_INT_NL}"
+    rm -rf "$work"; return 1
+  fi
   LC_ALL=C sort "$work/actual.raw" > "$work/actual"
   LC_ALL=C sort "$sums" > "$work/expected"
   INT_N="$(wc -l < "$work/expected" | tr -d ' ')"

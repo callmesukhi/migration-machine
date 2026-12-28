@@ -856,6 +856,145 @@ out="$(env -i HOME="$H" PATH="$T/npmstub:/usr/bin:/bin" /bin/bash -c '. "$1/lib/
 check "NPM1 read-only npm calls turn off the log file and the update check" test "$out" = "false 0 ls -g --depth=0"
 check "NPM1 capture and restore use it for the global package listing" bash -c 'grep -q "npm_read ls -g" "$1/lib/capture.sh" && grep -q "npm_read ls -g" "$1/lib/restore.sh" && ! grep -qE "(^|[^_a-z])npm ls -g" "$1/lib/capture.sh" "$1/lib/restore.sh"' _ "$REPO"
 
+printf '\n== review follow-ups ==\n'
+
+# --- F1: a relative data folder must still get a complete SHA256SUMS ----------
+sandbox f1; seed_home; XENV=(CAPTURE_SECRETS=0)
+mkdir -p "$SB/reldata"
+OUT="$(cd "$SB" && mig --data ./reldata capture 2>&1 < /dev/null)"; RC=$?
+check "F1 capture into a relative data folder succeeds" rc_is 0
+check "F1 its SHA256SUMS lists the captured files" file_has "$SB/reldata/SHA256SUMS" "payload/dotfiles/.zshrc"
+check "F1 and verifies" bash -c 'cd "$1" && . "$2/lib/integrity.sh" && integrity_check ./reldata >/dev/null' _ "$SB" "$REPO"
+mkdir -p "$SB/relraw/data/payload" "$SB/relraw/data/manifest"; echo hi > "$SB/relraw/data/payload/f"
+mkdir -p "$SB/badsha"
+printf '#!/bin/sh\nexit 1\n' > "$SB/badsha/shasum"; cp "$SB/badsha/shasum" "$SB/badsha/sha256sum"; chmod +x "$SB/badsha/shasum" "$SB/badsha/sha256sum"
+check "F1 a hashing failure is reported instead of writing an empty SHA256SUMS" \
+  bash -c 'cd "$1" && . "$2/lib/integrity.sh" && PATH="$3:$PATH" && ! integrity_write ./data' _ "$SB/relraw" "$REPO" "$SB/badsha"
+
+# --- F2: credentials inside git-ignored folders are found ---------------------
+sandbox f2
+mkrepo hidden pushed
+printf 'private/\nnode_modules/\n' > "$H/code/hidden/.gitignore"
+gitq "$H/code/hidden" add .gitignore; gitq "$H/code/hidden" commit -m ignore; gitq "$H/code/hidden" push
+mkdir -p "$H/code/hidden/private" "$H/code/hidden/node_modules/dotenv"
+echo 'TOKEN=SUPERSECRETVALUE' > "$H/code/hidden/private/.env"
+echo 'EXAMPLE=1' > "$H/code/hidden/node_modules/dotenv/.env.example"
+mkrepo deps pushed
+printf 'node_modules/\n' > "$H/code/deps/.gitignore"
+gitq "$H/code/deps" add .gitignore; gitq "$H/code/deps" commit -m ignore; gitq "$H/code/deps" push
+mkdir -p "$H/code/deps/node_modules/dotenv"; echo 'EXAMPLE=1' > "$H/code/deps/node_modules/dotenv/.env.example"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "F2 a .env inside an ignored folder is flagged" out_has "private/.env"
+check "F2 its value is never printed" out_lacks "SUPERSECRETVALUE"
+check "F2 files inside dependency folders are not flagged" out_lacks "node_modules/dotenv"
+check "F2 a repo whose only ignored files are dependencies stays clean" out_lacks "~/code/deps"
+
+# --- F3: commits that no branch name covers, and ambiguous branch names -------
+sandbox f3
+mkrepo detached pushed
+gitq "$H/code/detached" checkout --detach
+echo d > "$H/code/detached/d.txt"; gitq "$H/code/detached" add d.txt; gitq "$H/code/detached" commit -m detached-work
+mkrepo ambig pushed
+gitq "$H/code/ambig" checkout -b release
+echo r > "$H/code/ambig/r.txt"; gitq "$H/code/ambig" add r.txt; gitq "$H/code/ambig" commit -m release-work
+gitq "$H/code/ambig" tag release
+gitq "$H/code/ambig" checkout main
+mkrepo sane pushed
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "F3 a commit made on a detached HEAD is flagged" out_has "detached HEAD: 1 commit(s) that are on no remote"
+check "F3 an unpushed branch that shares a name with a tag is flagged" out_has "branch 'release': 1 commit(s) that are on no remote"
+check "F3 a clean repo next to them is not flagged" out_lacks "~/code/sane"
+
+# --- F4: an explicit --fingerprint is enforced even with no data folder -------
+sandbox f4
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"rec","title":"Rec","run":"tests/fixtures/steps/record_env.sh","validation":"","required":false}]}' > "$D/prov.json"
+mkdir -p "$SB/markers"; XENV=(MARKER_DIR="$SB/markers")
+run "" provision -m "$D/prov.json" --ui cli
+check "F4 without --fingerprint an empty data folder lets the step run (exit 0)" rc_is 0
+rm -f "$SB/markers"/*
+run "" provision -m "$D/prov.json" --ui cli --fingerprint 12345678
+check "F4 a fingerprint that cannot match stops provision (exit 1)" rc_is 1
+check "F4 no step ran" test -z "$(ls "$SB/markers")"
+
+# --- F5: a staged symlink replaces a destination link to a folder -------------
+sandbox f5; seed_home
+mkdir -p "$H/.config/nvim" "$H/themes-old"; echo old > "$H/themes-old/a.vim"
+ln -s "$H/themes-old" "$H/.config/nvim/colors"
+OLDLINK="$H/themes-old"
+printf '%s\n' '~/.config/nvim' > "$D/capture-extra-paths.txt"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+newhome_for_restore
+mkdir -p "$H/.config/nvim" "$H/themes-other"; echo keep > "$H/themes-other/b.vim"
+ln -s "$H/themes-other" "$H/.config/nvim/colors"
+OTHER="$H/themes-other"
+run "" restore --yes --only extras
+check "F5 the link itself is replaced" test "$(readlink "$H/.config/nvim/colors")" = "$OLDLINK"
+check "F5 nothing is left inside the folder the old link pointed at" bash -c 'ls "$1"/*.migrate-tmp.* >/dev/null 2>&1 && exit 1; exit 0' _ "$OTHER"
+check "F5 that folder is untouched" file_has "$OTHER/b.vim" keep
+run "" undo --yes
+check "F5 undo puts the original link back" test "$(readlink "$H/.config/nvim/colors")" = "$OTHER"
+
+# --- F6: a small but real preference domain is captured -----------------------
+sandbox f6; seed_home
+printf '<plist><dict><key>a</key><true/></dict></plist>' > "$P/com.apple.dock.plist"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+check "F6 a 47-byte one-key export is not mistaken for an empty domain" exists "$D/manifest/macos-defaults/com.apple.dock.plist"
+sandbox f6b; seed_home
+head -c 42 /dev/zero | tr '\0' 'x' > "$P/com.apple.dock.plist"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+check "F6 an export the size of an empty plist is still dropped" absent "$D/manifest/macos-defaults/com.apple.dock.plist"
+if [ "$MAC" = 1 ] && command -v plutil >/dev/null 2>&1; then
+  sandbox f6c; seed_home; rm -f "$P/com.apple.dock.plist"
+  if plutil -create binary1 "$P/com.apple.dock.plist" 2>/dev/null && plutil -insert autohide -bool true "$P/com.apple.dock.plist" 2>/dev/null; then
+    XENV=(CAPTURE_SECRETS=0); run "" capture
+    check "F6 a real one-key binary plist (under 64 bytes) is captured" exists "$D/manifest/macos-defaults/com.apple.dock.plist"
+    sandbox f6d; seed_home; rm -f "$P/com.apple.dock.plist"
+    plutil -create binary1 "$P/com.apple.dock.plist" 2>/dev/null
+    XENV=(CAPTURE_SECRETS=0); run "" capture
+    check "F6 a real empty binary plist is dropped" absent "$D/manifest/macos-defaults/com.apple.dock.plist"
+  else
+    skip "F6 real binary plist checks need plutil -create"
+  fi
+else
+  skip "F6 real binary plist checks need macOS"
+fi
+
+if [ "$MAC" = 1 ]; then
+  # --- F7: a credential-bearing preference export is still imported ----------
+  sandbox f7; seed_home
+  printf '<?xml version="1.0"?><plist version="1.0"><dict><key>GitHubToken</key><string>%s</string><key>Theme</key><string>dark</string></dict></plist>\n' "$FAKE_TOKEN" > "$P/com.googlecode.iterm2.plist"
+  run "$GOODIN" capture
+  check "F7 capture withheld the credential-bearing export" absent "$D/manifest/app-prefs-com.googlecode.iterm2.plist"
+  check "F7 the token is not in the data folder in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+  newhome_for_restore
+  run "$PASS1\n" restore --yes --only secrets
+  check "F7 restoring the bundle exits 0" rc_is 0
+  check "F7 the preference domain was imported" test -f "$P/com.googlecode.iterm2.plist"
+  check "F7 the import went through the journaled importer" awk -F '\t' '$1=="DEF" && $2=="app" && $3=="com.googlecode.iterm2" {f=1} END {exit !f}' "$(ls -d "$S"/restores/restore-*/journal.tsv | head -1)"
+  check "F7 the export was not dropped into ~/.migration-machine" absent "$H/.migration-machine/withheld/manifest/app-prefs-com.googlecode.iterm2.plist"
+  run "" undo --yes
+  check "F7 undo removes the imported domain again" absent "$P/com.googlecode.iterm2.plist"
+
+  # --- F8: a skipped secret file must not look like a finished step ----------
+  sandbox f8; seed_home; seed_token
+  run "$GOODIN" capture
+  newhome_for_restore
+  mkdir -p "$H/.zprofile"
+  run "$PASS1\n" restore --yes --only secrets
+  check "F8 a skipped credential file is not exit 0" bash -c '[ "$1" != 0 ]' _ "$RC"
+  check "F8 the skipped file is named" out_has ".zprofile"
+  check "F8 no receipt is written" absent "$S/receipts/secrets"
+  check "F8 the other secrets were still restored" file_has "$H/.ssh/id_ed25519" "BEGIN OPENSSH"
+  rmdir "$H/.zprofile"
+  run "$PASS1\n" restore --yes --only secrets
+  check "F8 once the obstruction is gone the step completes" rc_is 0
+  check "F8 and the receipt is written" exists "$S/receipts/secrets"
+else
+  skip "F7-F8 need macOS (hdiutil)"
+fi
+
 printf '\n== manifests ==\n'
 for m in example-homebrew example-macports; do
   check "M1 $m looks for the receipt in the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/manifests/$m.json"

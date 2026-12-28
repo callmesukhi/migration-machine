@@ -99,6 +99,25 @@ All notable changes to this project are documented here. The format is based on
   the image by its file on a failed attach and again on exit.
 - Read-only `npm ls -g` calls no longer write a debug log under `$HOME` or make a
   network version check, so `restore --plan` leaves no npm files behind.
+- A relative `--data` path made the checksum list come out empty while capture still
+  exited 0. Paths are made absolute first and any hashing failure now fails the run.
+- `audit` collapsed ignored folders, so a secret in `private/.env` was never seen. It
+  now lists ignored files individually and skips only dependency folders
+  (`node_modules`, `vendor`, `.venv` and similar).
+- `audit` now checks commits made on a detached HEAD, and uses full ref names so a
+  branch and a tag with the same name cannot make a check fail silently as "0
+  commits". A check that cannot run is reported, not counted as clean.
+- `provision --fingerprint` is checked even when the data folder holds no payload or
+  manifest, so a wrong folder can no longer slip past it.
+- Restore and undo no longer move a file into the folder a symlink points at when the
+  destination is a symlink to a directory; the link itself is replaced.
+- Preference exports with a few keys (a binary plist can be 56 to 63 bytes) are no
+  longer dropped as "empty"; only a plist with no keys is.
+- Preference exports withheld because they hold a credential are now imported on
+  restore through the journaled importer (so undo covers them) instead of being left
+  under `~/.migration-machine/`.
+- The secrets receipt is no longer written when a bundled secret file or preference
+  domain was skipped; the run fails and says what was skipped.
 
 ## [0.1.0] - 2026-05-27
 

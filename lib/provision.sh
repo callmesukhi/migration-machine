@@ -189,10 +189,16 @@ verify_fail() {
   echo "Nothing was run." >&2
   exit 1
 }
-if [ -d "$PAYLOAD" ] || [ -d "$BASE/manifest" ]; then
-  if [ -n "$FINGERPRINT" ] && ! integrity_fp_match "$BASE" "$FINGERPRINT"; then
-    verify_fail "The data folder's fingerprint does not match '$FINGERPRINT'. It is not the capture you noted."
+# An explicit --fingerprint is a promise about which capture this is. It has to hold
+# even when the folder is empty, mistyped or not synced yet, so it is checked before
+# (and independently of) the folder-presence test below.
+if [ -n "$FINGERPRINT" ] && ! integrity_fp_match "$BASE" "$FINGERPRINT"; then
+  if [ ! -f "$BASE/$INTEGRITY_NAME" ]; then
+    verify_fail "There is no capture with a $INTEGRITY_NAME in $BASE to match the fingerprint '$FINGERPRINT' (empty, mistyped, or not synced yet)."
   fi
+  verify_fail "The data folder's fingerprint does not match '$FINGERPRINT'. It is not the capture you noted."
+fi
+if [ -d "$PAYLOAD" ] || [ -d "$BASE/manifest" ]; then
   if [ "$SKIP_VERIFY" = "1" ]; then
     say_warn "the data folder was NOT checked against SHA256SUMS (--skip-verify)"
   elif integrity_incomplete "$BASE"; then
