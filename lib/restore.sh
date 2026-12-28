@@ -100,11 +100,28 @@ KEEP_DIR_MODES=0   # 1 in the secrets phase: new folders keep the bundle's priva
 RUN_DIR=""
 BACKUP=""
 JOURNAL=""
+JOURNAL_OK=1
+
+# journal_add LINE -> append LINE to the undo journal and confirm it is there. A change
+# that could not be recorded cannot be undone, so the caller rolls it back, and once an
+# append has failed nothing else is changed in this run.
+journal_add() {
+  [ "$JOURNAL_OK" = "1" ] || return 1
+  if printf '%s\n' "$1" 2>>"$LOG" >> "$JOURNAL" && [ "$(tail -n 1 "$JOURNAL" 2>/dev/null)" = "$1" ]; then
+    return 0
+  fi
+  JOURNAL_OK=0
+  return 1
+}
+journal_broken() {
+  fail "could not write the undo journal ($JOURNAL), so undo could not reverse $1. It was put back, and nothing else will be changed in this run. Free some space or fix the permissions of $(state_dir), then run restore again."
+}
 
 # A run folder + journal exist only when something will actually be changed.
 init_run() {
   [ "$PLAN" = "1" ] && return 0
   [ -n "$RUN_DIR" ] && return 0
+  [ "$JOURNAL_OK" = "1" ] || return 1
   local root n=1 d
   ensure_private_state
   root="$(state_dir)/restores"
@@ -113,10 +130,15 @@ init_run() {
   while [ -e "$d" ]; do n=$((n + 1)); d="$root/restore-$STAMP-$n"; done
   mkdir -p "$d/backup" || { fail "cannot create $d"; return 1; }
   chmod 700 "$d" "$d/backup" 2>/dev/null
+  JOURNAL="$d/journal.tsv"
+  if ! : 2>>"$LOG" > "$JOURNAL"; then
+    fail "cannot create the undo journal in $d, so nothing will be changed in this run"
+    rmdir "$d/backup" "$d" 2>/dev/null
+    JOURNAL=""; JOURNAL_OK=0
+    return 1
+  fi
   RUN_DIR="$d"
   BACKUP="$d/backup"
-  JOURNAL="$d/journal.tsv"
-  : > "$JOURNAL"
 }
 
 confirm() {
@@ -141,8 +163,17 @@ same_content() {
     return
   fi
   # A script that lost its executable bit is not "already restored", even when its
-  # bytes match; it goes through the journaled replace like any other change.
-  [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2" && same_exec "$1" "$2"
+  # bytes match, and neither is a key or credential that other users can read here
+  # but could not on the old Mac. Both go through the journaled replace.
+  [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2" && same_exec "$1" "$2" && no_wider_access "$1" "$2"
+}
+
+# no_wider_access SRC DEST -> 0 unless DEST lets group or others do something SRC did not.
+no_wider_access() {
+  local s d
+  s="$(mode_of "$1")"; d="$(mode_of "$2")"
+  [ -n "$s" ] && [ -n "$d" ] || return 0
+  [ $(( 8#$d & 8#077 & ~8#$s )) -eq 0 ]
 }
 
 # plan_detail SRC DEST -> "+N -M lines" for text files (never prints content).
@@ -210,6 +241,7 @@ place_file() {
   fi
 
   init_run || return 1
+  if [ "$JOURNAL_OK" != "1" ]; then N_SKIP=$((N_SKIP + 1)); return 1; fi
   rel="$(home_rel "$dest")"
   if [ "$kind" = "CHG" ]; then
     b="$BACKUP/$rel"
@@ -228,10 +260,22 @@ place_file() {
   if cp -pP "$src" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
     sha="$(sha256_of "$dest")"
     if [ "$kind" = "NEW" ]; then
-      printf 'NEW\t%s\t%s\n' "$sha" "$dest" >> "$JOURNAL"
+      if ! journal_add "NEW$TAB$sha$TAB$dest"; then
+        rm -f "$dest" 2>>"$LOG"
+        journal_broken "$(tilde "$dest")"
+        return 1
+      fi
       N_NEW=$((N_NEW + 1))
     else
-      printf 'CHG\t%s\t%s\t%s\n' "$sha" "$dest" "$rel" >> "$JOURNAL"
+      if ! journal_add "CHG$TAB$sha$TAB$dest$TAB$rel"; then
+        if cp -pP "$b" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
+          journal_broken "$(tilde "$dest")"
+        else
+          rm -f "$tmp"
+          fail "could not write the undo journal ($JOURNAL) and could not put $(tilde "$dest") back; its earlier version is at $b"
+        fi
+        return 1
+      fi
       N_CHG=$((N_CHG + 1))
     fi
     log "  $kind  $(tilde "$dest")"
@@ -278,6 +322,7 @@ import_domain() {
     return 0
   fi
   init_run || return 1
+  if [ "$JOURNAL_OK" != "1" ]; then N_SKIP=$((N_SKIP + 1)); return 1; fi
   if [ "$had" = "1" ]; then
     mkdir -p "$BACKUP/.defaults"
     # The first backup of a domain wins, so a second import never replaces the original.
@@ -287,7 +332,12 @@ import_domain() {
     fi
   fi
   if defaults import "$domain" "$plist" 2>>"$LOG"; then
-    printf 'DEF\t%s\t%s\t%s\n' "$kind" "$domain" "$had" >> "$JOURNAL"
+    if ! journal_add "DEF$TAB$kind$TAB$domain$TAB$had"; then
+      if [ "$had" = "1" ]; then defaults import "$domain" "$BACKUP/.defaults/$domain.plist" 2>>"$LOG"
+      else defaults delete "$domain" 2>>"$LOG"; fi
+      journal_broken "the '$domain' preferences"
+      return 1
+    fi
     N_DEF=$((N_DEF + 1))
     log "  imported $domain"
   else
@@ -801,8 +851,12 @@ phase_secrets() {
     fail "$((N_SKIP - skips_before)) secret item(s) were skipped (see the warnings above), so the secrets step is NOT marked as done. Fix the cause and run: migrate restore --only secrets"
   elif [ "$N_ERROR" -eq "$errs_before" ]; then
     receipt_write secrets "$(sha256_of "$dmg") restored from $dmg"
-    [ -n "$JOURNAL" ] && printf 'REC\tsecrets\n' >> "$JOURNAL"
-    log "  Secrets restored. Verify with: ssh-add -l   and   gpg --list-secret-keys"
+    if [ -n "$JOURNAL" ] && ! journal_add "REC${TAB}secrets"; then
+      rm -f "$(receipt_dir)/secrets"
+      fail "could not write the undo journal ($JOURNAL), so the secrets step is NOT marked as done (undo could not clear the mark). Fix the cause and run: migrate restore --only secrets"
+    else
+      log "  Secrets restored. Verify with: ssh-add -l   and   gpg --list-secret-keys"
+    fi
   else
     fail "some secret files could not be restored (see the errors above)"
   fi

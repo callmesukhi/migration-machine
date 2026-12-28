@@ -161,15 +161,45 @@ capture_extra() {
 }
 
 # Stage a secret path (inside $HOME) for the encrypted bundle.
+# link_above ROOT PATH -> the highest folder between ROOT and PATH (relative to ROOT)
+# that is a link; 1 when there is none. A staged secret folder can hold a link to a
+# folder elsewhere on this Mac, and writing a file through it would change the live
+# files that capture only reads.
+link_above() {
+  local root="$1" d found=""
+  d="$(dirname "$2")"
+  while [ "${#d}" -gt "${#root}" ]; do
+    [ -L "$d" ] && found="$d"
+    d="$(dirname "$d")"
+  done
+  [ -n "$found" ] && printf '%s\n' "${found#"$root"/}"
+}
+
+# Paths are staged parents first (stage_all_secrets sorts them), so a path inside one
+# already staged is either in that copy already, or a link there, which is replaced
+# by what it points to.
 stage_secret() {
-  local src="$1" rel dest err other
+  local src="$1" rel dest err other lnk
   [ -e "$src" ] || [ -L "$src" ] || return 0
   rel="$(home_rel "$src")"
   dest="$S_SECRETS/$rel"
+  if lnk="$(link_above "$S_SECRETS" "$dest")"; then
+    warn "~/$rel was not staged: ~/$lnk is a link and stays one in the bundle. To carry it, list ~/$lnk in secrets-extra-paths.txt."
+    return 0
+  fi
+  if [ -L "$dest" ]; then
+    rm -f "$dest"
+  elif [ -e "$dest" ]; then
+    log "  ~/$rel is already staged with its folder"
+    return 0
+  fi
   mkdir -p "$(dirname "$dest")"
   err="$STAGE/cp.err"
-  if cp -pR "$src" "$dest" 2>"$err"; then
-    log "  staged ~/$rel"
+  # -H follows the path itself when it is a link (a ~/.ssh kept in a dotfiles folder),
+  # as the plaintext copy does: the keys are staged, not a link back into this Mac's
+  # live folder, which a later write into the staging copy would go through.
+  if cp -pRH "$src" "$dest" 2>"$err"; then
+    log "  staged ~/$rel$([ -L "$src" ] && echo ' (from where its link points)')"
   else
     # Sockets (ssh ControlMaster, agent) cannot be copied and do not need to be.
     other="$(grep -viE 'socket|named pipe|fifo' "$err" 2>/dev/null | head -3)"
@@ -589,7 +619,7 @@ take_out() {
 }
 
 withhold_file() {
-  local f="$1" rel origin dest target=""
+  local f="$1" rel origin dest target="" lnk
   rel="${f#"$STAGE"/}"
   if is_exempt "$rel"; then
     warn "$rel looks like it contains a credential, but it is a package list so it was kept. Please review it."
@@ -602,7 +632,15 @@ withhold_file() {
   esac
   # copy_dir keeps a folder's modes, so the staged copy of a read-only folder is
   # read-only too; take_out opens it for the move.
-  [ "$CAPTURE_SECRETS" = "1" ] && target="$dest"
+  if [ "$CAPTURE_SECRETS" = "1" ]; then
+    if lnk="$(link_above "$S_SECRETS" "$dest")"; then
+      warn "$origin holds a credential, but ~/$lnk is a link to a folder elsewhere on this Mac and stays a link in the bundle, so $origin is left out of the plaintext copy and the bundle (it stays on this Mac). To carry it, list ~/$lnk in secrets-extra-paths.txt."
+    elif [ -d "$dest" ]; then
+      warn "$origin holds a credential, but the bundle already has a folder in its place, so it is left out of the plaintext copy and the bundle (it stays on this Mac)."
+    else
+      target="$dest"
+    fi
+  fi
   if ! take_out "$f" "$target"; then
     fail "could not take $origin out of the plaintext copy (see $LOG); it holds a credential, so nothing will be published"
     return 1
@@ -646,15 +684,21 @@ scan_and_withhold() {
 # SECRETS -> AES-256 encrypted DMG, verified by re-opening it
 # ----------------------------------------------------------------------------
 stage_all_secrets() {
-  local p line abs
-  for p in $SECRET_PATHS; do stage_secret "$HOME/$p"; done
+  local p line abs list=""
+  for p in $SECRET_PATHS; do list="$list$HOME/$p$NL"; done
   if [ -f "$BASE/secrets-extra-paths.txt" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in ""|\#*) continue ;; esac
       abs="$(resolve_home_path "$line")" || continue
-      stage_secret "$abs"
+      list="$list$abs$NL"
     done < "$BASE/secrets-extra-paths.txt"
   fi
+  # A folder sorts before the paths inside it.
+  while IFS= read -r abs; do
+    [ -n "$abs" ] && stage_secret "$abs"
+  done <<EOF
+$(printf '%s' "$list" | LC_ALL=C sort -u)
+EOF
 }
 
 # verify_bundle DMG STAGE_DIR PASSPHRASE -> re-open the bundle and compare.

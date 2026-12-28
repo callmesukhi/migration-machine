@@ -1400,6 +1400,84 @@ run "" undo --yes --all
 check "L2 the real undo agrees (exit 0)" rc_is 0
 check "L2 and the original .zshrc is back" file_has "$H/.zshrc" "old content"
 
+printf '\n== review follow-ups, round 7 ==\n'
+
+# --- N1: capture never writes through a linked folder into the live home ----------
+# With ~/.ssh a link to a folder elsewhere, the staging copy kept the link, and moving
+# a credential-bearing ~/.ssh/config into it replaced the live config. A stand-in
+# hdiutil that fails still lets staging and the credential scan run, on any OS.
+sandbox n1; seed_home
+mv "$H/.ssh" "$SB/realssh"; ln -s "$SB/realssh" "$H/.ssh"
+printf 'Host work\n  # deploy token %s\n' "$FAKE_TOKEN" > "$SB/ssh-config-real"
+rm -f "$SB/realssh/config"; ln -s "$SB/ssh-config-real" "$SB/realssh/config"
+mkdir -p "$H/.private-service" "$SB/realteam"; echo 'k=1' > "$SB/realteam/key"
+ln -s "$SB/realteam" "$H/.private-service/team"
+printf '%s\n' '~/.private-service' '~/.private-service/team' > "$D/secrets-extra-paths.txt"
+before="$(snap "$SB/realssh")$(snap "$SB/realteam")"
+mkdir -p "$SB/nohd"; printf '#!/bin/sh\necho "hdiutil: create failed (stand-in)" >&2\nexit 1\n' > "$SB/nohd/hdiutil"; chmod +x "$SB/nohd/hdiutil"
+XENV=(PATH="$SB/nohd:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "$GOODIN" capture
+XENV=()
+check "N1 the live ~/.ssh/config is still a link" test -L "$SB/realssh/config"
+check "N1 nothing in the folders the links point to changed" test "$before" = "$(snap "$SB/realssh")$(snap "$SB/realteam")"
+check "N1 nothing was copied into a linked folder" absent "$SB/realteam/team"
+check "N1 the token is not in the data folder in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+if [ "$MAC" = 1 ]; then
+  sandbox n1m; seed_home
+  mv "$H/.ssh" "$SB/realssh"; ln -s "$SB/realssh" "$H/.ssh"
+  run "$GOODIN" capture
+  check "N1 a capture with a linked ~/.ssh makes its bundle" exists "$D/secrets/secrets.dmg"
+  newhome_for_restore
+  run "$PASS1\n" restore --yes --only secrets
+  check "N1 the keys in the linked ~/.ssh are restored" file_has "$H/.ssh/id_ed25519" "BEGIN OPENSSH"
+  check "N1 into a real folder, not a link back to the old Mac's folder" bash -c '[ -d "$1" ] && [ ! -L "$1" ]' _ "$H/.ssh"
+else
+  skip "N1 bundle round trip needs macOS (hdiutil)"
+fi
+
+# --- N2: a credential that is readable by others here is not "already restored" ---
+if [ "$MAC" = 1 ]; then
+  sandbox n2; seed_home
+  mkdir -p "$H/.private-service"; echo 'api_key=abc' > "$H/.private-service/creds"; chmod 600 "$H/.private-service/creds"
+  printf '%s\n' '~/.private-service' > "$D/secrets-extra-paths.txt"
+  run "$GOODIN" capture
+  newhome_for_restore
+  mkdir -p "$H/.private-service"; echo 'api_key=abc' > "$H/.private-service/creds"; chmod 644 "$H/.private-service/creds"
+  run "$PASS1\n" restore --yes --only secrets
+  check "N2 restoring the bundle exits 0" rc_is 0
+  check "N2 the credential is private again (600)" mode_is "$H/.private-service/creds" "-rw-------"
+  check "N2 the change went through the journal" awk -F '\t' -v d="$H/.private-service/creds" '$1 == "CHG" && $3 == d {f = 1} END {exit !f}' "$(ls -d "$S"/restores/restore-*/journal.tsv | head -1)"
+else
+  skip "N2 needs macOS (hdiutil)"
+fi
+
+# --- N3: a change the undo journal could not record is rolled back --------------
+# A stand-in cp turns the run's journal into a folder just before the first file is
+# copied into place, so recording that change fails (even for root).
+undo_world n3
+mkdir -p "$SB/jcp"
+cat > "$SB/jcp/cp" <<'JCP'
+#!/bin/bash
+for a; do last="$a"; done
+case "$last" in
+  *.migrate-tmp.*)
+    for j in "$MIGRATE_STATE_DIR"/restores/*/journal.tsv; do
+      [ -f "$j" ] && rm -f "$j" && mkdir "$j"
+    done ;;
+esac
+exec /bin/cp "$@"
+JCP
+chmod +x "$SB/jcp/cp"
+before_h="$(snap "$H")"
+XENV=(PATH="$SB/jcp:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" restore --yes --only dotfiles
+XENV=()
+check "N3 a restore whose undo journal cannot be written fails (exit 1)" rc_is 1
+check "N3 it says why" out_has "could not write the undo journal"
+check "N3 an added dotfile it could not record is not left behind" absent "$H/.gitconfig"
+check "N3 a replaced dotfile it could not record is put back" file_has "$H/.zshrc" "old content"
+check "N3 the home folder is exactly as it was" test "$before_h" = "$(snap "$H")"
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do

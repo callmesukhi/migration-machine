@@ -179,6 +179,18 @@ All notable changes to this project are documented here. The format is based on
   not as undoing the newer runs would leave them, so a file two restores changed was
   previewed as kept (exit 3) although the real undo restores it. The preview now
   carries what each run's undo would leave into the older runs.
+- Capture with a linked `~/.ssh` (or another linked secret path) staged the link
+  itself: the bundle could not be built or held no keys, and moving a credential-bearing
+  `~/.ssh/config` into the staging copy wrote through the link into the live folder.
+  Secret paths are now staged from where their link points, parents before what is
+  inside them, and nothing is ever written through a link inside the staging copy; a
+  credential under such a link is left out with a warning that says how to carry it.
+- A key or credential whose bytes already matched but which other users could read
+  on the new Mac was counted as already restored and left readable. A file that grants
+  group or others more than the captured file now goes through the journaled replace.
+- A restore whose undo journal could not be written (disk full, permissions) still
+  counted the change as done, so undo could not reverse it. Every journal write is
+  checked: the unrecorded change is put back and nothing else is changed in that run.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean
