@@ -75,7 +75,7 @@ Extra files: list one path per line (`~/...`, or an absolute path inside your ho
    ```
 
    `doctor` exits 0 when this Mac matches the capture, 3 when it works but needs a look, 1 when something is wrong (for example a private key that other users can read).
-6. Changed your mind about a restore? `./migrate undo --list` shows every run, `--dry-run` shows what undoing would do, `./migrate undo` rolls back the newest one. A file you edited after the restore is kept unless you add `--force` (your version is saved first). Undo reverses files and preferences, not the Homebrew packages, editor extensions or language versions the restore installed.
+6. Changed your mind about a restore? `./migrate undo --list` shows every run, `--dry-run` shows what undoing would do, `./migrate undo` rolls back the newest one. A file you edited after the restore (its content or its permissions) is kept unless you add `--force` (your version is saved first). Undo reverses files and preferences, not the Homebrew packages, editor extensions or language versions the restore installed.
 
 Run from a Terminal, not a pure GUI launch: secrets restore prompts for the passphrase and several steps use `sudo`.
 
@@ -101,5 +101,5 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - MacPorts step stops: set `config.macportsPkgUrl` to the `.pkg` for your macOS version.
 - VS Code extensions did not install: enable the `code` CLI in VS Code (Shell Command: Install 'code' command in PATH), then `./migrate restore --only editors`.
 - `doctor` says node, python or ruby versions are still to install: install nvm, pyenv or rbenv (`brew install nvm`), then `./migrate restore --only toolchains`. Versions that are already installed are skipped.
-- `undo` keeps a file: it no longer matches what the restore wrote, so you edited it (or a later restore changed it). Look at it; `./migrate undo --force RUN_ID` replaces it and saves your version in that run's `undo-overwritten/` folder.
+- `undo` keeps a file: it no longer matches what the restore wrote (its content or its permissions), so you edited it (or a later restore changed it). Look at it; `./migrate undo --force RUN_ID` replaces it and saves your version in that run's `undo-overwritten/` folder.
 - `undo` keeps a preference domain: a later restore imported it too, so putting this run's older backup back would throw that run's settings away. Undo the later run first (`./migrate undo --all` goes newest first), or `--force` replaces it after exporting the current settings to `undo-overwritten/.defaults/`.

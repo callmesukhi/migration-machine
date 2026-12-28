@@ -205,6 +205,23 @@ All notable changes to this project are documented here. The format is based on
 - Audit did not search a folder of code that is a link (`~/code` on another disk, or
   a linked `--root`), so its uncommitted and unpushed work was never reported. Links
   given as roots are now followed; links inside them still are not.
+- A secret restored into a folder that already existed here and was open to other
+  users (a `~/.private-service` at 755 where the old Mac's was 700) kept its own mode,
+  so a 644 credential became readable. Such a file now loses the group and other
+  access its folder on the old Mac kept out; a folder that is already there is not
+  changed, and one restore creates still copies the old folder's limits.
+- Undo replaced or removed a file whose permissions you changed after the restore
+  (same content), without `--force` and without saving your version. The journal now
+  records the mode each file was left with (and any later change the restore itself
+  made, like `fix_secret_permissions`), and a different mode counts as an edit.
+- Recapturing into a data folder where an earlier capture had published a link
+  (`init.lua` linked into a dotfiles repo) wrote through that link when the file had
+  become a regular one, changing the live file. Publishing now removes such links
+  before copying.
+- `restore --plan --diff` printed a password from an XML plist on this Mac, because its
+  credential check did not know the plist `<key>Password</key><string>...` shape. Both
+  sides now get the plist check too, which also reads XML plists where `plutil` is
+  missing.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

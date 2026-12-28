@@ -1548,6 +1548,78 @@ check "P4 a linked --root is searched" out_has "~/clients/proj"
 check "P4 a linked ~/code is searched" out_has "~/code/app"
 check "P4 their uncommitted work is reported" out_has "1 uncommitted file(s)"
 
+printf '\n== review follow-ups, round 9 ==\n'
+
+# --- Q1: a secret lands private even in a folder that is already open here --------
+if [ "$MAC" = 1 ]; then
+  sandbox q1; seed_home
+  mkdir -p "$H/.private-service"; chmod 700 "$H/.private-service"
+  echo 'api_key=abc' > "$H/.private-service/creds"; echo 'shared=1' > "$H/.private-service/shared"
+  chmod 644 "$H/.private-service/creds" "$H/.private-service/shared"
+  printf '%s\n' '~/.private-service' > "$D/secrets-extra-paths.txt"
+  run "$GOODIN" capture
+  newhome_for_restore
+  mkdir -p "$H/.private-service"; chmod 755 "$H/.private-service"
+  echo 'shared=1' > "$H/.private-service/shared"; chmod 644 "$H/.private-service/shared"
+  run "$PASS1\n" restore --yes --only secrets
+  check "Q1 restoring the bundle exits 0" rc_is 0
+  check "Q1 a new credential in an open folder is private (600)" mode_is "$H/.private-service/creds" "-rw-------"
+  check "Q1 an identical file that others could read is made private too" mode_is "$H/.private-service/shared" "-rw-------"
+  check "Q1 the folder that was already here is not changed" mode_is "$H/.private-service" "drwxr-xr-x"
+  check "Q1 the public key keeps its usual 644" mode_is "$H/.ssh/id_ed25519.pub" "-rw-r--r--"
+  run "$PASS1\n" restore --yes --only secrets
+  check "Q1 a second restore finds nothing to change" bash -c '[ "$(ls -d "$1"/restores/restore-* | wc -l | tr -d " ")" = 1 ]' _ "$S"
+  # fix_secret_permissions changed the .pub file after it was journaled; that is not an edit.
+  run "" undo --yes
+  check "Q1 undo exits 0" rc_is 0
+  check "Q1 undo keeps nothing it restored" out_has "0 kept"
+  check "Q1 undo removes the restored public key" absent "$H/.ssh/id_ed25519.pub"
+  check "Q1 and puts the identical file back as it was (644)" mode_is "$H/.private-service/shared" "-rw-r--r--"
+else
+  skip "Q1 needs macOS (hdiutil)"
+fi
+
+# --- Q2: a chmod since the restore counts as an edit ---------------------------
+undo_world q2
+run "" restore --yes --only dotfiles
+check "Q2 the restore replaced ~/.zshrc" file_has "$H/.zshrc" "EDITOR=vim"
+chmod 600 "$H/.zshrc"
+run "" undo --yes
+check "Q2 undo keeps a file whose permissions you changed" out_has "edited since the restore"
+check "Q2 its content is untouched" file_has "$H/.zshrc" "EDITOR=vim"
+check "Q2 and so are its permissions" mode_is "$H/.zshrc" "-rw-------"
+run "" undo --yes --force "$(run_id 1)"
+check "Q2 --force puts the old file back" file_has "$H/.zshrc" "old content"
+check "Q2 after saving your version" bash -c 'grep -qF "EDITOR=vim" "$1"/restores/*/undo-overwritten/.zshrc' _ "$S"
+
+# --- Q3: recapturing never writes through a link an earlier capture published ---
+sandbox q3; seed_home
+mkdir -p "$H/.config/nvim" "$SB/dotfiles/lua"
+echo 'linked = true' > "$SB/dotfiles/init.lua"; echo 'mod = 1' > "$SB/dotfiles/lua/mod.lua"
+ln -s "$SB/dotfiles/init.lua" "$H/.config/nvim/init.lua"; ln -s "$SB/dotfiles/lua" "$H/.config/nvim/lua"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "Q3 the first capture keeps them as links" bash -c '[ -L "$1/init.lua" ] && [ -L "$1/lua" ]' _ "$D/payload/config/nvim"
+before="$(snap "$SB/dotfiles")"
+rm "$H/.config/nvim/init.lua" "$H/.config/nvim/lua"; mkdir "$H/.config/nvim/lua"
+echo 'local = true' > "$H/.config/nvim/init.lua"; echo 'mod = 2' > "$H/.config/nvim/lua/mod.lua"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "Q3 the files the old links point to are unchanged" test "$before" = "$(snap "$SB/dotfiles")"
+check "Q3 the data folder now has the real file" bash -c '[ ! -L "$1" ] && grep -q "local = true" "$1"' _ "$D/payload/config/nvim/init.lua"
+check "Q3 and the real folder" bash -c '[ ! -L "$1" ] && grep -q "mod = 2" "$1/mod.lua"' _ "$D/payload/config/nvim/lua"
+check "Q3 the published folder verifies" bash -c 'cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1' _ "$D"
+
+# --- Q4: --diff hides a password stored in a plist on this Mac ------------------
+sandbox q4; seed_home
+mkdir -p "$H/.config/nvim"
+printf '<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n\t<key>theme</key>\n\t<string>dark</string>\n</dict>\n</plist>\n' > "$H/.config/nvim/settings.plist"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+newhome_for_restore
+mkdir -p "$H/.config/nvim"
+printf '<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n\t<key>Password</key>\n\t<string>Plist-Pass-4821x</string>\n</dict>\n</plist>\n' > "$H/.config/nvim/settings.plist"
+run "" restore --plan --diff
+check "Q4 the password in this Mac's plist is not printed" out_lacks "Plist-Pass-4821x"
+check "Q4 the diff says it is hidden" out_has "diff hidden"
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do

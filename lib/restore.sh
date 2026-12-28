@@ -96,6 +96,7 @@ N_SAME=0
 N_DEF=0
 N_SKIP=0   # files place_file left alone (a folder in the way, an unsafe name)
 KEEP_DIR_MODES=0   # 1 in the secrets phase: new folders keep the bundle's privacy
+BUNDLE_ROOT=""     # the opened bundle, while KEEP_DIR_MODES=1
 
 RUN_DIR=""
 BACKUP=""
@@ -171,9 +172,41 @@ same_content() {
 # no_wider_access SRC DEST -> 0 unless DEST lets group or others do something SRC did not.
 no_wider_access() {
   local s d
-  s="$(mode_of "$1")"; d="$(mode_of "$2")"
+  s="$(placed_mode "$1" "$2")"; d="$(mode_of "$2")"
   [ -n "$s" ] && [ -n "$d" ] || return 0
   [ $(( 8#$d & 8#077 & ~8#$s )) -eq 0 ]
+}
+
+# dir_deny DIR -> the group/other permission bits DIR keeps out (no x for them), as a number.
+dir_deny() {
+  local m d=0
+  m="$(mode_of "$1")"
+  if [ -n "$m" ]; then
+    [ $(( 8#$m & 8#010 )) -eq 0 ] && d=$(( d | 8#070 ))
+    [ $(( 8#$m & 8#001 )) -eq 0 ] && d=$(( d | 8#007 ))
+  fi
+  echo "$d"
+}
+
+# placed_mode SRC [DEST] -> the mode SRC is placed with at DEST. In the secrets phase a
+# file inside a folder that group or others could not enter was private on the old Mac
+# whatever its own mode. When the matching folder here is already there and open
+# (restore does not change a folder that exists), the file itself loses those bits.
+# A folder restore creates copies its counterpart's limits, so it keeps them out too.
+placed_mode() {
+  local m s d x deny=0 have=0
+  m="$(mode_of "$1")"
+  if [ "$KEEP_DIR_MODES" = "1" ] && [ -n "$m" ] && [ -n "$BUNDLE_ROOT" ] && [ -n "${2:-}" ]; then
+    s="$(dirname "$1")"; d="$(dirname "$2")"
+    while [ "${s#"$BUNDLE_ROOT"/}" != "$s" ]; do
+      x="$(dir_deny "$s")"; deny=$(( deny | x ))
+      if [ -d "$d" ] && [ ! -L "$d" ]; then have=$(( have | $(dir_deny "$d") ))
+      elif [ ! -e "$d" ] && [ ! -L "$d" ]; then have=$(( have | x )); fi
+      s="$(dirname "$s")"; d="$(dirname "$d")"
+    done
+    m="$(printf '%o' $(( 8#$m & ~(deny & ~have) )))"
+  fi
+  printf '%s' "$m"
 }
 
 # plan_detail SRC DEST -> "+N -M lines" for text files (never prints content).
@@ -211,8 +244,16 @@ mkdir_like() {
   fi
 }
 
+# keep_private SRC TMP DEST -> give the copy SRC's placed mode at DEST (see placed_mode).
+keep_private() {
+  [ -L "$2" ] && return 0
+  local m
+  m="$(placed_mode "$1" "$3")"
+  [ -z "$m" ] || [ "$m" = "$(mode_of "$2")" ] || chmod "$m" "$2" 2>>"$LOG"
+}
+
 place_file() {
-  local src="$1" dest="$2" kind b tmp sha rel
+  local src="$1" dest="$2" kind b tmp sha rel mode
   case "$dest" in *"$TAB"*|*"$NL"*) warn "skipping a path that contains a tab or newline: $dest"; N_SKIP=$((N_SKIP + 1)); return 0 ;; esac
   if [ -d "$dest" ] && [ ! -L "$dest" ]; then
     warn "cannot place $(tilde "$dest"): a folder is in the way"
@@ -231,7 +272,7 @@ place_file() {
     if [ "$kind" = "NEW" ]; then N_NEW=$((N_NEW + 1)); else N_CHG=$((N_CHG + 1)); fi
     if [ "$DIFF" = "1" ] && [ "$kind" = "CHG" ] && [ -f "$src" ] && [ -f "$dest" ] \
        && grep -qI . "$src" 2>/dev/null; then
-      if file_has_secret "$src" || file_has_secret "$dest"; then
+      if file_has_secret "$src" || file_has_secret "$dest" || plist_has_secret "$src" || plist_has_secret "$dest"; then
         printf '       (diff hidden: one side looks like it holds a credential)\n'
       else
         diff -u "$dest" "$src" 2>/dev/null | sed -n '3,60p' | sed 's/^/       /'
@@ -257,17 +298,19 @@ place_file() {
     return 1
   fi
   tmp="$dest.migrate-tmp.$$"
-  if cp -pP "$src" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
+  if cp -pP "$src" "$tmp" 2>>"$LOG" && keep_private "$src" "$tmp" "$dest" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
     sha="$(sha256_of "$dest")"
+    # The mode it ends with is recorded too, so undo can tell a later chmod from no change.
+    if [ -L "$dest" ]; then mode=""; else mode="$(mode_of "$dest")"; fi
     if [ "$kind" = "NEW" ]; then
-      if ! journal_add "NEW$TAB$sha$TAB$dest"; then
+      if ! journal_add "NEW$TAB$sha$TAB$dest$TAB$TAB$mode"; then
         rm -f "$dest" 2>>"$LOG"
         journal_broken "$(tilde "$dest")"
         return 1
       fi
       N_NEW=$((N_NEW + 1))
     else
-      if ! journal_add "CHG$TAB$sha$TAB$dest$TAB$rel"; then
+      if ! journal_add "CHG$TAB$sha$TAB$dest$TAB$rel$TAB$mode"; then
         if cp -pP "$b" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
           journal_broken "$(tilde "$dest")"
         else
@@ -734,6 +777,25 @@ phase_toolchains() {
 # ----------------------------------------------------------------------------
 # PHASE: secrets (open the encrypted bundle privately, restore, fix permissions)
 # ----------------------------------------------------------------------------
+# journal_final_modes -> a MOD row for every file of this run whose mode changed after it
+# was journaled (fix_secret_permissions), so undo does not take it for your own chmod.
+journal_final_modes() {
+  [ -n "$JOURNAL" ] && [ -f "$JOURNAL" ] || return 0
+  local dest m now
+  while IFS="$TAB" read -r dest m; do
+    [ -n "$dest" ] && [ "$m" != "-" ] && [ -f "$dest" ] && [ ! -L "$dest" ] || continue
+    now="$(mode_of "$dest")"
+    [ -z "$now" ] || [ "$now" = "$m" ] && continue
+    if ! journal_add "MOD$TAB$now$TAB$dest"; then
+      warn "could not record the new permissions of $(tilde "$dest") in the undo journal; undo will keep that file unless you use --force"
+      return 1
+    fi
+  done < <(awk -F'\t' '
+    ($1 == "NEW" || $1 == "CHG") { if (!($3 in m)) o[++n] = $3; m[$3] = ($5 == "" ? "-" : $5) }
+    $1 == "MOD" { m[$3] = $2 }
+    END { for (i = 1; i <= n; i++) printf "%s\t%s\n", o[i], m[o[i]] }' "$JOURNAL")
+}
+
 fix_secret_permissions() {
   if [ -d "$HOME/.ssh" ]; then
     chmod 700 "$HOME/.ssh"
@@ -831,7 +893,7 @@ phase_secrets() {
   fi
   log "  Bundle opened. Restoring secret material into your home folder..."
   ensure_private_dir "$HOME/.ssh"
-  KEEP_DIR_MODES=1
+  KEEP_DIR_MODES=1; BUNDLE_ROOT="$mnt"
   for item in "$mnt"/.[!.]* "$mnt"/*; do
     [ -e "$item" ] || [ -L "$item" ] || continue
     is_junk_name "$(basename "$item")" && continue
@@ -841,12 +903,13 @@ phase_secrets() {
       place "$item" "$HOME/$(basename "$item")"
     fi
   done
-  KEEP_DIR_MODES=0
+  KEEP_DIR_MODES=0; BUNDLE_ROOT=""
   restore_withheld_prefs "$mnt/.migration-machine/withheld/manifest"
 
   detach_bundle "$mnt" || warn "could not detach the bundle; it will be retried on exit"
   log "  Fixing permissions..."
   fix_secret_permissions
+  journal_final_modes
   if [ "$N_SKIP" -gt "$skips_before" ]; then
     fail "$((N_SKIP - skips_before)) secret item(s) were skipped (see the warnings above), so the secrets step is NOT marked as done. Fix the cause and run: migrate restore --only secrets"
   elif [ "$N_ERROR" -eq "$errs_before" ]; then

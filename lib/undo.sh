@@ -160,9 +160,9 @@ same_mode() {
   [ "$(mode_of "$1")" = "$(mode_of "$2")" ]
 }
 
-# undo_file ORIGIN LAST-SHA DEST REL
+# undo_file ORIGIN LAST-SHA DEST REL [LAST-MODE]
 undo_file() {
-  local origin="$1" lsha="$2" dest="$3" rel="$4"
+  local origin="$1" lsha="$2" dest="$3" rel="$4" lmode="${5:-}"
   local cur="" b="" osha="" edited=0 verb tmp proj="" src="$dest"
   case "$dest" in
     "$HOME"/*) ;;
@@ -195,6 +195,8 @@ undo_file() {
   if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ] && same_mode "$src" "$b"; then N_SAME=$((N_SAME + 1)); return; fi
 
   [ -n "$cur" ] && [ "$cur" != "$lsha" ] && edited=1
+  # A chmod since the restore is an edit too (same bytes, other permissions).
+  if [ -n "$cur" ] && [ -n "$lmode" ] && [ ! -L "$src" ] && [ "$(mode_of "$src")" != "$lmode" ]; then edited=1; fi
   if [ "$edited" = "1" ] && [ "$FORCE" != "1" ]; then
     say "KEEP" "$(tilde "$dest")" "(edited since the restore; --force to replace it, your version is saved first)"
     N_KEPT=$((N_KEPT + 1)); return
@@ -341,16 +343,19 @@ process_run() {
 
   # One line per file, newest change first: the first journal row of a file says what it
   # was before the restore, the last row says what the restore left behind.
-  while IFS="$TAB" read -r origin lsha dest rel; do
+  # The mode column is "-" when the journal has none (a link, or an older journal).
+  while IFS="$TAB" read -r origin lsha lmode dest rel; do
     [ -n "$dest" ] || continue
-    undo_file "$origin" "$lsha" "$dest" "$rel"
+    [ "$lmode" = "-" ] && lmode=""
+    undo_file "$origin" "$lsha" "$dest" "$rel" "$lmode"
   done <<EOF
 $(awk -F'\t' '$1 == "NEW" || $1 == "CHG" {
     d = $3
     if (!(d in first)) { first[d] = $1; relp[d] = $4; order[++n] = d }
-    last[d] = $2
+    last[d] = $2; lmode[d] = $5
   }
-  END { for (i = n; i >= 1; i--) printf "%s\t%s\t%s\t%s\n", first[order[i]], last[order[i]], order[i], relp[order[i]] }' "$journal")
+  $1 == "MOD" { lmode[$3] = $2 }
+  END { for (i = n; i >= 1; i--) printf "%s\t%s\t%s\t%s\t%s\n", first[order[i]], last[order[i]], (lmode[order[i]] == "" ? "-" : lmode[order[i]]), order[i], relp[order[i]] }' "$journal")
 EOF
 
   while IFS="$TAB" read -r kind domain had; do

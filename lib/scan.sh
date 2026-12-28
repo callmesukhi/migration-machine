@@ -35,8 +35,10 @@ list_files_with_secrets() {
 
 # plist_has_secret FILE -> 0 when a (possibly binary) plist holds a credential.
 plist_has_secret() {
-  has_cmd plutil || return 1
-  plutil -convert xml1 -o - "$1" 2>/dev/null | tr '\n\t' '  ' \
+  [ -f "$1" ] || return 1
+  # Without plutil (or for a file it cannot read) an XML plist is still plain text.
+  { if has_cmd plutil; then plutil -convert xml1 -o - "$1" || cat "$1"; else cat "$1"; fi; } 2>/dev/null \
+    | tr '\n\t' '  ' \
     | grep -qEIi -e "$SECRET_ERE|$SECRET_ASSIGN_ERE|<key>[^<]*(token|secret|password|api_?key)[^<]*</key>[[:space:]]*<string>[^<]{8,}</string>"
 }
 

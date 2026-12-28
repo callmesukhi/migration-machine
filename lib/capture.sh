@@ -899,6 +899,20 @@ retire_earlier_bundle() {
   return 1
 }
 
+# unlink_published STAGED DEST -> remove each link in DEST, left by an earlier capture,
+# that sits where STAGED has a file or folder now. cp writes through a link it finds in
+# the way, so it would change whatever the link points to (a dotfile on this Mac).
+# find lists a folder before what is in it, so a linked folder goes before anything is
+# looked up through it.
+unlink_published() {
+  local src="$1" dst="$2" p
+  if [ -L "$dst" ]; then rm -f "$dst" 2>>"$LOG" && mkdir -p "$dst" 2>>"$LOG" || return 1; fi
+  while IFS= read -r -d '' p; do
+    p="$dst/${p#"$src"/}"
+    if [ -L "$p" ]; then rm -f "$p" 2>>"$LOG" || return 1; fi
+  done < <(find "$src" -mindepth 1 -print0 2>/dev/null)
+}
+
 publish() {
   section "Publishing to the data folder"
   local rel marker="$BASE/.capture-in-progress" rc=0
@@ -922,6 +936,8 @@ publish() {
   if [ -n "$(drop_odd_names "$BASE/payload" "$BASE/manifest")" ]; then
     warn "removed files whose name contains a line break or a tab that an earlier capture left in $BASE"
   fi
+  unlink_published "$S_PAYLOAD" "$BASE/payload" || rc=1
+  unlink_published "$S_MANIFEST" "$BASE/manifest" || rc=1
   cp -pRf "$S_PAYLOAD"/. "$BASE/payload"/ 2>>"$LOG" || rc=1
   cp -pRf "$S_MANIFEST"/. "$BASE/manifest"/ 2>>"$LOG" || rc=1
   if [ -f "$STAGE/secrets.dmg" ]; then
