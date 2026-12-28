@@ -127,6 +127,18 @@ All notable changes to this project are documented here. The format is based on
   differs; the change is journaled and undo puts the old permissions back.
 - Retrying undo (`undo --force RUN_ID`) no longer replays preference rollbacks that
   already succeeded, so it cannot delete settings an app wrote in between.
+- A credential file inside a read-only folder (capture copies folder modes) stayed in
+  the plaintext copy while capture reported it withheld. Capture now opens the folder
+  to take the file out, checks that it is gone, and publishes nothing if it is not.
+  A read-only staging copy is also removed on exit, and a withheld file left in plaintext
+  by an earlier capture is removed from a read-only folder too.
+- The secrets restore created folders with the default umask, so a folder that was
+  private on the old Mac (700) came back as 755. Folders it creates now keep the
+  bundle's limits for group and others (never looser than the umask).
+- The secrets receipt now records the sha256 of the bundle it restored. The shipped
+  manifests validate with `steps/secrets.sh --check` and `doctor` compares the receipt
+  with the bundle in the data folder, so a newer capture, or another data folder, is no
+  longer taken as already restored.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

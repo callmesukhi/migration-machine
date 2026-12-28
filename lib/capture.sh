@@ -569,8 +569,27 @@ is_exempt() {
   return 1
 }
 
+# take_out FILE [DEST] -> move FILE to DEST, or delete it, even inside a read-only
+# folder: copy_dir and publish keep folder modes, so a read-only config folder is
+# read-only in staging and in the data folder too. The folder's mode is put back
+# afterwards, and a locked file (cp -p copies the flag) is unlocked first.
+# Returns 0 only when FILE is really gone.
+take_out() {
+  local f="$1" dest="${2:-}" dir mode=""
+  dir="$(dirname "$f")"
+  if [ -d "$dir" ] && [ ! -w "$dir" ]; then mode="$(mode_of "$dir")"; chmod u+w "$dir" 2>>"$LOG"; fi
+  chflags nouchg "$f" 2>/dev/null
+  if [ -n "$dest" ]; then
+    mkdir -p "$(dirname "$dest")" && mv -f "$f" "$dest" 2>>"$LOG"
+  else
+    rm -f "$f" 2>>"$LOG"
+  fi
+  [ -n "$mode" ] && chmod "$mode" "$dir" 2>>"$LOG"
+  ! { [ -e "$f" ] || [ -L "$f" ]; }
+}
+
 withhold_file() {
-  local f="$1" rel origin dest
+  local f="$1" rel origin dest target=""
   rel="${f#"$STAGE"/}"
   if is_exempt "$rel"; then
     warn "$rel looks like it contains a credential, but it is a package list so it was kept. Please review it."
@@ -581,20 +600,24 @@ withhold_file() {
     "$HOME"/*) dest="$S_SECRETS/${origin#"$HOME"/}"; origin="~/${origin#"$HOME"/}" ;;
     *)         dest="$S_SECRETS/.migration-machine/withheld/$rel"; origin="$rel" ;;
   esac
-  if [ "$CAPTURE_SECRETS" = "1" ]; then
-    mkdir -p "$(dirname "$dest")" && mv -f "$f" "$dest"
-  else
-    rm -f "$f"
+  # copy_dir keeps a folder's modes, so the staged copy of a read-only folder is
+  # read-only too; take_out opens it for the move.
+  [ "$CAPTURE_SECRETS" = "1" ] && target="$dest"
+  if ! take_out "$f" "$target"; then
+    fail "could not take $origin out of the plaintext copy (see $LOG); it holds a credential, so nothing will be published"
+    return 1
   fi
   printf '%s\t%s\n' "$rel" "$origin" >> "$WITHHELD"
   N_WITHHELD=$((N_WITHHELD + 1))
   N_FILES=$((N_FILES - 1))
 }
 
+# scan_and_withhold -> 1 when a flagged file is still in the plaintext staging copy;
+# the caller must not publish it.
 scan_and_withhold() {
   [ "$CAPTURE_SCAN" = "1" ] || { log "Credential scan disabled (CAPTURE_SCAN=0)"; return 0; }
   section "Credential scan"
-  local f flagged="$STAGE/flagged.txt"
+  local f flagged="$STAGE/flagged.txt" stuck=0
   list_credential_files "$S_PAYLOAD" "$S_MANIFEST" > "$flagged"
 
   if [ ! -s "$flagged" ]; then
@@ -602,7 +625,8 @@ scan_and_withhold() {
     return 0
   fi
   while IFS= read -r f; do
-    [ -n "$f" ] && withhold_file "$f"
+    [ -n "$f" ] || continue
+    withhold_file "$f" || stuck=$((stuck + 1))
   done < "$flagged"
   if [ "$N_WITHHELD" -gt 0 ]; then
     if [ "$CAPTURE_SECRETS" = "1" ]; then
@@ -615,6 +639,7 @@ scan_and_withhold() {
     done < "$WITHHELD"
     hint "         (restore puts them back from the bundle; with the bundle off they stay on this Mac)"
   fi
+  [ "$stuck" -eq 0 ]
 }
 
 # ----------------------------------------------------------------------------
@@ -772,7 +797,11 @@ publish() {
 
   # A file that is now withheld must not linger in plaintext from an older capture.
   while IFS="$(printf '\t')" read -r rel _; do
-    [ -n "$rel" ] && rm -f "$BASE/$rel"
+    [ -n "$rel" ] || continue
+    if ! take_out "$BASE/$rel"; then
+      fail "could not remove the plaintext $rel that an earlier capture left in $BASE; it holds a credential"
+      rc=1
+    fi
   done < "$WITHHELD"
 
   cp -pRf "$S_PAYLOAD"/. "$BASE/payload"/ 2>>"$LOG" || rc=1
@@ -839,7 +868,13 @@ main() {
   [ "$CAPTURE_BROWSER" = "1" ] && capture_browser
   [ "$CAPTURE_SECRETS" = "1" ] && capture_secrets
 
-  scan_and_withhold
+  if ! scan_and_withhold; then
+    section "Summary"
+    log "Nothing was published to $BASE: a file that holds a credential could not be kept out of the plaintext copy. Fix the cause above and run capture again."
+    log "Full log:    $LOG"
+    finish_code
+    exit $?
+  fi
   [ "$CAPTURE_SECRETS" = "1" ] && build_bundle
   report_coverage
 

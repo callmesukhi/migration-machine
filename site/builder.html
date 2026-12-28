@@ -158,7 +158,7 @@
   var CATALOG = [
     { id: "xcode-clt", title: "Xcode Command Line Tools", sub: "git and python3, which every later step relies on.", run: "steps/xcode-clt.sh", val: "/usr/bin/xcode-select -p >/dev/null 2>&1", req: true, tags: ["sudo", "net"], t: 240 },
     { id: "package-manager", title: "Package manager", sub: "Installs Homebrew or MacPorts if it is missing.", run: "steps/package-manager.sh", val: null, req: true, tags: ["sudo", "net"], t: 90 },
-    { id: "secrets", title: "SSH & GPG keys", sub: "Mounts the encrypted bundle; asks for the passphrase once.", run: "steps/secrets.sh", val: 'test -f "${MIGRATE_STATE_DIR:-$HOME/.migration-machine-state}/receipts/secrets"', req: false, tags: ["pw"], t: 15 },
+    { id: "secrets", title: "SSH & GPG keys", sub: "Mounts the encrypted bundle; asks for the passphrase once.", run: "steps/secrets.sh", val: '/bin/bash "$MIGRATE_ROOT/steps/secrets.sh" --check', req: false, tags: ["pw"], t: 15 },
     { id: "packages", title: "Packages & apps", sub: "brew bundle from your captured Brewfile.", run: "steps/packages.sh", val: "", req: false, tags: ["net"], t: 600 },
     { id: "dotfiles", title: "Dotfiles", sub: "Clones your repo and runs its installer.", run: "steps/dotfiles.sh", val: "test -e $HOME/.config/dotfiles", req: false, tags: ["net"], t: 20 },
     { id: "macos-defaults", title: "macOS system settings", sub: "Re-applies captured defaults (Dock, Finder, keyboard).", run: "steps/macos-defaults.sh", val: "", req: false, tags: [], t: 10 },

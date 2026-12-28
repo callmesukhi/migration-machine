@@ -34,6 +34,7 @@ exists() { [ -e "$1" ] || [ -L "$1" ]; }
 absent() { ! exists "$1"; }
 mode_is() { [ "$(ls -ld "$1" | cut -c1-10)" = "$2" ]; }
 file_has() { grep -qF -- "$2" "$1" 2>/dev/null; }
+sha_of() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$1"; else sha256sum < "$1"; fi | awk '{print $1}'; }
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/mmlife.XXXXXX")" || exit 1
 trap 'rm -rf "$T"' EXIT
@@ -680,7 +681,7 @@ check "D5 a different key repeat rate is a warning" out_has "keyboard repeat rat
 mkdir -p "$D/secrets"; : > "$D/secrets/secrets.dmg"
 run "" doctor
 check "D6 a captured bundle that was never restored is a warning" out_has "has not been restored"
-mkdir -p "$S/receipts"; echo "2026-01-01T00:00:00 secrets" > "$S/receipts/secrets"
+mkdir -p "$S/receipts"; printf '2026-01-01T00:00:00 %s restored from %s\n' "$(sha_of "$D/secrets/secrets.dmg")" "$D/secrets/secrets.dmg" > "$S/receipts/secrets"
 run "" doctor
 check "D6 with the receipt present it is confirmed" out_has "the encrypted bundle was restored on this Mac"
 
@@ -1072,11 +1073,85 @@ else
   skip "G3 needs macOS (plutil)"
 fi
 
+printf '\n== review follow-ups, round 3 ==\n'
+
+# --- H1: a credential inside a read-only folder is still kept out of plaintext --
+sandbox h1; seed_home
+mkdir -p "$H/.config/nvim"
+printf 'vim.g.token = "%s"\n' "$FAKE_TOKEN" > "$H/.config/nvim/init.lua"
+chmod 555 "$H/.config/nvim"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+check "H1 capture names the withheld file" out_has "~/.config/nvim/init.lua"
+check "H1 the token is not in the data folder" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "H1 the folder keeps its read-only mode" mode_is "$D/payload/config/nvim" "dr-xr-xr-x"
+check "H1 no staging folder is left behind" bash -c 'ls "$1"/migcap.* >/dev/null 2>&1 && exit 1 || exit 0' _ "$TM"
+chmod -R u+w "$SB"
+
+# --- H1: a credential that still cannot be taken out stops the capture ---------
+sandbox h1b; seed_home; seed_token
+mkdir -p "$SB/xbin"
+cat > "$SB/xbin/rm" <<'EOF'
+#!/bin/sh
+for a in "$@"; do case "$a" in */migcap.*/payload/*/.zprofile) exit 1 ;; esac; done
+exec /bin/rm "$@"
+EOF
+chmod +x "$SB/xbin/rm"
+XENV=(CAPTURE_SECRETS=0 PATH="$SB/xbin:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" capture
+check "H1 a credential left in plaintext fails the capture (exit 1)" rc_is 1
+check "H1 it says which file and why" out_has "could not take ~/.zprofile out of the plaintext copy"
+check "H1 nothing was published" absent "$D/SHA256SUMS"
+check "H1 the token never reached the data folder" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "H1 the plaintext staging copy is removed" bash -c 'ls "$1"/migcap.* >/dev/null 2>&1 && exit 1 || exit 0' _ "$TM"
+
+# --- H3: a receipt for one bundle does not vouch for another -------------------
+fresh_capture h3
+mkdir -p "$D/secrets"; echo 'bundle one' > "$D/secrets/secrets.dmg"; reseal
+mkdir -p "$S/receipts"
+printf '2026-01-01T00:00:00 %s restored from %s\n' "$(sha_of "$D/secrets/secrets.dmg")" "$D/secrets/secrets.dmg" > "$S/receipts/secrets"
+XENV=()
+run "" provision -m example-homebrew --only secrets --dry-run --ui cli
+check "H3 the bundle that was restored counts as done" out_has "Already set"
+run "" doctor
+check "H3 doctor confirms it" out_has "the encrypted bundle was restored on this Mac"
+echo 'bundle two' > "$D/secrets/secrets.dmg"; reseal
+run "" provision -m example-homebrew --only secrets --dry-run --ui cli
+check "H3 a newer bundle is not taken as restored" out_has "Would run"
+check "H3 and is not reported as already set" out_lacks "Already set"
+run "" doctor
+check "H3 doctor says this bundle has not been restored" out_has "is for a different encrypted bundle"
+printf '2026-01-01T00:00:00 restored from %s\n' "$D/secrets/secrets.dmg" > "$S/receipts/secrets"
+run "" provision -m example-homebrew --only secrets --dry-run --ui cli
+check "H3 a receipt without a digest does not count" out_has "Would run"
+
+if [ "$MAC" = 1 ]; then
+  # --- H2: a private folder in the bundle is not restored world-readable -------
+  sandbox h2; seed_home
+  mkdir -p "$H/.private-service/team"
+  echo 'api_key=abc' > "$H/.private-service/creds"; chmod 644 "$H/.private-service/creds"
+  echo 'notes' > "$H/.private-service/team/notes"
+  chmod 750 "$H/.private-service/team"; chmod 700 "$H/.private-service"
+  printf '%s\n' '~/.private-service' > "$D/secrets-extra-paths.txt"
+  run "$GOODIN" capture
+  newhome_for_restore
+  H2_UMASK="$(umask)"; umask 022
+  run "$PASS1\n" restore --yes --only secrets
+  umask "$H2_UMASK"
+  check "H2 restoring the bundle exits 0" rc_is 0
+  check "H2 a private folder stays private (700)" mode_is "$H/.private-service" "drwx------"
+  check "H2 a group-only folder keeps its limits (750)" mode_is "$H/.private-service/team" "drwxr-x---"
+  check "H2 the credential is restored" file_has "$H/.private-service/creds" "api_key"
+  check "H2 the receipt names the bundle it restored" \
+    bash -c '[ "$(awk "NR == 1 { print \$2 }" "$1")" = "$2" ]' _ "$S/receipts/secrets" "$(sha_of "$D/secrets/secrets.dmg")"
+else
+  skip "H2 needs macOS (hdiutil)"
+fi
+
 printf '\n== manifests ==\n'
+check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do
-  check "M1 $m looks for the receipt in the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/manifests/$m.json"
-  check "M1 $m validates secrets by receipt, not by ~/.ssh/id_*" \
-    grep -qF 'receipts/secrets' "$REPO/manifests/$m.json"
+  check "M1 $m validates secrets against the bundle it restored" grep -qF 'steps/secrets.sh\" --check' "$REPO/manifests/$m.json"
+  check "M1 $m does not validate secrets by ~/.ssh/id_*" bash -c '! grep -qF ".ssh/id_" "$1"' _ "$REPO/manifests/$m.json"
   check "M1 $m lists the toolchains step" grep -qF '"steps/toolchains.sh"' "$REPO/manifests/$m.json"
 done
 

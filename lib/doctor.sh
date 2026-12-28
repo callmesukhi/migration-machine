@@ -171,7 +171,8 @@ doctor_secrets() {
   local dmg="$SECRETS_DIR/secrets.dmg" f p bad=0 n=0
 
   if [ -f "$dmg" ]; then
-    if receipt_has secrets; then check_pass "the encrypted bundle was restored on this Mac ($(cut -d' ' -f1 "$(receipt_dir)/secrets"))"
+    if secrets_receipt_matches "$dmg"; then check_pass "the encrypted bundle was restored on this Mac ($(cut -d' ' -f1 "$(receipt_dir)/secrets"))"
+    elif receipt_has secrets; then check_warn "this Mac's secrets receipt ($(cut -d' ' -f1 "$(receipt_dir)/secrets")) is for a different encrypted bundle than the one in this data folder, so this one has not been restored. Run: migrate restore --only secrets"
     else check_warn "an encrypted secrets bundle was captured but has not been restored. Run: migrate restore --only secrets"; fi
   else
     check_info "no encrypted secrets bundle in the data folder"

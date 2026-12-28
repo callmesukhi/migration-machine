@@ -32,7 +32,7 @@
       "title": "SSH & GPG keys",
       "subtitle": "Restore from the encrypted bundle",
       "run": "steps/secrets.sh",
-      "validation": "test -f \"${MIGRATE_STATE_DIR:-$HOME/.migration-machine-state}/receipts/secrets\"",
+      "validation": "/bin/bash \"$MIGRATE_ROOT/steps/secrets.sh\" --check",
       "required": false
     },
     {

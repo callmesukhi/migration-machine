@@ -73,13 +73,13 @@ The run exits `0` when everything worked, `1` when a required step failed, `2` w
 
 ## Writing a good `validation`
 
-A validation must prove the step did its job, not that something similar exists. The shipped secrets step used to check for `~/.ssh/id_*`, so a Mac that already had an unrelated key looked "already set" and the encrypted bundle was never restored. It now checks for a receipt that only a successful restore writes:
+A validation must prove the step did its job, not that something similar exists. The shipped secrets step used to check for `~/.ssh/id_*`, so a Mac that already had an unrelated key looked "already set" and the encrypted bundle was never restored. It now asks the step itself, which compares the bundle in the data folder with the receipt that only a successful restore writes:
 
 ```json
-"validation": "test -f \"${MIGRATE_STATE_DIR:-$HOME/.migration-machine-state}/receipts/secrets\""
+"validation": "/bin/bash \"$MIGRATE_ROOT/steps/secrets.sh\" --check"
 ```
 
-Receipts live in `~/.migration-machine-state/receipts/`, on this Mac and never in the data folder. `migrate undo` clears the receipt of a run it rolls back, so a validation based on it stops claiming the work is done.
+The receipt records the sha256 of the bundle it restored, so restoring one bundle does not make a later capture (or another data folder) look already done. Receipts live in `~/.migration-machine-state/receipts/`, on this Mac and never in the data folder. `migrate undo` clears the receipt of a run it rolls back, so a validation based on it stops claiming the work is done. A validation runs with `MIGRATE_ROOT`, `MIGRATION_DATA` and the manifest's `CFG_*` values in its environment.
 
 ## Shipped steps
 

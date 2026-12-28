@@ -136,7 +136,13 @@ cleanup_all() {
     eject_image "$d"
   done
   for d in "${_CLEAN_DIRS[@]}"; do
-    [ -n "$d" ] && [ -e "$d" ] && rm -rf "$d"
+    [ -n "$d" ] && [ -e "$d" ] || continue
+    rm -rf "$d" 2>/dev/null && continue
+    # A read-only folder (copied with its modes) or a locked file blocks rm -rf,
+    # and this may be a plaintext staging copy, so unlock it and try again.
+    chflags -R nouchg "$d" 2>/dev/null
+    chmod -R u+w "$d" 2>/dev/null
+    rm -rf "$d"
   done
 }
 
@@ -315,6 +321,16 @@ receipt_write() {
 
 receipt_has() { [ -f "$(receipt_dir)/$1" ]; }
 
+# The secrets receipt reads "DATE SHA256 restored from PATH": it names the bundle it
+# came from, so restoring one bundle never vouches for a different one captured
+# later. secrets_receipt_matches DMG -> 0 when DMG is the bundle restored here.
+# (steps/secrets.sh --check makes the same comparison for manifest validations.)
+secrets_receipt_matches() {
+  local r; r="$(receipt_dir)/secrets"
+  [ -f "$r" ] && [ -f "$1" ] || return 1
+  [ "$(awk 'NR == 1 { print $2 }' "$r")" = "$(sha256_of "$1")" ]
+}
+
 # ----------------------------------------------------------------------------
 # Small helpers
 # ----------------------------------------------------------------------------
@@ -323,6 +339,14 @@ NL="
 "
 
 has_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+# mode_of PATH -> its permission bits in octal, e.g. 700.
+mode_of() {
+  case "$(uname)" in
+    Darwin|*BSD) stat -f '%Lp' "$1" 2>/dev/null ;;
+    *)           stat -c '%a' "$1" 2>/dev/null ;;
+  esac
+}
 
 # same_exec A B -> 0 when A and B agree on being executable for this user. A symlink
 # has no mode of its own, so a pair with a symlink in it always agrees.

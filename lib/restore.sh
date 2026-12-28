@@ -95,6 +95,7 @@ N_CHG=0
 N_SAME=0
 N_DEF=0
 N_SKIP=0   # files place_file left alone (a folder in the way, an unsafe name)
+KEEP_DIR_MODES=0   # 1 in the secrets phase: new folders keep the bundle's privacy
 
 RUN_DIR=""
 BACKUP=""
@@ -155,6 +156,30 @@ plan_detail() {
   printf '(+%s -%s lines)' "$adds" "$dels"
 }
 
+# make_parent SRC DEST -> create DEST's missing parent folders. In the secrets phase
+# SRC sits at the same depth below the opened bundle as DEST does below the home
+# folder, so each new folder copies its counterpart's limits for group and others:
+# a folder that was private on the old Mac is not created world-readable here.
+make_parent() {
+  if [ "$KEEP_DIR_MODES" = "1" ]; then mkdir_like "$(dirname "$1")" "$(dirname "$2")"
+  else mkdir -p "$(dirname "$2")"; fi
+}
+
+# mkdir_like SRC_DIR DEST_DIR -> mkdir -p, where each folder it creates gets
+# rwx for the owner plus SRC's group/other bits, never more than the umask allows.
+mkdir_like() {
+  local s="$1" d="$2" m um
+  if [ -e "$d" ] || [ -L "$d" ]; then return 0; fi
+  mkdir_like "$(dirname "$s")" "$(dirname "$d")" || return 1
+  mkdir -m 700 "$d" || return 1
+  um="$(umask)"
+  if [ -d "$s" ] && m="$(mode_of "$s")" && [ -n "$m" ]; then
+    chmod "$(printf '%o' $(( 8#700 | (8#$m & 8#077 & ~8#$um) )))" "$d"
+  else
+    chmod "$(printf '%o' $(( 8#777 & ~8#$um )))" "$d"
+  fi
+}
+
 place_file() {
   local src="$1" dest="$2" kind b tmp sha rel
   case "$dest" in *"$TAB"*|*"$NL"*) warn "skipping a path that contains a tab or newline: $dest"; N_SKIP=$((N_SKIP + 1)); return 0 ;; esac
@@ -195,7 +220,7 @@ place_file() {
       fi
     fi
   fi
-  if ! mkdir -p "$(dirname "$dest")" 2>>"$LOG"; then
+  if ! make_parent "$src" "$dest" 2>>"$LOG"; then
     fail "could not create the folder for $(tilde "$dest")"
     return 1
   fi
@@ -734,6 +759,7 @@ phase_secrets() {
   fi
   log "  Bundle opened. Restoring secret material into your home folder..."
   ensure_private_dir "$HOME/.ssh"
+  KEEP_DIR_MODES=1
   for item in "$mnt"/.[!.]* "$mnt"/*; do
     [ -e "$item" ] || [ -L "$item" ] || continue
     is_junk_name "$(basename "$item")" && continue
@@ -743,6 +769,7 @@ phase_secrets() {
       place "$item" "$HOME/$(basename "$item")"
     fi
   done
+  KEEP_DIR_MODES=0
   restore_withheld_prefs "$mnt/.migration-machine/withheld/manifest"
 
   detach_bundle "$mnt" || warn "could not detach the bundle; it will be retried on exit"
@@ -751,7 +778,7 @@ phase_secrets() {
   if [ "$N_SKIP" -gt "$skips_before" ]; then
     fail "$((N_SKIP - skips_before)) secret item(s) were skipped (see the warnings above), so the secrets step is NOT marked as done. Fix the cause and run: migrate restore --only secrets"
   elif [ "$N_ERROR" -eq "$errs_before" ]; then
-    receipt_write secrets "restored from $dmg"
+    receipt_write secrets "$(sha256_of "$dmg") restored from $dmg"
     [ -n "$JOURNAL" ] && printf 'REC\tsecrets\n' >> "$JOURNAL"
     log "  Secrets restored. Verify with: ssh-add -l   and   gpg --list-secret-keys"
   else
