@@ -411,11 +411,13 @@ bundle_state() {
   case "$s" in ok|failed) printf '%s\n' "$s" ;; *) printf 'none\n' ;; esac
 }
 
-# bundle_failed_reason MANIFEST_DIR -> one sentence for a capture whose bundle failed.
+# bundle_failed_reason MANIFEST_DIR [DMG] -> one sentence for a capture whose bundle
+# failed. A DMG that is there anyway was left by an earlier capture and is not used.
 bundle_failed_reason() {
-  local n
+  local n old=""
   n="$(sed -n 's/^  secret files: *\([0-9][0-9]*\) (encrypted bundle: failed).*/\1/p' "$1/capture-report.txt" 2>/dev/null | head -1)"
-  printf 'the capture could not build the encrypted secrets bundle, so the %s secret file(s) it found (keys, and credential files kept out of plaintext) are NOT in this data folder. Re-run capture on the old Mac (manifest/capture-report.txt says what failed) and copy the data folder again.\n' "${n:-?}"
+  [ -n "${2:-}" ] && [ -e "$2" ] && old=" The secrets.dmg in it was left by an earlier capture, so it is not used."
+  printf 'the capture could not build the encrypted secrets bundle, so the %s secret file(s) it found (keys, and credential files kept out of plaintext) are NOT in this data folder.%s Re-run capture on the old Mac (manifest/capture-report.txt says what failed) and copy the data folder again.\n' "${n:-?}" "$old"
 }
 
 # The secrets receipt reads "DATE SHA256 restored from PATH": it names the bundle it

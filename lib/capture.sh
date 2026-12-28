@@ -810,6 +810,27 @@ report_coverage() {
 # ----------------------------------------------------------------------------
 # PUBLISH: staging -> data folder, only after everything above is done
 # ----------------------------------------------------------------------------
+# A data folder holds one capture. When this capture made no bundle (it failed, there
+# were no secret files, or the bundle was turned off), a bundle an earlier capture left
+# must not stay behind: it would be checksummed and restored as if it were this one's,
+# with older keys and preferences. It is moved to this Mac's state folder, not deleted.
+retire_earlier_bundle() {
+  local d to
+  d="$(state_dir)/earlier-bundles"
+  if ! { ensure_private_state && mkdir -p "$d" && chmod 700 "$d"; }; then
+    fail "could not create $d to move an earlier capture's secrets bundle out of the data folder"
+    return 1
+  fi
+  to="$d/secrets-$(date '+%Y%m%d-%H%M%S').dmg"
+  [ -e "$to" ] && to="${to%.dmg}-$$.dmg"
+  if mv -f "$SECRETS_DIR/secrets.dmg" "$to" 2>>"$LOG"; then
+    warn "this capture made no secrets bundle, so the one an earlier capture left in the data folder was moved out of it, to $to. Restoring from this folder will not bring back keys or credentials."
+    return 0
+  fi
+  fail "could not move an earlier capture's secrets bundle out of $SECRETS_DIR; it would be restored as if it were this capture's"
+  return 1
+}
+
 publish() {
   section "Publishing to the data folder"
   local rel marker="$BASE/.capture-in-progress" rc=0
@@ -826,6 +847,9 @@ publish() {
     fi
   done < "$WITHHELD"
 
+  if [ ! -f "$STAGE/secrets.dmg" ] && { [ -e "$SECRETS_DIR/secrets.dmg" ] || [ -L "$SECRETS_DIR/secrets.dmg" ]; }; then
+    retire_earlier_bundle || rc=1
+  fi
   cp -pRf "$S_PAYLOAD"/. "$BASE/payload"/ 2>>"$LOG" || rc=1
   cp -pRf "$S_MANIFEST"/. "$BASE/manifest"/ 2>>"$LOG" || rc=1
   if [ -f "$STAGE/secrets.dmg" ]; then

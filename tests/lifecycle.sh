@@ -1341,6 +1341,65 @@ else
   skip "K1 needs macOS (hdiutil)"
 fi
 
+printf '\n== review follow-ups, round 6 ==\n'
+
+# --- L1: a recapture whose bundle failed does not publish the earlier bundle -------
+# An earlier capture's secrets.dmg stayed in the data folder, was checksummed with the
+# new capture, and restore used it: the older keys came back and secrets said COMPLETE.
+sandbox l1; seed_home; seed_token
+if [ "$MAC" = 1 ]; then
+  run "$GOODIN" capture
+  check "L1 the first capture made a bundle" exists "$D/secrets/secrets.dmg"
+else
+  mkdir -p "$D/secrets"; printf 'an earlier bundle\n' > "$D/secrets/secrets.dmg"
+fi
+cp -p "$D/secrets/secrets.dmg" "$SB/earlier.dmg"
+mkdir -p "$SB/nohd"; printf '#!/bin/sh\necho "hdiutil: create failed (stand-in)" >&2\nexit 1\n' > "$SB/nohd/hdiutil"; chmod +x "$SB/nohd/hdiutil"
+XENV=(PATH="$SB/nohd:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "$GOODIN" capture
+check "L1 a recapture whose bundle fails exits 1" rc_is 1
+check "L1 the earlier bundle is no longer in the data folder" absent "$D/secrets/secrets.dmg"
+check "L1 it was moved to this Mac's state folder, not deleted" bash -c 'cmp -s "$1" "$2"/earlier-bundles/secrets-*.dmg' _ "$SB/earlier.dmg" "$S"
+check "L1 capture says where it went" out_has "earlier-bundles"
+check "L1 SHA256SUMS lists no secrets bundle" bash -c '! grep -qF "secrets/secrets.dmg" "$1/SHA256SUMS"' _ "$D"
+newhome_for_restore; XENV=()
+run "$PASS1\n" restore --yes --only secrets
+check "L1 restoring its secrets fails (exit 1)" rc_is 1
+check "L1 with the reason" out_has "could not build the encrypted secrets bundle"
+check "L1 the earlier capture's key is not restored" absent "$H/.ssh/id_ed25519"
+check "L1 no secrets receipt is written" absent "$S/receipts/secrets"
+# A folder published before this fix still holds the earlier bundle next to the report.
+cp -p "$SB/earlier.dmg" "$D/secrets/secrets.dmg"; reseal
+run "$PASS1\n" restore --yes --only secrets
+check "L1 an earlier bundle left in a failed capture's folder is not restored (exit 1)" rc_is 1
+check "L1 it is named as an earlier capture's" out_has "left by an earlier capture"
+check "L1 and still no key comes back" absent "$H/.ssh/id_ed25519"
+run "" verify
+check "L1 verify fails it too" out_has "left by an earlier capture"
+run "" doctor
+check "L1 doctor fails it too" out_has "left by an earlier capture"
+out="$(env -i HOME="$H" PATH="/usr/bin:/bin" MIGRATION_DATA="$D" MIGRATE_ROOT="$REPO" MIGRATE_STATE_DIR="$S" "$BASH" "$REPO/steps/secrets.sh" 2>&1)"; rc=$?
+check "L1 the provision step fails (exit 1)" test "$rc" = 1
+mkdir -p "$S/receipts"; printf '2026-01-01T00:00:00 %s restored from x\n' "$(sha_of "$D/secrets/secrets.dmg")" > "$S/receipts/secrets"
+check "L1 and its check does not pass on a receipt for the earlier bundle" \
+  bash -c '! env -i HOME="$1" PATH=/usr/bin:/bin MIGRATION_DATA="$2" MIGRATE_STATE_DIR="$3" "$4" "$5/steps/secrets.sh" --check' _ "$H" "$D" "$S" "$BASH" "$REPO"
+
+# --- L2: --all --dry-run previews a file two runs changed as a real undo does it ---
+undo_world l2
+run "" restore --yes --only dotfiles
+echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
+run "" restore --yes --only dotfiles
+check "L2 two runs changed .zshrc" test "$(nruns)" = 2
+before_h="$(snap "$H")"
+run "" undo --all --dry-run
+check "L2 --all --dry-run keeps nothing" out_lacks "KEEP"
+check "L2 it would finish cleanly (exit 0)" rc_is 0
+check "L2 it restores .zshrc in both runs" bash -c '[ "$(printf "%s\n" "$1" | grep -c "RESTORE  *~/.zshrc$")" = 2 ]' _ "$OUT"
+check "L2 the preview changed nothing" test "$before_h" = "$(snap "$H")"
+run "" undo --yes --all
+check "L2 the real undo agrees (exit 0)" rc_is 0
+check "L2 and the original .zshrc is back" file_has "$H/.zshrc" "old content"
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do

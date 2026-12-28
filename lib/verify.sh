@@ -135,13 +135,15 @@ check_content() {
 }
 
 check_bundle() {
-  local dmg="$SECRETS_DIR/secrets.dmg" mnt n arc=0
+  local dmg="$SECRETS_DIR/secrets.dmg" mnt n arc=0 state
+  state="$(bundle_state "$MANIFEST")"
+  if [ "$state" = "failed" ]; then check_fail "$(bundle_failed_reason "$MANIFEST" "$dmg")"; return; fi
   if [ ! -f "$dmg" ]; then
-    case "$(bundle_state "$MANIFEST")" in
-      ok)     check_fail "the capture made an encrypted bundle but secrets/secrets.dmg is missing: copy the whole folder, including secrets/" ;;
-      failed) check_fail "$(bundle_failed_reason "$MANIFEST")" ;;
-      *)      check_info "no encrypted secrets bundle (none was made)" ;;
-    esac
+    if [ "$state" = "ok" ]; then
+      check_fail "the capture made an encrypted bundle but secrets/secrets.dmg is missing: copy the whole folder, including secrets/"
+    else
+      check_info "no encrypted secrets bundle (none was made)"
+    fi
     return
   fi
   if [ ! -s "$dmg" ]; then check_fail "secrets/secrets.dmg is empty"; return; fi

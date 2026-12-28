@@ -169,6 +169,16 @@ All notable changes to this project are documented here. The format is based on
   ever detached by mount point, it stayed attached after the command ended. Restore,
   `verify --secrets` and capture's own check now remember which disk the bundle opened
   as and eject that disk too, while it is still the same image.
+- A recapture into a folder that already held a secrets bundle, and that made no new
+  bundle (it failed, found no secret files, or secrets were off), left the earlier
+  bundle in place and checksummed it, so restore brought back the older keys and said
+  COMPLETE. Capture now moves the earlier bundle to
+  `~/.migration-machine-state/earlier-bundles/` on the old Mac, and a capture report
+  that says the bundle failed is a failure even if a bundle file is present.
+- `undo --all --dry-run` checked each older run against the files as they are now,
+  not as undoing the newer runs would leave them, so a file two restores changed was
+  previewed as kept (exit 3) although the real undo restores it. The preview now
+  carries what each run's undo would leave into the older runs.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

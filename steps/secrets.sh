@@ -12,8 +12,13 @@
 set -o pipefail
 
 dmg="$MIGRATION_DATA/${CFG_SECRETSDMG:-secrets/secrets.dmg}"
+report="$MIGRATION_DATA/manifest/capture-report.txt"
+failed=0
+grep -q 'encrypted bundle: failed' "$report" 2>/dev/null && failed=1
 
 if [ "${1:-}" = "--check" ]; then
+  # A capture whose bundle failed has no secrets to have restored, whatever file is there.
+  [ "$failed" = 0 ] || exit 1
   receipt="${MIGRATE_STATE_DIR:-$HOME/.migration-machine-state}/receipts/secrets"
   [ -f "$receipt" ] && [ -f "$dmg" ] || exit 1
   if command -v shasum >/dev/null 2>&1; then sum="$(shasum -a 256 < "$dmg" | awk '{print $1}')"
@@ -27,15 +32,17 @@ if [ ! -x "$MIGRATE_ROOT/migrate" ]; then
   exit 1
 fi
 
+if [ "$failed" = 1 ]; then
+  echo "ERROR: the capture could not build the encrypted secrets bundle, so the keys and credentials it found are NOT in this data folder."
+  [ -e "$dmg" ] && echo "The secrets.dmg in it was left by an earlier capture, so it is not used."
+  echo "Re-run capture on the old Mac (manifest/capture-report.txt says what failed) and copy the data folder again."
+  exit 1
+fi
+
 if [ ! -f "$dmg" ]; then
-  if grep -q 'encrypted bundle: ok' "$MIGRATION_DATA/manifest/capture-report.txt" 2>/dev/null; then
+  if grep -q 'encrypted bundle: ok' "$report" 2>/dev/null; then
     echo "ERROR: the capture made an encrypted bundle but $dmg is missing."
     echo "Copy the whole data folder (including secrets/) to this Mac and try again."
-    exit 1
-  fi
-  if grep -q 'encrypted bundle: failed' "$MIGRATION_DATA/manifest/capture-report.txt" 2>/dev/null; then
-    echo "ERROR: the capture could not build the encrypted secrets bundle, so the keys and credentials it found are NOT in this data folder."
-    echo "Re-run capture on the old Mac (manifest/capture-report.txt says what failed) and copy the data folder again."
     exit 1
   fi
   echo "No secrets bundle at $dmg."

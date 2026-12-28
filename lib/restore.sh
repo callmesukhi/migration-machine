@@ -743,13 +743,18 @@ place_bundle_meta() {
 phase_secrets() {
   should_run secrets || return 0
   section "Secrets (encrypted bundle)"
-  local dmg="$SECRETS_DIR/secrets.dmg"
+  local dmg="$SECRETS_DIR/secrets.dmg" state
+  state="$(bundle_state "$MANIFEST")"
+  if [ "$state" = "failed" ]; then
+    fail "$(bundle_failed_reason "$MANIFEST" "$dmg")"
+    return 0
+  fi
   if [ ! -f "$dmg" ]; then
-    case "$(bundle_state "$MANIFEST")" in
-      ok)     fail "the capture made an encrypted bundle but $dmg is missing. Copy the whole data folder (including secrets/) and try again." ;;
-      failed) fail "$(bundle_failed_reason "$MANIFEST")" ;;
-      *)      log "No secrets bundle found; skipping." ;;
-    esac
+    if [ "$state" = "ok" ]; then
+      fail "the capture made an encrypted bundle but $dmg is missing. Copy the whole data folder (including secrets/) and try again."
+    else
+      log "No secrets bundle found; skipping."
+    fi
     return 0
   fi
   if [ "$PLAN" = "1" ]; then

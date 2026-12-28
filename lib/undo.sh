@@ -142,10 +142,20 @@ save_current() {
   mkdir -p "$(dirname "$sd")" && cp -pP "$f" "$sd" 2>>"$LOG"
 }
 
+# In a dry run nothing is changed, so when `--all --dry-run` previews several runs,
+# what undoing a newer run WOULD leave in a file is recorded here and the older runs are
+# checked against that, as a real undo would find it. One "DEST<TAB>SHA<TAB>SOURCE" line
+# per file: SHA empty means the file would be gone, SOURCE is the backup it would come from.
+PROJECTED=""
+projected_of() {
+  printf '%s' "$PROJECTED" | awk -F'\t' -v d="$1" '$1 == d { l = $2 "\t" $3; f = 1 } END { if (f) print l; exit !f }'
+}
+project() { PROJECTED="$PROJECTED$1$TAB$2$TAB$3$NL"; }
+
 # undo_file ORIGIN LAST-SHA DEST REL
 undo_file() {
   local origin="$1" lsha="$2" dest="$3" rel="$4"
-  local cur="" b="" osha="" edited=0 verb tmp
+  local cur="" b="" osha="" edited=0 verb tmp proj="" src="$dest"
   case "$dest" in
     "$HOME"/*) ;;
     *) warn "$dest is outside your home folder; left alone"; N_KEPT=$((N_KEPT + 1)); return ;;
@@ -153,7 +163,9 @@ undo_file() {
   case "$dest" in
     */../*|*/..) warn "$dest has a '..' in it; left alone"; N_KEPT=$((N_KEPT + 1)); return ;;
   esac
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
+  if [ "$ACTION" = "dry" ] && proj="$(projected_of "$dest")"; then
+    cur="${proj%%"$TAB"*}"; src="${proj#*"$TAB"}"
+  elif [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ -d "$dest" ] && [ ! -L "$dest" ]; then
       say "KEEP" "$(tilde "$dest")" "(is a folder now; left alone)"
       N_KEPT=$((N_KEPT + 1)); return
@@ -172,7 +184,7 @@ undo_file() {
   # Already back to what it was before the restore (for a replaced file that includes
   # the executable bit: a restore may have changed only that).
   if [ "$origin" = "NEW" ] && [ -z "$cur" ]; then N_SAME=$((N_SAME + 1)); return; fi
-  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ] && same_exec "$dest" "$b"; then N_SAME=$((N_SAME + 1)); return; fi
+  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ] && same_exec "$src" "$b"; then N_SAME=$((N_SAME + 1)); return; fi
 
   [ -n "$cur" ] && [ "$cur" != "$lsha" ] && edited=1
   if [ "$edited" = "1" ] && [ "$FORCE" != "1" ]; then
@@ -183,7 +195,11 @@ undo_file() {
   if [ "$origin" = "NEW" ]; then verb="REMOVE"; else verb="RESTORE"; fi
   if [ "$ACTION" = "dry" ]; then
     say "$verb" "$(tilde "$dest")" "$([ "$edited" = 1 ] && echo '(edited since; your version would be saved first)')"
-    if [ "$verb" = "REMOVE" ]; then N_REMOVED=$((N_REMOVED + 1)); else N_RESTORED=$((N_RESTORED + 1)); fi
+    if [ "$verb" = "REMOVE" ]; then
+      N_REMOVED=$((N_REMOVED + 1)); project "$dest" "" ""
+    else
+      N_RESTORED=$((N_RESTORED + 1)); project "$dest" "$osha" "$b"
+    fi
     return
   fi
 
