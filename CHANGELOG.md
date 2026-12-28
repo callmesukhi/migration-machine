@@ -31,11 +31,11 @@ All notable changes to this project are documented here. The format is based on
   then moves everything into the data folder. An interrupt (Ctrl-C) or a failure
   leaves no plaintext staging behind and no half-written folder that looks complete.
 - Restore never overwrites silently. A replaced file is backed up first, on this
-  Mac (`~/.migration-machine/restores/<run>/backup`), never in the data folder
+  Mac (`~/.migration-machine-state/restores/<run>/backup`, a folder separate from the install folder so an update cannot delete it), never in the data folder
   (which may sync to the cloud). Identical files are left alone, so a re-run does
   only what is left.
 - The secrets step is "done" only when the bundle was restored (a receipt in
-  `~/.migration-machine/receipts/secrets`), not when some `~/.ssh/id_*` exists.
+  `~/.migration-machine-state/receipts/secrets`), not when some `~/.ssh/id_*` exists.
 - `restore --plan` no longer lists node, python or ruby versions that are already
   installed as work still to do, and restore no longer reinstalls them.
 - CI now runs the engine tests on real macOS (Apple silicon and Intel, system

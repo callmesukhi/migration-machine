@@ -8,7 +8,7 @@
 #   - Look before you leap: `--plan` lists every file it would add (NEW) or
 #     change (CHG) and every preference domain it would import. It changes nothing.
 #   - Non-destructive: a file it would overwrite is first copied to a backup
-#     kept on THIS Mac (~/.migration-machine/restores/<run>/backup), never in the
+#     kept on THIS Mac (~/.migration-machine-state/restores/<run>/backup), never in the
 #     data folder (which may sync to the cloud). The first backup of a file wins,
 #     so the original survives even when two phases touch the same file.
 #   - Reversible: every change is written to a journal, and `migrate undo`

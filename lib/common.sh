@@ -272,7 +272,7 @@ detach_bundle() {
 # State that belongs to THIS machine (backups, undo journals, receipts). It is
 # kept out of the data folder on purpose: the data folder may sync to the cloud,
 # and a backup of an overwritten ~/.ssh key must never go there.
-state_dir()   { printf '%s\n' "${MIGRATE_STATE_DIR:-$HOME/.migration-machine}"; }
+state_dir()   { printf '%s\n' "${MIGRATE_STATE_DIR:-$HOME/.migration-machine-state}"; }
 receipt_dir() { printf '%s/receipts\n' "$(state_dir)"; }
 
 ensure_private_state() {

@@ -291,7 +291,7 @@
   <span class="k">"title"</span>: <span class="s">"SSH &amp; GPG keys"</span>,
   <span class="k">"subtitle"</span>: <span class="s">"Restore from the encrypted bundle"</span>,
   <span class="k">"run"</span>: <span class="s">"steps/secrets.sh"</span>,
-  <span class="k">"validation"</span>: <span class="s">"test -f \"$HOME/.migration-machine/receipts/secrets\""</span>,
+  <span class="k">"validation"</span>: <span class="s">"test -f \"${MIGRATE_STATE_DIR:-$HOME/.migration-machine-state}/receipts/secrets\""</span>,
   <span class="k">"required"</span>: <span class="n">false</span>
 }</pre>
           <p class="h-how">Runs <b>validation</b> first. Exit 0 means it is already set, so the step is skipped. <b>required</b> is false: a failure warns and the run continues.</p>

@@ -50,7 +50,7 @@ Extra files: list one path per line (`~/...`, or an absolute path inside your ho
    ./migrate --data ~/Sync/migration restore --plan --diff
    ```
 
-3. Restore. Whatever it replaces is copied to `~/.migration-machine/restores/<run>/backup` first, and the run can be undone:
+3. Restore. Whatever it replaces is copied to `~/.migration-machine-state/restores/<run>/backup` first, and the run can be undone:
 
    ```bash
    ./migrate --data ~/Sync/migration restore            # asks before each phase

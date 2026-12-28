@@ -161,7 +161,7 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 - Secrets live in an AES-256 encrypted `.dmg`. Its safety is your passphrase. Use a strong one and store it in a password manager. The passphrase is never written to disk or put on a command line.
 - Capture scans what it copies and withholds any file that holds a token, key or password from the plaintext `payload/`. Those files go into the encrypted bundle, or are named in the report if you chose no bundle.
 - `SHA256SUMS` catches corruption, a half-finished sync and edits made after capture. It is **not authentication**: someone who can change the folder can change the sums too. To rule that out, write down the fingerprint that `capture` prints and pass it with `--fingerprint` on the new Mac.
-- Restore keeps a backup of every file it replaces on the new Mac (`~/.migration-machine/restores/`), not in the data folder, so an overwritten key never lands in a cloud-synced folder.
+- Restore keeps a backup of every file it replaces on the new Mac (`~/.migration-machine-state/restores/`), not in the data folder, so an overwritten key never lands in a cloud-synced folder. That folder is separate from the install folder (`~/.migration-machine`), so updating the tool never deletes your backups or the undo journal.
 - If you host the bundle anywhere fetchable, treat that URL as sensitive and expire it after use.
 - Run from a Terminal: secrets restore prompts for the passphrase and several steps use `sudo`. The GUI shows progress but does not collect the passphrase.
 - A stale file from an earlier capture is not deleted when you capture into the same data folder again (it would be hashed and restored with the rest). Use a fresh data folder for each capture.

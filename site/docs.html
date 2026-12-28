@@ -83,7 +83,7 @@ migrate wizard</pre></div>
     <p>Then look before you leap. <code>--plan</code> lists every file it would add (<code>NEW</code>) or change (<code>CHG</code>) and every preference domain it would import, and changes nothing. Add <code>--diff</code> for text changes (anything that looks like a credential is hidden):</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration restore --plan --diff">copy</button></div>
 <pre>./migrate --data ~/Sync/migration restore --plan --diff</pre></div>
-    <p>Restore. Whatever it replaces is copied to <code>~/.migration-machine/restores/</code> on this Mac first, and the run can be undone:</p>
+    <p>Restore. Whatever it replaces is copied to <code>~/.migration-machine-state/restores/</code> on this Mac first (kept apart from the install folder, so updating the tool never deletes it), and the run can be undone:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration restore">copy</button></div>
 <pre>./migrate --data ~/Sync/migration restore</pre></div>
     <p>Prefer a manifest (packages, your dotfiles repo, macOS settings, TouchID for sudo)? Pick the one that matches your package manager, copy it and point it at your dotfiles repo. The <a href="builder.html">manifest builder</a> writes the file for you.</p>

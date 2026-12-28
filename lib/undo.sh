@@ -3,7 +3,7 @@
 # undo.sh - roll back a restore. RUN THIS ON THE NEW MAC.
 #
 # Every `migrate restore` that changes something keeps a journal and a backup of
-# whatever it overwrote, on this Mac (~/.migration-machine/restores/<run>). This
+# whatever it overwrote, on this Mac (~/.migration-machine-state/restores/<run>). This
 # reads that journal backwards: files the restore added are removed, files it
 # replaced get their original back, preference domains it imported are put back
 # (or deleted when the domain did not exist before).

@@ -828,8 +828,16 @@ check "U6 with nothing restored there is nothing to undo (exit 0)" rc_is 0
 check "U6 it says so" out_has "nothing to undo"
 check "U6 it creates no state folder" bash -c '[ -z "$(ls -A "$1")" ]' _ "$S"
 
+printf '\n== state folder ==\n'
+# The installer replaces ~/.migration-machine on every update. If restore backups lived in it, an update would delete them.
+sandbox st1
+sd="$(env -i HOME="$H" /bin/bash -c '. "$1/lib/common.sh"; state_dir' _ "$REPO" 2>/dev/null)"
+check "ST1 the default state folder is not the installer's folder" bash -c '[ -n "$1" ] && [ "$1" != "$2/.migration-machine" ]' _ "$sd" "$H"
+check "ST1 and is not inside it" bash -c 'case "$1/" in "$2/.migration-machine/"*) exit 1;; esac; exit 0' _ "$sd" "$H"
+
 printf '\n== manifests ==\n'
 for m in example-homebrew example-macports; do
+  check "M1 $m looks for the receipt in the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/manifests/$m.json"
   check "M1 $m validates secrets by receipt, not by ~/.ssh/id_*" \
     grep -qF 'receipts/secrets' "$REPO/manifests/$m.json"
   check "M1 $m lists the toolchains step" grep -qF '"steps/toolchains.sh"' "$REPO/manifests/$m.json"

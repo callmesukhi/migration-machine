@@ -76,10 +76,10 @@ The run exits `0` when everything worked, `1` when a required step failed, `2` w
 A validation must prove the step did its job, not that something similar exists. The shipped secrets step used to check for `~/.ssh/id_*`, so a Mac that already had an unrelated key looked "already set" and the encrypted bundle was never restored. It now checks for a receipt that only a successful restore writes:
 
 ```json
-"validation": "test -f \"$HOME/.migration-machine/receipts/secrets\""
+"validation": "test -f \"${MIGRATE_STATE_DIR:-$HOME/.migration-machine-state}/receipts/secrets\""
 ```
 
-Receipts live in `~/.migration-machine/receipts/`, on this Mac and never in the data folder. `migrate undo` clears the receipt of a run it rolls back, so a validation based on it stops claiming the work is done.
+Receipts live in `~/.migration-machine-state/receipts/`, on this Mac and never in the data folder. `migrate undo` clears the receipt of a run it rolls back, so a validation based on it stops claiming the work is done.
 
 ## Shipped steps
 
