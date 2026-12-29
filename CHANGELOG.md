@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 ### Security
 - The installer (`site/install.sh`) now installs a pinned release instead of the
   moving `main` branch and verifies its sha256 before extracting anything. A
