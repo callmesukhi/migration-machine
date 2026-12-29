@@ -2224,7 +2224,10 @@ if [ "$MAC" = 1 ]; then
   newhome_for_restore
   mkdir -p "$H/code"; gitq "$H/code" clone --branch main "$SB/remote-envy.git" envy
   check "G8 (the copy cloned by hand is there)" test -f "$H/code/envy/.gitignore"
+  # A copy with all of the old Mac's work but the Git LFS contents only it had.
+  cp -Rp "$OLDH/code/lfsy" "$H/code/lfsy"; rm -rf "$H/code/lfsy/.git/lfs"
   run "$PASS1\n" restore --yes --only repos
+  check "G8 a copy without the Git LFS contents only the old Mac had is not taken as restored" out_has "~/code/lfsy: a copy of it is already there with the old Mac's work, but not with the old Mac's Git LFS file contents, so it was left alone"
   check "G8 a copy cloned by hand without its .env is not taken as restored" out_has "~/code/envy: a copy of it is already there and differs"
   cp "$OLDH/code/envy/.env" "$H/code/envy/.env"; chmod 644 "$H/code/envy/.env"
   run "$PASS1\n" restore --yes --only repos
@@ -2238,6 +2241,10 @@ if [ "$MAC" = 1 ]; then
   cp -p "$OLDH/code/envy/.git/hooks/pre-push" "$H/code/envy/.git/hooks/"
   run "$PASS1\n" restore --yes --only repos
   check "G8 with them, a copy cloned by hand matches the old Mac" out_has "~/code/envy: already restored: it matches the old Mac"
+  check "G8 the copy without Git LFS contents is left as it is" absent "$(lfsobj "$H/code/lfsy" "content only this Mac has")"
+  cp -Rp "$OLDH/code/lfsy/.git/lfs" "$H/code/lfsy/.git/lfs"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 with them, it matches the old Mac" out_has "~/code/lfsy: already restored: it matches the old Mac"
 
   # --- G9: undo keeps a repository that holds one it keeps ---------------------
   sandbox g9; seed_home

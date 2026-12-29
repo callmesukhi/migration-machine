@@ -29,7 +29,8 @@ All notable changes to this project are documented here. The format is based on
   history is rebuilt from it when its remote cannot be reached, and one with no
   commit yet is created without it. A copy already in place is left alone, and
   one cloned by hand counts as restored only when it also has the old Mac's
-  hooks, `.git/info` files and `.git/config` settings.
+  hooks, `.git/info` files, `.git/config` settings and the Git LFS contents
+  only the old Mac had.
 - `undo` moves a restored repository aside to the run's `undone-repos/` folder
   (it never deletes one), and keeps one you changed unless you add `--force`.
   `doctor` checks the repositories are there and unchanged, and warns about one

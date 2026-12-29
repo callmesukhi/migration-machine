@@ -537,8 +537,8 @@ repo_restore() {
   fi
   if [ -e "$dest/.git" ] || [ -L "$dest/.git" ]; then
     if [ "$(repo_digest "$dest")" = "$(cat "$item/digest" 2>/dev/null)" ]; then
-      # The digest leaves out hooks, .git/info and .git/config, so a copy cloned by hand
-      # can match it without them.
+      # The digest leaves out hooks, .git/info, .git/config and Git LFS contents, so a
+      # copy cloned by hand can match it without them.
       if what="$(_repo_meta_lacks "$item" "$dest" "$scratch")"; then
         REPO_MSG="a copy of it is already there with the old Mac's work, but not with the old Mac's $what, so it was left alone. To get those too, move that folder aside and run: migrate restore --only repos"
         return 5
@@ -581,10 +581,11 @@ repo_restore() {
 }
 
 # _repo_meta_lacks ITEM DEST SCRATCH -> which of the repository's own git files carried
-# in ITEM (hooks, .git/info, .git/config) DEST does not have as the old Mac did; 1 (and
-# nothing) when it has them all. Hooks and .git/info files are compared by content,
-# executable bit and link target; DEST may have more. Settings are compared as git reads
-# them, except core.worktree (restore drops it).
+# in ITEM (hooks, .git/info, .git/config, Git LFS contents) DEST does not have as the old
+# Mac did; 1 (and nothing) when it has them all. Hooks and .git/info files are compared
+# by content, executable bit and link target; DEST may have more. Settings are compared
+# as git reads them, except core.worktree (restore drops it). A Git LFS content is
+# named by its sha256, which it must have.
 _repo_meta_lacks() {
   local item="$1" dest="$2" scratch="$3" n l f a b what=""
   for n in hooks info; do
@@ -608,7 +609,19 @@ _repo_meta_lacks() {
     git config -f "$dest/.git/config" -l 2>/dev/null | grep -v '^core\.worktree=' | LC_ALL=C sort > "$scratch/cfg.now"
     cmp -s "$scratch/cfg.then" "$scratch/cfg.now" || what="$what, .git/config settings"
   fi
-  rm -rf "$scratch/meta" "$scratch/cfg.then" "$scratch/cfg.now"
+  if [ -f "$item/lfs.tar" ]; then
+    if tar -t -f "$item/lfs.tar" > "$scratch/lfs.list" 2>/dev/null; then
+      while IFS= read -r f; do
+        f="${f#./}"; b="$dest/.git/lfs/objects/$f"
+        [ -n "$f" ] || continue
+        [ -f "$b" ] && [ ! -L "$b" ] && [ "$(sha256_of "$b")" = "${f##*/}" ] && continue
+        what="$what, Git LFS file contents"; break
+      done < "$scratch/lfs.list"
+    else
+      what="$what, Git LFS file contents"
+    fi
+  fi
+  rm -rf "$scratch/meta" "$scratch/cfg.then" "$scratch/cfg.now" "$scratch/lfs.list"
   [ -n "$what" ] || return 1
   what="${what#, }"
   case "$what" in *", "*) what="${what%, *} and ${what##*, }" ;; esac

@@ -99,7 +99,7 @@ A repository in the middle of a merge, rebase, cherry-pick, revert or bisect is 
    ./migrate --data ~/Sync/migration restore --yes      # or all at once
    ```
 
-   The last phase, `repos`, clones your repositories, so the new Mac needs a network connection and access to your remotes. It runs after the secrets phase, so SSH remotes use the keys that phase restored; for HTTPS remotes, sign in first (`gh auth login`). Each repository is rebuilt beside its folder and moved into place only when it is complete, then checked against the old Mac's state. One that is already there is left alone; if it has the old Mac's work but not its hooks, `.git/info` files or `.git/config` settings (a copy you cloned by hand, say), restore says so, and moving it aside before running restore again gets them.
+   The last phase, `repos`, clones your repositories, so the new Mac needs a network connection and access to your remotes. It runs after the secrets phase, so SSH remotes use the keys that phase restored; for HTTPS remotes, sign in first (`gh auth login`). Each repository is rebuilt beside its folder and moved into place only when it is complete, then checked against the old Mac's state. One that is already there is left alone; if it has the old Mac's work but not its hooks, `.git/info` files, `.git/config` settings or the Git LFS contents only the old Mac had (a copy you cloned by hand, say), restore says so, and moving it aside before running restore again gets them.
 
    To use a manifest instead (packages, dotfiles repo, macOS settings, TouchID for sudo), copy and edit one, then:
 
