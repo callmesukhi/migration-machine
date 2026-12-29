@@ -216,8 +216,8 @@ All notable changes to this project are documented here. The format is based on
   made, like `fix_secret_permissions`), and a different mode counts as an edit.
 - Recapturing into a data folder where an earlier capture had published a link
   (`init.lua` linked into a dotfiles repo) wrote through that link when the file had
-  become a regular one, changing the live file. Publishing now removes such links
-  before copying.
+  become a regular one, changing the live file. Publishing no longer copies into the
+  earlier capture's folders (see below).
 - `restore --plan --diff` printed a password from an XML plist on this Mac, because its
   credential check did not know the plist `<key>Password</key><string>...` shape. Both
   sides now get the plist check too, which also reads XML plists where `plutil` is
@@ -226,6 +226,17 @@ All notable changes to this project are documented here. The format is based on
   it, could not be read, so a repository with unpushed work there was never looked
   at. A search that could not read everything, and a `--root` that is not a folder,
   are now failures (exit 1) that name what was missed.
+- Capture merged into the data folder an earlier capture had filled, so a dotfile or a
+  Python, Ruby or Node version removed from the old Mac since stayed in it and restore
+  brought it back. Merging also deleted through a folder the earlier capture had
+  published as a link (removing its old plaintext copy of a now-withheld credential
+  deleted the live file). `payload/` and `manifest/` are now built beside the old ones
+  and swapped in, and the old copies are deleted without following links; if that
+  fails, capture says where the old copy is and fails.
+- Restore loaded nvm the plain way, which first switches to the version a `.nvmrc` in
+  the current folder names and fails when that is not installed, so no Node version was
+  installed, on every retry. nvm is now loaded with `--no-use` for installs and the
+  default alias.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

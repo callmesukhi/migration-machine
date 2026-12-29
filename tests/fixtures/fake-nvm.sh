@@ -14,3 +14,9 @@ nvm() {
     return 1
   fi
 }
+
+# Loading nvm without --no-use first switches to a version; the real nvm.sh returns 3
+# when a .nvmrc names one that is not installed. FAKE_NVM_USE_RC stands in for that.
+if [ "${1:-}" != "--no-use" ] && [ -n "${FAKE_NVM_USE_RC:-}" ]; then
+  return "$FAKE_NVM_USE_RC"
+fi

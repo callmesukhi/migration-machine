@@ -899,47 +899,57 @@ retire_earlier_bundle() {
   return 1
 }
 
-# unlink_published STAGED DEST -> remove each link in DEST, left by an earlier capture,
-# that sits where STAGED has a file or folder now. cp writes through a link it finds in
-# the way, so it would change whatever the link points to (a dotfile on this Mac).
-# find lists a folder before what is in it, so a linked folder goes before anything is
-# looked up through it.
-unlink_published() {
-  local src="$1" dst="$2" p
-  if [ -L "$dst" ]; then rm -f "$dst" 2>>"$LOG" && mkdir -p "$dst" 2>>"$LOG" || return 1; fi
-  while IFS= read -r -d '' p; do
-    p="$dst/${p#"$src"/}"
-    if [ -L "$p" ]; then rm -f "$p" 2>>"$LOG" || return 1; fi
-  done < <(find "$src" -mindepth 1 -print0 2>/dev/null)
+# clear_tree PATH -> remove PATH (a folder, file or link) without following any link in
+# it, even when it holds read-only folders or locked files (copy_dir keeps modes).
+clear_tree() {
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    chflags -R nouchg "$1" 2>/dev/null
+    find "$1" -type d -exec chmod u+rwx {} \; 2>/dev/null
+  fi
+  rm -rf "$1" 2>>"$LOG"
+  ! { [ -e "$1" ] || [ -L "$1" ]; }
+}
+
+# replace_tree STAGED DEST -> DEST becomes a copy of STAGED and nothing else. payload/
+# and manifest/ describe this Mac as it is now, so an earlier capture's copy is not
+# merged into: that kept files and tool lists removed since (restore would bring them
+# back), and copying or deleting through a link it had published changed files on this
+# Mac. The copy is made beside DEST and swapped in; the earlier one is then deleted
+# without following its links.
+replace_tree() {
+  local src="$1" dst="$2" new="$2.new" old="$2.old"
+  clear_tree "$new" && clear_tree "$old" || return 1
+  if ! { mkdir "$new" 2>>"$LOG" && cp -pR "$src"/. "$new"/ 2>>"$LOG"; }; then
+    clear_tree "$new"; return 1
+  fi
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    mv "$dst" "$old" 2>>"$LOG" || { clear_tree "$new"; return 1; }
+  fi
+  if ! mv "$new" "$dst" 2>>"$LOG"; then
+    if [ -e "$old" ] || [ -L "$old" ]; then mv "$old" "$dst" 2>>"$LOG"; fi
+    clear_tree "$new"; return 1
+  fi
+  if ! clear_tree "$old"; then
+    fail "could not delete the earlier capture's copy at $old (see $LOG). It may hold files removed since, or a credential an earlier capture stored in plaintext: delete it."
+    return 1
+  fi
 }
 
 publish() {
   section "Publishing to the data folder"
-  local rel marker="$BASE/.capture-in-progress" rc=0
+  local marker="$BASE/.capture-in-progress" rc=0
 
-  mkdir -p "$BASE/payload" "$BASE/manifest" "$SECRETS_DIR" || { fail "cannot write to $BASE"; return 1; }
+  mkdir -p "$BASE" "$SECRETS_DIR" || { fail "cannot write to $BASE"; return 1; }
   date '+%Y-%m-%dT%H:%M:%S' > "$marker"
-
-  # A file that is now withheld must not linger in plaintext from an older capture.
-  while IFS="$(printf '\t')" read -r rel _; do
-    [ -n "$rel" ] || continue
-    if ! take_out "$BASE/$rel"; then
-      fail "could not remove the plaintext $rel that an earlier capture left in $BASE; it holds a credential"
-      rc=1
-    fi
-  done < "$WITHHELD"
 
   if [ ! -f "$STAGE/secrets.dmg" ] && { [ -e "$SECRETS_DIR/secrets.dmg" ] || [ -L "$SECRETS_DIR/secrets.dmg" ]; }; then
     retire_earlier_bundle || rc=1
   fi
-  # An earlier capture may have left one, and it is not in SHA256SUMS or scanned.
-  if [ -n "$(drop_odd_names "$BASE/payload" "$BASE/manifest")" ]; then
-    warn "removed files whose name contains a line break or a tab that an earlier capture left in $BASE"
-  fi
-  unlink_published "$S_PAYLOAD" "$BASE/payload" || rc=1
-  unlink_published "$S_MANIFEST" "$BASE/manifest" || rc=1
-  cp -pRf "$S_PAYLOAD"/. "$BASE/payload"/ 2>>"$LOG" || rc=1
-  cp -pRf "$S_MANIFEST"/. "$BASE/manifest"/ 2>>"$LOG" || rc=1
+  # Replacing them also drops a plaintext file an earlier capture published that this
+  # one withheld, and any file with a name the scan cannot read.
+  replace_tree "$S_PAYLOAD" "$BASE/payload" || rc=1
+  replace_tree "$S_MANIFEST" "$BASE/manifest" || rc=1
   if [ -f "$STAGE/secrets.dmg" ]; then
     if cp -p "$STAGE/secrets.dmg" "$SECRETS_DIR/secrets.dmg.new" 2>>"$LOG" \
        && mv -f "$SECRETS_DIR/secrets.dmg.new" "$SECRETS_DIR/secrets.dmg"; then

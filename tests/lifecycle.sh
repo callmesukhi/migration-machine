@@ -1495,7 +1495,7 @@ XENV=()
 check "P1 the token is not in the data folder in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
 check "P1 no name with a line break or a tab is published" bash -c '[ -z "$(find "$1" -name "*$2*" -o -name "*$3*")" ]' _ "$D" $'\n' $'\t'
 check "P1 capture says it left them out" out_has "whose name contains a line break or a tab"
-check "P1 one an earlier capture left is removed, and said" out_has "that an earlier capture left in"
+check "P1 one an earlier capture left is gone" bash -c '[ ! -e "$1" ]' _ "$D/payload/config/nvim/left"$'\n'"over"
 check "P1 an ordinary file beside them is still captured" file_has "$D/payload/config/nvim/init.vim" "set number"
 check "P1 the files on this Mac are untouched" file_has "$H/.config/nvim/private"$'\n'"settings" "$FAKE_TOKEN"
 check "P1 the published folder verifies" bash -c 'cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1' _ "$D"
@@ -1643,6 +1643,53 @@ if [ "$(id -u)" != 0 ]; then
 else
   skip "R1 needs a user that cannot read a mode-000 folder (not root)"
 fi
+
+printf '\n== review follow-ups, round 11 ==\n'
+
+# --- S1: recapturing never deletes through a folder an earlier capture published as a link
+# The earlier capture published ~/.config/nvim/private as a link; now it is a real folder
+# whose credential file is withheld. Removing the old plaintext copy went through the link.
+sandbox s1; seed_home
+mkdir -p "$H/.config/nvim" "$SB/live"
+printf 'token = "%s"\n' "$FAKE_TOKEN" > "$SB/live/auth"; echo 'x = 1' > "$SB/live/plain.lua"
+ln -s "$SB/live" "$H/.config/nvim/private"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "S1 the first capture keeps the folder as a link" test -L "$D/payload/config/nvim/private"
+before="$(snap "$SB/live")"
+rm "$H/.config/nvim/private"; mkdir "$H/.config/nvim/private"
+printf 'token = "%s"\n' "$FAKE_TOKEN" > "$H/.config/nvim/private/auth"; echo 'y = 2' > "$H/.config/nvim/private/new.lua"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "S1 nothing in the folder the old link points to is deleted or changed" test "$before" = "$(snap "$SB/live")"
+check "S1 the data folder has the real folder now" bash -c '[ ! -L "$1" ] && [ -f "$1/new.lua" ]' _ "$D/payload/config/nvim/private"
+check "S1 the token is not in the data folder" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "S1 no earlier copy is left beside it" bash -c '! ls -d "$1"/payload.* "$1"/manifest.* >/dev/null 2>&1' _ "$D"
+check "S1 the published folder verifies" bash -c 'cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1' _ "$D"
+
+# --- S2: what was removed from the old Mac since is not restored from an earlier capture
+sandbox s2; seed_home
+XENV=(CAPTURE_SECRETS=0 FAKE_PYENV_VERSIONS="3.12.1"); run "" capture
+check "S2 the python version is captured" file_has "$D/manifest/toolchains/pyenv.txt" "3.12.1"
+rm -f "$H/.config/starship.toml"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "S2 a python removed since is no longer listed" absent "$D/manifest/toolchains/pyenv.txt"
+check "S2 a dotfile removed since is no longer in the data folder" absent "$D/payload/config/starship.toml"
+newhome_for_restore
+run "" restore --plan
+check "S2 the restore plan does not install the removed python" out_lacks "3.12.1"
+check "S2 or bring back the removed dotfile" out_lacks "starship.toml"
+
+# --- S3: nvm is loaded without switching to a version first ----------------------
+# A .nvmrc naming a node that is not installed makes a plain `. nvm.sh` return 3.
+sandbox s3; seed_home
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+newhome_for_restore
+mkdir -p "$H/.nvm"; cp "$FAKENVM" "$H/.nvm/nvm.sh"
+XENV=(FAKE_NVM_USE_RC=3)
+run "" restore --yes --only toolchains
+XENV=()
+check "S3 the captured node version is installed" file_has "$FL" "nvm install 20.1.0"
+check "S3 the default alias is restored" file_has "$FL" "nvm alias default 20"
+check "S3 toolchains finish cleanly" rc_is 0
 
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"

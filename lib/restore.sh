@@ -654,7 +654,8 @@ phase_toolchains() {
 
   local v nvmsh nvmdir have missing nvm_default="" npm_bin="" npm_path="$PATH"
 
-  # Node via nvm
+  # Node via nvm. It is always loaded with --no-use: otherwise it first switches to the
+  # version a .nvmrc in the current folder names, and fails when that is not installed.
   if [ -s "$t/nvm-node.txt" ]; then
     if nvmsh="$(find_nvm_sh)"; then
       nvmdir="${NVM_DIR:-$HOME/.nvm}"
@@ -665,13 +666,13 @@ phase_toolchains() {
         fi
         if [ "$PLAN" = "1" ]; then plan_line "NODE" "v$v via nvm"; continue; fi
         # shellcheck disable=SC2016
-        tc_run "node v$v (nvm)" /bin/bash -c '. "$1" && nvm install "$2"' _ "$nvmsh" "$v"
+        tc_run "node v$v (nvm)" /bin/bash -c '. "$1" --no-use && nvm install "$2"' _ "$nvmsh" "$v"
       done < <(tc_list "$t/nvm-node.txt")
       if [ -s "$t/nvm-default.txt" ]; then
         nvm_default="$(cat "$t/nvm-default.txt")"
         if [ "$PLAN" != "1" ]; then
           # shellcheck disable=SC2016
-          /bin/bash -c '. "$1" && nvm alias default "$2"' _ "$nvmsh" "$nvm_default" >>"$LOG" 2>&1 && log "  + nvm default = $nvm_default"
+          /bin/bash -c '. "$1" --no-use && nvm alias default "$2"' _ "$nvmsh" "$nvm_default" >>"$LOG" 2>&1 && log "  + nvm default = $nvm_default"
         fi
         # Global npm packages belong to one node version, and a new terminal starts
         # nvm's default, which was set above in a child shell only. This process may

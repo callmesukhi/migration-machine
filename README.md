@@ -105,6 +105,9 @@ $MIGRATION_DATA/          your data (NOT in the repo)
   payload/  manifest/  secrets/  logs/  backups/
 ```
 
+Each capture replaces `payload/` and `manifest/` as a whole, so they always match the
+Mac as it is now. Do not keep your own files in them.
+
 ## Quick start
 
 On the OLD Mac:
