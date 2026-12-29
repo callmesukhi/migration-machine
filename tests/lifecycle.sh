@@ -1982,6 +1982,16 @@ if [ "$MAC" = 1 ]; then
   check "G5 a folder holding only a matching .env becomes the repository" same_repo "$OLDH/code/work" "$H/code/work"
   check "G5 and restore says it kept the file" out_has "already in its folder were kept"
   check "G5 the step is not marked as done" absent "$S/receipts/repos"
+  # A folder holding a file the repository does not have: kept, so not an exact match.
+  newhome_for_restore
+  mkdir -p "$H/code/work"; echo mine > "$H/code/work/extra.txt"
+  run "$PASS1\n" restore --yes --only repos
+  check "G5 a folder with a file of its own becomes the repository, with a warning (exit 3)" rc_is 3
+  check "G5 and restore does not call it an exact match" out_has "~/code/work: restored, but it does not match the old Mac exactly"
+  check "G5 it names the file that differs" out_has "this Mac: ? extra.txt"
+  check "G5 the file is kept" file_has "$H/code/work/extra.txt" "mine"
+  run "" doctor
+  check "G5 doctor agrees" out_has "restored, but not exactly as on the old Mac: ~/code/work"
   # A folder where the repository has a file, and a move that fails part way, change nothing.
   newhome_for_restore
   mkdir -p "$H/code/work/a.txt"

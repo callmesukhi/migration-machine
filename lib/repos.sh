@@ -482,7 +482,7 @@ repo_capture() {
 restore_git() { GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git -C "$@"; }
 
 repo_restore() {
-  local item="$1" dest="$2" scratch="$3" tmp merge=0 rc
+  local item="$1" dest="$2" scratch="$3" tmp merge=0 rc want
   REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""
   if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
     REPO_MSG="a file or link is in its place, so it was left alone. Move that aside, then run: migrate restore --only repos"
@@ -516,6 +516,13 @@ repo_restore() {
   [ -e "$tmp" ] && rm -rf "$tmp" 2>/dev/null
   [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || return "$rc"
   REPO_DIGEST="$(repo_digest "$dest")"
+  # Files its folder already held were kept in it, so it is checked again as it is now.
+  want="$(cat "$item/digest" 2>/dev/null)"
+  if [ "$rc" -eq 0 ] && [ -n "$want" ] && [ "$REPO_DIGEST" != "$want" ]; then
+    rc=3
+    REPO_MSG="restored, but it does not match the old Mac exactly"
+    _repo_diff_notes "$item" "$dest" "$scratch"
+  fi
   [ "$rc" -eq 0 ] && REPO_MSG="restored; it matches the old Mac"
   return "$rc"
 }
@@ -716,12 +723,18 @@ _repo_build() {
   if [ -n "$want" ] && [ "$got" != "$want" ]; then
     rc=3
     REPO_MSG="restored, but it does not match the old Mac exactly"
-    if [ -f "$item/status.z" ]; then
-      rgit "$tmp" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames 2>/dev/null | tr '\0' '\n' > "$scratch/now"
-      tr '\0' '\n' < "$item/status.z" > "$scratch/then"
-      while IFS= read -r line; do _repo_note "$line"; done < <(diff "$scratch/then" "$scratch/now" | grep '^[<>]' | head -n 4 \
-        | sed -e 's/^< /old Mac: /' -e 's/^> /this Mac: /')
-    fi
+    _repo_diff_notes "$item" "$tmp" "$scratch"
   fi
   return "$rc"
+}
+
+# _repo_diff_notes ITEM DIR SCRATCH -> notes on how DIR's git status differs from the
+# one captured with ITEM (the first few lines).
+_repo_diff_notes() {
+  local line
+  [ -f "$1/status.z" ] || return 0
+  rgit "$2" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames 2>/dev/null | tr '\0' '\n' > "$3/now"
+  tr '\0' '\n' < "$1/status.z" > "$3/then"
+  while IFS= read -r line; do _repo_note "$line"; done < <(diff "$3/then" "$3/now" | grep '^[<>]' | head -n 4 \
+    | sed -e 's/^< /old Mac: /' -e 's/^> /this Mac: /')
 }
