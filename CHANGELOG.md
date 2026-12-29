@@ -222,6 +222,10 @@ All notable changes to this project are documented here. The format is based on
   credential check did not know the plist `<key>Password</key><string>...` shape. Both
   sides now get the plist check too, which also reads XML plists where `plutil` is
   missing.
+- Audit said "Nothing at risk was found" (exit 0) when a code folder, or one inside
+  it, could not be read, so a repository with unpushed work there was never looked
+  at. A search that could not read everything, and a `--root` that is not a folder,
+  are now failures (exit 1) that name what was missed.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

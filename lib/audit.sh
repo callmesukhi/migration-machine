@@ -17,7 +17,7 @@
 #   ~/git ~/GitHub ~/workspace ~/Documents/GitHub. If none exist, it searches ~
 #   (skipping Library, caches and dependency folders).
 #
-# Exit codes: 0 nothing at risk | 1 could not run | 3 findings to review
+# Exit codes: 0 nothing at risk | 1 could not run, or could not search everywhere | 3 findings to review
 #
 # shellcheck disable=SC2088  # "~" in messages is display text
 set -o pipefail
@@ -65,9 +65,11 @@ default_roots() {
   [ "$found" = "1" ] || printf '%s\n' "$HOME"
 }
 
-# find_repos ROOT... -> one repository folder per line, unique.
+# find_repos ERRFILE ROOT... -> one repository folder per line, unique. What find could
+# not read is appended to ERRFILE: after an error its results are not complete, and a
+# repository in a folder it could not enter is simply missing from them.
 find_repos() {
-  local r
+  local err="$1" r; shift
   for r in "$@"; do
     [ -d "$r" ] || continue
     # -H: a root that is a link (~/code kept on another disk) is searched where it
@@ -76,7 +78,8 @@ find_repos() {
       \( -name node_modules -o -name Library -o -name .Trash -o -name .cache -o -name .cargo \
          -o -name .rustup -o -name .nvm -o -name .pyenv -o -name .rbenv -o -name .npm -o -name .gem \
          -o -name .oh-my-zsh -o -name Pods -o -name vendor -o -name .terraform -o -name venv -o -name .venv \) -prune \
-      -o -name .git \( -type d -o -type f \) -print 2>/dev/null
+      -o -name .git \( -type d -o -type f \) -print 2>>"$err" \
+      || printf 'find: %s: the search did not finish\n' "$r" >> "$err"
   done | sed 's#/\.git$##' | LC_ALL=C sort -u
 }
 
@@ -153,16 +156,32 @@ audit_repo() {
 
 audit_git() {
   section "Git work that exists only on this Mac"
-  local roots=() r repos repo findings total=0 risky=0 line first
+  local roots=() r repos repo findings total=0 risky=0 line first tmp err n
   if [ "${#ROOTS[@]}" -gt 0 ]; then
-    for r in "${ROOTS[@]}"; do roots+=("$r"); done
+    for r in "${ROOTS[@]}"; do
+      if [ -d "$r" ]; then roots+=("$r")
+      else check_fail "--root $r is not a folder, so nothing there was checked"; fi
+    done
   fi
   while IFS= read -r r; do [ -n "$r" ] && roots+=("$r"); done < <(default_roots)
   if ! has_cmd git; then
     check_warn "git is not installed, so repositories could not be checked"
     return
   fi
-  repos="$(find_repos "${roots[@]}")"
+  if ! make_private_tmp tmp audit; then
+    check_fail "could not create a temporary folder, so repositories were not checked"
+    return
+  fi
+  err="$tmp/find-errors"; : > "$err"
+  repos="$(find_repos "$err" "${roots[@]}")"
+  if [ -s "$err" ]; then
+    check_fail "could not search everywhere for repositories, so some may not have been checked:"
+    while IFS= read -r line; do check_info "- ${line#find: }"; done < <(LC_ALL=C sort -u "$err" | head -n 5)
+    n="$(LC_ALL=C sort -u "$err" | wc -l | tr -d ' ')"
+    [ "$n" -gt 5 ] && check_info "- and $((n - 5)) more"
+    check_info "Fix those folders' permissions (or give your terminal Full Disk Access in"
+    check_info "System Settings > Privacy & Security), then run audit again before you wipe this Mac."
+  fi
   if [ -z "$repos" ]; then
     check_info "no git repositories found under: ${roots[*]}"
     check_info "if your code lives elsewhere: migrate audit --root /path/to/it"
@@ -313,7 +332,9 @@ main() {
 
   section "Result"
   log "  $CHK_WARN thing(s) to deal with before you wipe this Mac"
-  if [ "$CHK_WARN" -gt 0 ]; then
+  if [ "$CHK_FAIL" -gt 0 ]; then
+    log "The audit could not check everything (see [FAIL] above). Fix that and run 'migrate audit' again before you wipe this Mac."
+  elif [ "$CHK_WARN" -gt 0 ]; then
     log "Fix what you can, run 'migrate audit' again, then 'migrate capture'."
   else
     log "Nothing at risk was found. Next: migrate capture"

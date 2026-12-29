@@ -1620,6 +1620,30 @@ run "" restore --plan --diff
 check "Q4 the password in this Mac's plist is not printed" out_lacks "Plist-Pass-4821x"
 check "Q4 the diff says it is hidden" out_has "diff hidden"
 
+printf '\n== review follow-ups, round 10 ==\n'
+
+# --- R1: an audit that could not search everywhere never says "nothing at risk" ----
+if [ "$(id -u)" != 0 ]; then
+  sandbox r1
+  r="$H/code/locked/proj"; mkdir -p "$r"
+  gitq "$r" init; echo one > "$r/a.txt"; gitq "$r" add a.txt; gitq "$r" commit -m one; echo wip > "$r/wip.txt"
+  chmod 000 "$H/code/locked"
+  XENV=(MIGRATE_APP_DIRS="$SB/none")
+  run "" audit
+  chmod 755 "$H/code/locked"
+  check "R1 a code folder it cannot read fails the audit (exit 1)" rc_is 1
+  check "R1 it names the folder" out_has "code/locked"
+  check "R1 it does not say nothing is at risk" out_lacks "Nothing at risk"
+  run "" audit
+  check "R1 once it can be read, the work in it is found" out_has "1 uncommitted file(s)"
+  run "" audit --root "$H/nope"
+  check "R1 a --root that is not a folder fails (exit 1)" rc_is 1
+  check "R1 and says so" out_has "is not a folder"
+  XENV=()
+else
+  skip "R1 needs a user that cannot read a mode-000 folder (not root)"
+fi
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do
