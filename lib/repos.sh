@@ -74,6 +74,18 @@ repo_untracked() {
   rgit "$1" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n' | grep -v '/$' | tr '\n' '\0'
 }
 
+# repo_ignored_secrets DIR -> its git-ignored files that look like secrets, outside
+# third-party code folders, NUL-separated. They are carried, so they are part of its state.
+repo_ignored_secrets() {
+  local p
+  while IFS= read -r -d '' p; do
+    case "$p" in */) continue ;; esac
+    [[ "$p" =~ $DEPENDENCY_DIRS ]] && continue
+    [[ "$p" =~ $SECRET_NAMES ]] || continue
+    printf '%s\0' "$p"
+  done < <(rgit "$1" ls-files -z --others --ignored --exclude-standard 2>/dev/null)
+}
+
 # repo_digest DIR -> one line that changes whenever the repository's state does.
 repo_digest() {
   local d="$1"
@@ -85,19 +97,22 @@ repo_digest() {
       | tr '\0' '\n' | grep -v '^? .*/$'
     # shellcheck disable=SC2086  # the options are words on purpose
     if rgit "$d" rev-parse -q --verify HEAD >/dev/null; then rgit "$d" diff $REPO_DIFF_OPTS HEAD; fi
-    _repo_untracked_sums "$d"
+    repo_untracked "$d" | _repo_path_sums "$d"
+    echo '(ignored secrets)'
+    repo_ignored_secrets "$d" | _repo_path_sums "$d"
   } 2>/dev/null | _sha256_stdin
 }
 
-# _repo_untracked_sums DIR -> a line for each untracked file: its content id, or for a
-# link where it points (as git records links). A file that cannot be read still gets
-# its own line, so one such file never hides the ones after it.
-_repo_untracked_sums() {
+# _repo_path_sums DIR < PATHS -> for the NUL-separated paths in DIR: each file's name
+# and content id, or for a link where it points (as git records links). A file that
+# cannot be read still gets its own line, so one such file never hides the ones after it.
+_repo_path_sums() {
   local d="$1" f out files=()
   while IFS= read -r -d '' f; do
     if [ -L "$d/$f" ]; then printf 'link %s %s\n' "$f" "$(readlink "$d/$f")"; else files+=("$f"); fi
-  done < <(repo_untracked "$d")
+  done
   [ "${#files[@]}" -gt 0 ] || return 0
+  printf 'file %s\n' "${files[@]}"
   if out="$(printf '%s\n' "${files[@]}" | rgit "$d" hash-object --no-filters --stdin-paths 2>/dev/null)"; then
     printf '%s\n' "$out"; return 0
   fi
@@ -334,15 +349,13 @@ repo_capture() {
   : > "$scratch/keep"; : > "$out/gone.z"
   while IFS= read -r -d '' p; do
     [ -n "$p" ] || continue
-    if [ -e "$d/$p" ] || [ -L "$d/$p" ]; then printf '%s\0' "$p" >> "$scratch/keep"; nf=$((nf + 1))
+    # A file replaced by a folder is gone; what is in the folder is untracked and listed.
+    if [ -L "$d/$p" ] || { [ -e "$d/$p" ] && [ ! -d "$d/$p" ]; }; then printf '%s\0' "$p" >> "$scratch/keep"; nf=$((nf + 1))
     else printf '%s\0' "$p" >> "$out/gone.z"; ng=$((ng + 1)); fi
   done < "$scratch/paths"
   while IFS= read -r -d '' p; do
-    case "$p" in */) continue ;; esac
-    [[ "$p" =~ $DEPENDENCY_DIRS ]] && continue
-    [[ "$p" =~ $SECRET_NAMES ]] || continue
     printf '%s\0' "$p" >> "$scratch/keep"; ni=$((ni + 1))
-  done < <(rgit "$d" ls-files -z --others --ignored --exclude-standard 2>/dev/null)
+  done < <(repo_ignored_secrets "$d")
   [ -s "$out/gone.z" ] || rm -f "$out/gone.z"
   if [ -s "$scratch/keep" ]; then
     if ! COPYFILE_DISABLE=1 tar -c -f "$out/files.tar" -C "$d" --no-recursion --null -T "$scratch/keep" 2>"$scratch/err"; then
@@ -501,12 +514,15 @@ _repo_unmerge() {
 # folder TMP. 0 identical to the old Mac | 3 not identical | 1 failed.
 _repo_build() {
   local item="$1" tmp="$2" scratch="$3" want got head name url fmt line sha ref
-  local i msgs=() shas=() missing="" rc=0 offline=""
+  local i msgs=() shas=() missing="" rc=0 offline="" ssh cl=()
   want="$(cat "$item/digest" 2>/dev/null)"
   fmt="$(cat "$item/format" 2>/dev/null)"
   if [ -f "$item/remote" ]; then
     IFS="$TAB" read -r name url < "$item/remote"
-    if ! GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git clone -q --no-checkout --origin "$name" -- "$url" "$tmp" 2>"$scratch/err"; then
+    # The ssh command it sets for itself (a key of its own, say), as capture used.
+    ssh="$(git config -f "$item/config" --get core.sshCommand 2>/dev/null)"
+    [ -n "$ssh" ] && cl=(-c "core.sshCommand=$ssh")
+    if ! GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git ${cl[@]+"${cl[@]}"} clone -q --no-checkout --origin "$name" -- "$url" "$tmp" 2>"$scratch/err"; then
       line="$(_git_err "$scratch/err")"
       offline="could not clone it from $(url_display "$url"): $line. Sign in (for GitHub: gh auth login, or check ssh -T git@github.com), then run: migrate restore --only repos"
       # When its whole history was carried, the repository can be rebuilt without the
@@ -588,14 +604,17 @@ _repo_build() {
   if [ -f "$item/staged.patch" ] && ! restore_git "$tmp" apply --cached --whitespace=nowarn "$item/staged.patch" 2>"$scratch/err"; then
     _repo_note "its staged changes could not be staged again ($(tail -n 1 "$scratch/err")); they are in its files, unstaged"
   fi
-  if [ -f "$item/files.tar" ]; then
-    tar -x -p -f "$item/files.tar" -C "$tmp" 2>"$scratch/err" || { REPO_MSG="could not put back its working files: $(tail -n 1 "$scratch/err")"; return 1; }
-  fi
+  # Deleted files go first, with the folders that leaves empty, so that a file that
+  # replaced a folder of them can take its place.
   if [ -f "$item/gone.z" ]; then
     while IFS= read -r -d '' line; do
       case "/$line/" in */../*|*/./*|//) continue ;; esac
       rm -f "$tmp/$line" 2>/dev/null
+      while [ "${line%/*}" != "$line" ]; do line="${line%/*}"; rmdir "$tmp/$line" 2>/dev/null || break; done
     done < "$item/gone.z"
+  fi
+  if [ -f "$item/files.tar" ]; then
+    tar -x -p -f "$item/files.tar" -C "$tmp" 2>"$scratch/err" || { REPO_MSG="could not put back its working files: $(tail -n 1 "$scratch/err")"; return 1; }
   fi
 
   got="$(repo_digest "$tmp")"

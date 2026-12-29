@@ -2066,7 +2066,27 @@ if [ "$MAC" = 1 ]; then
   mv "$SB/remote-deep.git" "$SB/remote-deep.away"
   mkrepo linky pushed
   mkdir "$H/code/linky/d"; echo in > "$H/code/linky/d/in.txt"; ln -s d "$H/code/linky/a-link"; echo z > "$H/code/linky/z.txt"
+  # A committed folder replaced by a file, and a committed file replaced by a folder.
+  mkrepo swap pushed
+  mkdir "$H/code/swap/dir"; echo a > "$H/code/swap/dir/a"; echo f > "$H/code/swap/f2"
+  gitq "$H/code/swap" add dir f2; gitq "$H/code/swap" commit -m tree; gitq "$H/code/swap" push
+  rm -r "$H/code/swap/dir" "$H/code/swap/f2"; echo now-a-file > "$H/code/swap/dir"
+  mkdir "$H/code/swap/f2"; echo x > "$H/code/swap/f2/x"
+  # A remote reached only through the repository's own ssh command (a stand-in for ssh
+  # that runs the remote side here).
+  printf '%s\n' '#!/bin/sh' '[ "$1" = "-G" ] && exit 1' \
+    'while [ $# -gt 0 ]; do case "$1" in -o|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done' \
+    'shift; exec sh -c "$*"' > "$SB/fakessh"
+  chmod +x "$SB/fakessh"
+  mkrepo sshy pushed
+  gitq "$H/code/sshy" remote set-url origin "ssh://fake.invalid$SB/remote-sshy.git"
+  gitq "$H/code/sshy" config core.sshCommand "$SB/fakessh"
+  # A git-ignored .env, which a copy cloned by hand on the new Mac would not have.
+  mkrepo envy pushed
+  echo .env > "$H/code/envy/.gitignore"; gitq "$H/code/envy" add .gitignore; gitq "$H/code/envy" commit -m ignore
+  gitq "$H/code/envy" push; echo 'KEY=from-the-old-mac' > "$H/code/envy/.env"
   run "$GOODIN" capture
+  check "G8 its own ssh command reaches the remote" out_has "~/code/sshy: nothing exists only here: it is cloned again from ssh://fake.invalid"
   check "G8 capture finishes" test "$RC" -ne 1
   check "G8 a branch deleted on the remote counts as work only here" out_has "~/code/squashed: cloned again from $SB/remote-squashed.git; carries 1 commit(s) on no remote"
   check "G8 so does a tag the remote does not have" out_has "1 tag(s) the remote does not have"
@@ -2090,10 +2110,18 @@ if [ "$MAC" = 1 ]; then
   check "G8 rebuilt without its remote, its history can be read" git -C "$H/code/shallow" rev-list --count HEAD
   check "G8 and it matches the old Mac" same_repo "$OLDH/code/shallow" "$H/code/shallow"
   check "G8 a repository with an untracked link to a folder is restored" same_repo "$OLDH/code/linky" "$H/code/linky"
+  check "G8 folders and files swapped for each other are restored" same_repo "$OLDH/code/swap" "$H/code/swap"
+  check "G8 a repository is cloned with its own ssh command" same_repo "$OLDH/code/sshy" "$H/code/sshy"
+  check "G8 with its git-ignored .env" file_has "$H/code/envy/.env" "from-the-old-mac"
   echo changed >> "$H/code/linky/z.txt"
   run "$PASS1\n" restore --yes --only repos
   check "G8 a change after an untracked link to a folder is still noticed" out_has "~/code/linky: restored earlier and changed since"
   check "G8 not taken for a match" out_lacks "~/code/linky: already restored"
+  newhome_for_restore
+  mkdir -p "$H/code"; gitq "$H/code" clone --branch main "$SB/remote-envy.git" envy
+  check "G8 (the copy cloned by hand is there)" test -f "$H/code/envy/.gitignore"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 a copy cloned by hand without its .env is not taken as restored" out_has "~/code/envy: a copy of it is already there and differs"
 else
   skip "G2-G8 repository round trips need macOS (hdiutil)"
 fi
