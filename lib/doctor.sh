@@ -251,7 +251,7 @@ say_some() {
 }
 
 doctor_repos() {
-  local list="$MANIFEST/repos.tsv" rel want dest cur n=0 same=0 since=0 missing="" other=""
+  local list="$MANIFEST/repos.tsv" rel want dest cur was n=0 same=0 since=0 missing="" other="" inexact=""
   [ -s "$list" ] || return 0
   section "Your code (git repositories)"
   if ! git --version >/dev/null 2>&1; then
@@ -265,14 +265,19 @@ doctor_repos() {
     if [ ! -d "$dest/.git" ]; then other="$other$(tilde "$dest")$NL"; continue; fi
     cur="$(repo_digest "$dest")"
     if [ "$cur" = "$want" ]; then same=$((same + 1))
-    elif repo_restored_as "$dest" "$want" >/dev/null; then since=$((since + 1))
-    else other="$other$(tilde "$dest")$NL"; fi
+    elif ! was="$(repo_restored_as "$dest" "$want")"; then other="$other$(tilde "$dest")$NL"
+    elif [ "$was" != "$want" ]; then inexact="$inexact$(tilde "$dest")$NL"
+    else since=$((since + 1)); fi
   done < "$list"
-  if [ -z "$missing" ] && [ -z "$other" ]; then
+  if [ -z "$missing" ] && [ -z "$other" ] && [ -z "$inexact" ]; then
     if [ "$since" -gt 0 ]; then check_pass "all $n captured repositories are here ($since changed since they were restored, which is fine)"
     else check_pass "all $n captured repositories are here, exactly as on the old Mac"; fi
   fi
   [ -n "$missing" ] && check_warn "$(say_some "not restored yet:" "$missing"). Run: migrate restore --only repos"
+  if [ -n "$inexact" ]; then
+    check_warn "$(say_some "restored, but not exactly as on the old Mac:" "$inexact")"
+    check_info "restore said what differed when it rebuilt them (see its log); the old Mac's work for them is in the encrypted bundle"
+  fi
   if [ -n "$other" ]; then
     check_warn "$(say_some "something else is in the place of:" "$other")"
     check_info "the old Mac's work for them is in the encrypted bundle: move each one aside, then run: migrate restore --only repos"

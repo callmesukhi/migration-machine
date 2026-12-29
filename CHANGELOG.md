@@ -17,7 +17,9 @@ All notable changes to this project are documented here. The format is based on
   credentials. To know what a remote lacks, capture asks it what it has now (a
   fetch into a temporary folder, leaving your repositories unchanged), so a
   branch merged and deleted there still travels. A repository whose remote
-  cannot be reached travels with its whole history.
+  cannot be reached travels with its whole history. One in the middle of a
+  merge, rebase, cherry-pick, revert or bisect is not carried: capture says how
+  to finish or stop it first.
 - `restore` has a new last phase, `repos`: each repository is cloned again from
   its remote, gets that work back, and is checked against the old Mac's state.
   `--plan` shows what it will do, a re-run leaves restored repositories alone,
@@ -25,7 +27,8 @@ All notable changes to this project are documented here. The format is based on
   history is rebuilt from it when its remote cannot be reached.
 - `undo` moves a restored repository aside to the run's `undone-repos/` folder
   (it never deletes one), and keeps one you changed unless you add `--force`.
-  `doctor` checks the repositories are there and unchanged.
+  `doctor` checks the repositories are there and unchanged, and warns about one
+  that restore could not rebuild exactly.
 - The example manifests and the wizard have a "Your code" step
   (`steps/repos.sh`).
 - Capture options: `CAPTURE_REPOS=0` (carry no repositories),

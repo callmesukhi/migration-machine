@@ -65,11 +65,13 @@ Extra files: list one path per line (`~/...`, or an absolute path inside your ho
 Your code: capture looks for git repositories in `~/code`, `~/src`, `~/dev`, `~/projects`, `~/work`, `~/Developer`, `~/repos`, `~/git`, `~/GitHub`, `~/workspace` and `~/Documents/GitHub`. When none of those exist it searches your whole home folder, except hidden folders (those repositories belong to tools, like editor plugins). List other folders, one per line, in `~/Sync/migration/repo-roots.txt`. On the new Mac each repository is cloned again from the remote its branch tracks (else `origin`), so only what that remote lacks travels, in the encrypted bundle:
 
 - commits on no remote, branches, tags and stashes;
-- staged and unstaged changes, deleted files and untracked files;
+- staged and unstaged changes (a submodule moved to another commit, once staged, too), deleted files and untracked files, with their permissions;
 - git-ignored files that look like secrets (`.env`, keys), but not other git-ignored files such as build output, `node_modules` or caches;
 - `.git/config`, hooks and `.git/info`.
 
 To know what a remote lacks, capture asks it what it has now (a fetch into a temporary folder; your repositories are not changed), so a branch that was merged and deleted there still travels. A repository with no remote, or whose remote cannot be reached or wants a password, travels whole, and on the new Mac that history rebuilds it even if the remote is out of reach. If a remote's history might be rewritten (force-pushed) before you restore, or the new Mac will not be able to reach it, capture with `CAPTURE_REPOS_FULL=1 ./migrate capture` to carry whole histories. `CAPTURE_REPOS=0` carries no repositories, and `CAPTURE_REPOS_DEPTH` (default 5) sets how deep the search goes.
+
+A repository in the middle of a merge, rebase, cherry-pick, revert or bisect is not carried: git keeps that in files a new clone does not have, so on the new Mac a merge would lose its second parent. Capture names it and says how to finish or stop it; do that, then run capture again.
 
 ## 2. On the NEW Mac
 
@@ -153,6 +155,8 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - `audit` says it could not search everywhere (exit 1): a code folder, or one inside it, could not be read, so a repository there was not checked. Fix the permissions it names, or give your terminal Full Disk Access (System Settings > Privacy & Security), and run audit again before you wipe the Mac. A `--root` that is not a folder is reported the same way.
 - `restore` could not clone a repository: the new Mac could not reach its remote, or is not signed in to it. Check the network, run `ssh -T git@github.com` (or `gh auth login` for HTTPS remotes), then `./migrate restore --only repos`. Repositories already restored are left as they are, and a failed one leaves nothing half-built behind. A repository whose whole history was carried is rebuilt from it instead; run `git fetch` in it once the remote can be reached.
 - `restore` says a remote no longer has commits that the carried work builds on: that remote's history was rewritten (a force push) after the capture. On the old Mac, run `CAPTURE_REPOS_FULL=1 ./migrate capture`, which carries whole histories, and copy or send the folder again.
+- `capture` says a repository could not be captured because it is in the middle of a merge (or a rebase, cherry-pick, revert or bisect): finish it or stop it with the command capture names, then run capture again.
+- `doctor` says a repository was restored, but not exactly as on the old Mac: restore warned about it when it rebuilt it, and named what differed. Compare it with the old Mac; the work capture carried for it is in the encrypted bundle.
 - `restore` left a repository alone: something else is in its place (a file, a different clone, or a folder holding a file that differs). Move it aside and run `./migrate restore --only repos`.
 - `undo` keeps a repository: it changed after the restore (a commit, an edit, a new file). `./migrate undo --force RUN_ID` moves it to that run's `undone-repos/` folder anyway, with your changes in it.
 - `undo` keeps a file: it no longer matches what the restore wrote (its content or its permissions), so you edited it (or a later restore changed it). Look at it; `./migrate undo --force RUN_ID` replaces it and saves your version in that run's `undo-overwritten/` folder. Files the first undo already put back are left as they are, with any change you made since.

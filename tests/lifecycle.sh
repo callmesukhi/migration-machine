@@ -2095,7 +2095,18 @@ if [ "$MAC" = 1 ]; then
   # A git-ignored .env, which a copy cloned by hand on the new Mac would not have.
   mkrepo envy pushed
   echo .env > "$H/code/envy/.gitignore"; gitq "$H/code/envy" add .gitignore; gitq "$H/code/envy" commit -m ignore
-  gitq "$H/code/envy" push; echo 'KEY=from-the-old-mac' > "$H/code/envy/.env"
+  gitq "$H/code/envy" push; echo 'KEY=from-the-old-mac' > "$H/code/envy/.env"; chmod 600 "$H/code/envy/.env"
+  # Untracked files with names git's lists of names would misread.
+  mkrepo oddq; echo plain > "$H/code/oddq/q"; echo quoted > "$H/code/oddq/\"q\""
+  mkrepo oddnl; echo x > "$H/code/oddnl/x"; echo y > "$H/code/oddnl/y"; echo both > "$H/code/oddnl/x"$'\n'"y"
+  mkrepo oddcr; echo c > "$H/code/oddcr/c"; echo cr > "$H/code/oddcr/c"$'\r'
+  # A submodule moved to another commit, with the move staged.
+  mkrepo sub pushed; echo two >> "$H/code/sub/a.txt"; gitq "$H/code/sub" commit -am two; gitq "$H/code/sub" push
+  mkrepo super pushed
+  gitq "$H/code/super" -c protocol.file.allow=always submodule add "$SB/remote-sub.git" mod
+  gitq "$H/code/super/mod" checkout HEAD~1; gitq "$H/code/super" add mod; gitq "$H/code/super" commit -m sub
+  gitq "$H/code/super" push; gitq "$H/code/super/mod" checkout main; gitq "$H/code/super" add mod
+  check "G8 (the submodule move is staged)" test "$(git -C "$H/code/super" diff --cached --name-only)" = mod
   run "$GOODIN" capture
   check "G8 its own ssh command reaches the remote" out_has "~/code/sshy: nothing exists only here: it is cloned again from ssh://fake.invalid"
   check "G8 a relative remote is asked from the repository" out_has "~/code/rel: nothing exists only here: it is cloned again from ../../../remote-rel.git"
@@ -2114,6 +2125,7 @@ if [ "$MAC" = 1 ]; then
   check "G8 one carried only in part is not rebuilt without its remote" absent "$H/code/tagonly"
   check "G8 and says to sign in and retry" out_has "could not clone it from $SB/remote-tagonly.git"
   check "G8 not that its remote lost commits" out_lacks "no longer has"
+  check "G8 one with a staged move of a submodule matches the old Mac" out_has "~/code/super: restored; it matches the old Mac"
   mv "$SB/remote-tagonly.away" "$SB/remote-tagonly.git"
   run "$PASS1\n" restore --yes --only repos
   check "G8 a retry once the remote is back restores it" rc_is 0
@@ -2129,15 +2141,31 @@ if [ "$MAC" = 1 ]; then
   check "G8 and their local edits" file_has "$H/code/flags/cfg1" "local-edit"
   check "G8 both kinds" file_has "$H/code/flags/cfg2" "local-edit"
   check "G8 a relative remote is cloned from beside its place" same_repo "$OLDH/code/rel" "$H/code/rel"
+  check "G8 a staged move of a submodule is staged again" test "$(git -C "$OLDH/code/super" ls-files -s mod)" = "$(git -C "$H/code/super" ls-files -s mod)"
+  check "G8 the .env keeps its permissions" test "$(stat -f %Lp "$H/code/envy/.env")" = 600
+  check "G8 untracked files with odd names are back" file_has "$H/code/oddnl/x"$'\n'"y" "both"
   echo changed >> "$H/code/linky/z.txt"
+  echo changed >> "$H/code/oddq/\"q\""; echo changed >> "$H/code/oddnl/x"$'\n'"y"; echo changed >> "$H/code/oddcr/c"$'\r'
   run "$PASS1\n" restore --yes --only repos
   check "G8 a change after an untracked link to a folder is still noticed" out_has "~/code/linky: restored earlier and changed since"
   check "G8 not taken for a match" out_lacks "~/code/linky: already restored"
+  check "G8 a change to a file named in quotes is noticed" out_has "~/code/oddq: restored earlier and changed since"
+  check "G8 a change to a file with a line break in its name is noticed" out_has "~/code/oddnl: restored earlier and changed since"
+  check "G8 a change to a file whose name ends in a carriage return is noticed" out_has "~/code/oddcr: restored earlier and changed since"
+  # What restore records when the result was not exact: what it got differs from the capture.
+  awk -F'\t' -v OFS='\t' '$1 ~ /\/code\/linky$/ { $3 = "not-what-was-captured" } { print }' "$S/repos-restored.tsv" > "$TM/record"
+  mv "$TM/record" "$S/repos-restored.tsv"
+  run "" doctor
+  check "G8 doctor warns about a repository that was not restored exactly" out_has "restored, but not exactly as on the old Mac: ~/code/linky"
+  check "G8 and does not count it as fine" out_lacks "changed since they were restored, which is fine"
   newhome_for_restore
   mkdir -p "$H/code"; gitq "$H/code" clone --branch main "$SB/remote-envy.git" envy
   check "G8 (the copy cloned by hand is there)" test -f "$H/code/envy/.gitignore"
   run "$PASS1\n" restore --yes --only repos
   check "G8 a copy cloned by hand without its .env is not taken as restored" out_has "~/code/envy: a copy of it is already there and differs"
+  cp "$OLDH/code/envy/.env" "$H/code/envy/.env"; chmod 644 "$H/code/envy/.env"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 nor one whose .env others can read, where the old Mac's was private" out_has "~/code/envy: a copy of it is already there and differs"
 
   # --- G9: undo keeps a repository that holds one it keeps ---------------------
   sandbox g9; seed_home
@@ -2158,8 +2186,29 @@ if [ "$MAC" = 1 ]; then
   run "" undo --yes --force "$(basename "$(ls -d "$S"/restores/restore-* | head -1)")"
   check "G9 --force moves both aside" absent "$H/code/parent"
   check "G9 with your change kept" file_has "$(ls -d "$S"/restores/restore-* | head -1)/undone-repos/code/parent/child/c.txt" "mine"
+
+  # --- G10: a merge or a rebase stopped part way is finished first ---------------
+  sandbox g10; seed_home
+  for r in merging rebasing; do
+    mkrepo "$r" pushed
+    gitq "$H/code/$r" checkout -b other; echo theirs > "$H/code/$r/a.txt"; gitq "$H/code/$r" commit -am theirs
+    gitq "$H/code/$r" checkout main; echo ours > "$H/code/$r/a.txt"; gitq "$H/code/$r" commit -am ours
+  done
+  gitq "$H/code/merging" merge other; gitq "$H/code/rebasing" rebase other
+  mkrepo calm pushed
+  check "G10 (both stopped on a conflict)" test -f "$H/code/merging/.git/MERGE_HEAD" -a -d "$H/code/rebasing/.git/rebase-merge"
+  run "$GOODIN" capture
+  check "G10 capture reports an error" rc_is 1
+  check "G10 it says to finish or stop the merge" out_has "~/code/merging could not be captured: it is in the middle of a merge: finish it (git commit) or stop it (git merge --abort)"
+  check "G10 and the rebase" out_has "~/code/rebasing could not be captured: it is in the middle of a rebase: finish it (git rebase --continue) or stop it (git rebase --abort)"
+  check "G10 neither is in the repository list" bash -c '! grep -qE "^code/(merging|rebasing)" "$1"' _ "$D/manifest/repos.tsv"
+  check "G10 the others still travel" file_has "$D/manifest/repos.tsv" "code/calm"
+  check "G10 the merge is left as it was" test -f "$H/code/merging/.git/MERGE_HEAD"
+  gitq "$H/code/merging" merge --abort; gitq "$H/code/rebasing" rebase --abort
+  run "$GOODIN" capture
+  check "G10 once they are stopped, capture carries them" test "$(grep -c . "$D/manifest/repos.tsv")" = 3
 else
-  skip "G2-G9 repository round trips need macOS (hdiutil)"
+  skip "G2-G10 repository round trips need macOS (hdiutil)"
 fi
 
 printf '\n== manifests ==\n'

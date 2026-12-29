@@ -65,8 +65,11 @@ rgit() {
 }
 
 # The diff options capture and the digest share: a patch `git apply` takes whatever the
-# user's git config says about prefixes, external diff tools or text conversion.
-REPO_DIFF_OPTS="--binary --full-index --no-renames --no-ext-diff --no-textconv --no-color --ignore-submodules=all --src-prefix=a/ --dst-prefix=b/"
+# user's git config says about prefixes, external diff tools or text conversion. Each use
+# says how submodules count: what is inside one never travels with this repository, but
+# a staged change to the commit it points at is part of this repository's index.
+REPO_DIFF_OPTS="--binary --full-index --no-renames --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/"
+REPO_CR="$(printf '\r')"
 
 # repo_untracked DIR -> its untracked files (not ignored), NUL-separated. A nested
 # repository shows up as "name/": it is found and carried on its own, so it is left out.
@@ -109,10 +112,12 @@ repo_digest() {
     rgit "$d" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames \
       | tr '\0' '\n' | grep -v '^? .*/$'
     # shellcheck disable=SC2086  # the options are words on purpose
-    if rgit "$d" rev-parse -q --verify HEAD >/dev/null; then rgit "$d" diff $REPO_DIFF_OPTS HEAD; fi
-    repo_untracked "$d" | _repo_path_sums "$d"
+    if rgit "$d" rev-parse -q --verify HEAD >/dev/null; then rgit "$d" diff $REPO_DIFF_OPTS --ignore-submodules=all HEAD; fi
+    echo '(submodules)'
+    rgit "$d" ls-files -s | grep '^160000 '
+    repo_untracked "$d" | _repo_path_sums "$d" modes
     echo '(ignored secrets)'
-    repo_ignored_secrets "$d" | _repo_path_sums "$d"
+    repo_ignored_secrets "$d" | _repo_path_sums "$d" modes
     echo '(flagged)'
     repo_flagged "$d" | tr '\0' '\n'
     repo_flagged "$d" | while IFS= read -r -d '' r; do
@@ -121,22 +126,44 @@ repo_digest() {
   } 2>/dev/null | _sha256_stdin
 }
 
-# _repo_path_sums DIR < PATHS -> for the NUL-separated paths in DIR: each file's name
-# and content id, or for a link where it points (as git records links). A file that
-# cannot be read still gets its own line, so one such file never hides the ones after it.
+# _repo_path_sums DIR [modes] < PATHS -> for the NUL-separated paths in DIR: each file's
+# name and content id (with "modes", its permissions too: they travel with the files that
+# are carried), or for a link where it points (as git records links). Names end in a NUL,
+# so no name can pass for two. A file that cannot be read still gets its own line, so one
+# such file never hides the ones after it.
 _repo_path_sums() {
-  local d="$1" f out files=()
+  local d="$1" f out files=() batch=() one=()
   while IFS= read -r -d '' f; do
-    if [ -L "$d/$f" ]; then printf 'link %s %s\n' "$f" "$(readlink "$d/$f")"; else files+=("$f"); fi
+    if [ -L "$d/$f" ]; then printf 'link %s\0%s\0' "$f" "$(readlink "$d/$f")"; else files+=("$f"); fi
   done
   [ "${#files[@]}" -gt 0 ] || return 0
-  printf 'file %s\n' "${files[@]}"
-  if out="$(printf '%s\n' "${files[@]}" | rgit "$d" hash-object --no-filters --stdin-paths 2>/dev/null)"; then
-    printf '%s\n' "$out"; return 0
+  printf 'file %s\0' "${files[@]}"
+  if [ "${2:-}" = "modes" ]; then
+    for f in "${files[@]}"; do printf '%s\0' "$d/$f"; done | _repo_modes
   fi
+  # git reads one name per line, drops a carriage return at its end and unquotes one that
+  # starts with a quote, so those names are hashed one at a time.
   for f in "${files[@]}"; do
-    rgit "$d" hash-object --no-filters -- "$f" 2>/dev/null || printf 'unreadable %s\n' "$f"
+    case "$f" in \"*|*"$NL"*|*"$REPO_CR") one+=("$f") ;; *) batch+=("$f") ;; esac
   done
+  if [ "${#batch[@]}" -gt 0 ]; then
+    if out="$(printf '%s\n' "${batch[@]}" | rgit "$d" hash-object --no-filters --stdin-paths 2>/dev/null)"; then
+      printf '%s\n' "$out"
+    else
+      one=("${batch[@]}" ${one[@]+"${one[@]}"})
+    fi
+  fi
+  for f in ${one[@]+"${one[@]}"}; do
+    rgit "$d" hash-object --no-filters -- "$f" 2>/dev/null || printf 'unreadable %s\0' "$f"
+  done
+}
+
+# _repo_modes < PATHS -> the permissions of each NUL-separated path, one per line.
+_repo_modes() {
+  case "$(uname)" in
+    Darwin|*BSD) xargs -0 stat -f '%Lp' ;;
+    *)           xargs -0 stat -c '%a' ;;
+  esac
 }
 
 # url_display URL -> URL without credentials: no user name or password in a URL with a
@@ -144,6 +171,31 @@ _repo_path_sums() {
 # The user name of scp-style git@host:path is kept: it is part of the address.
 url_display() {
   printf '%s\n' "$1" | sed -E -e 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#' -e 's#^([^/:@]+):[^/@]*@([^:/]+:)#\1@\2#'
+}
+
+# _repo_in_progress DIR -> what git is in the middle of in DIR (and how to finish or stop
+# it), if anything. git keeps that in files a new clone does not have, so carrying the
+# rest would turn it into ordinary changes: a merge would lose its second parent, a
+# rebase the commits it has yet to apply.
+_repo_in_progress() {
+  local g="$1/.git"
+  if [ -e "$g/rebase-apply/applying" ]; then
+    echo "it is in the middle of a git am: finish it (git am --continue) or stop it (git am --abort)"
+  elif [ -e "$g/rebase-merge" ] || [ -e "$g/rebase-apply" ]; then
+    echo "it is in the middle of a rebase: finish it (git rebase --continue) or stop it (git rebase --abort)"
+  elif [ -e "$g/MERGE_HEAD" ]; then
+    echo "it is in the middle of a merge: finish it (git commit) or stop it (git merge --abort)"
+  elif [ -e "$g/CHERRY_PICK_HEAD" ]; then
+    echo "it is in the middle of a cherry-pick: finish it (git cherry-pick --continue) or stop it (git cherry-pick --abort)"
+  elif [ -e "$g/REVERT_HEAD" ]; then
+    echo "it is in the middle of a revert: finish it (git revert --continue) or stop it (git revert --abort)"
+  elif [ -e "$g/sequencer" ]; then
+    echo "it is in the middle of a cherry-pick or revert of several commits: finish it (git cherry-pick --continue) or stop it (git cherry-pick --abort)"
+  elif [ -e "$g/BISECT_LOG" ]; then
+    echo "it is in the middle of a git bisect: end it (git bisect reset)"
+  else
+    return 1
+  fi
 }
 
 # repo_clone_remote DIR -> the remote a new clone should come from: the one the current
@@ -257,6 +309,8 @@ repo_capture() {
     REPO_MSG="git cannot read it as a repository"
     return 1
   fi
+  if REPO_MSG="$(_repo_in_progress "$d")"; then return 1; fi
+  REPO_MSG=""
   mkdir -p "$out" || { REPO_MSG="could not create a folder for it in the staging area"; return 1; }
 
   fmt="$(rgit "$d" rev-parse --show-object-format 2>/dev/null)" || fmt=sha1
@@ -349,7 +403,7 @@ repo_capture() {
   fi
 
   # shellcheck disable=SC2086  # the options are words on purpose
-  rgit "$d" diff --cached $REPO_DIFF_OPTS > "$out/staged.patch" 2>"$scratch/err" \
+  rgit "$d" diff --cached $REPO_DIFF_OPTS --ignore-submodules=dirty > "$out/staged.patch" 2>"$scratch/err" \
     || { REPO_MSG="could not read its staged changes: $(tail -n 1 "$scratch/err")"; return 1; }
   [ -s "$out/staged.patch" ] || rm -f "$out/staged.patch"
 
