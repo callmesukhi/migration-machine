@@ -203,14 +203,17 @@ main() {
     check_bundle
     check_plaintext
   fi
+  # `migrate send` and `migrate receive` run verify and say what comes next themselves.
+  local next=" Next: migrate restore --plan"
+  [ "${MIGRATE_NO_NEXT:-0}" = "1" ] && next=""
   section "Result"
   log "  $CHK_PASS ok, $CHK_WARN warning(s), $CHK_FAIL failure(s)"
   if [ "$CHK_FAIL" -gt 0 ]; then
     log "Do not restore from this folder yet. Fix the failures above first."
   elif [ "$CHK_WARN" -gt 0 ]; then
-    log "Usable, but read the warnings. Next: migrate restore --plan"
+    log "Usable, but read the warnings.$next"
   else
-    log "The data folder is complete and untampered. Next: migrate restore --plan"
+    log "The data folder is complete and untampered.$next"
   fi
   checks_code
   exit $?

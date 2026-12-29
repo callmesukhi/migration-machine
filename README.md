@@ -11,7 +11,7 @@
 
 # migration-machine
 
-Move your whole Mac setup to a new machine without Migration Assistant or Time Machine. Capture your config on the old Mac, carry one folder across, and provision the new Mac from a manifest you control.
+Move your whole Mac setup to a new machine without Migration Assistant or Time Machine. Capture your config on the old Mac, send it straight to the new Mac over your network (or carry one folder across), and provision the new Mac from a manifest you control.
 
 It is a small, dependency-light, manifest-driven engine with modular step scripts. You decide what runs by editing JSON, not by hacking the engine.
 
@@ -51,7 +51,8 @@ Early (`0.1.x`). Use it with eyes open.
 What is tested, on every push and pull request, on Linux and on real macOS (Apple silicon and Intel, with the system bash 3.2 that Macs actually ship):
 
 - `tests/run.sh`: the engine's control flow (manifest parsing, validation skip/confirm, dry-run, `--only`, optional vs. required failure, abort), the manifest safety checks (step scripts can't escape the install folder, bad config keys are rejected, manifests from outside the install or data folder need `--trust`), the installer's checksum verification, and that the `osascript` JSON parser used on a bare Mac gives the same result as the `python3` one.
-- `tests/lifecycle.sh`: the whole data path in throwaway home folders. Capture, restore, `verify`, `audit`, `doctor` and `undo`, including the failure cases (Homebrew dropping a flag, a wrong passphrase, a tampered or half-synced data folder, Ctrl-C at the passphrase prompt, a file edited after restore). On macOS it uses the real `hdiutil` to encrypt, mount and open the secrets bundle. Homebrew, `defaults`, `code`, `pyenv` and `crontab` are fakes, so the suite can never touch your real Mac's packages or preferences.
+- `link/` (`go test -race ./...`): the transfer helper behind `migrate send` and `receive`. Pairing codes, a middleman relaying the pairing, tampered and replayed records, a dropped connection resuming where it stopped, a file changed mid-send, and the receiver refusing anything that does not match the capture.
+- `tests/lifecycle.sh`: the whole data path in throwaway home folders. Capture, restore, `verify`, `audit`, `doctor` and `undo`, including the failure cases (Homebrew dropping a flag, a wrong passphrase, a tampered or half-synced data folder, Ctrl-C at the passphrase prompt, a file edited after restore, and two "Macs" sending a capture to each other over localhost, with right and wrong codes). On macOS it uses the real `hdiutil` to encrypt, mount and open the secrets bundle. Homebrew, `defaults`, `code`, `pyenv` and `crontab` are fakes, so the suite can never touch your real Mac's packages or preferences.
 
 What is NOT yet verified: a real package install, the Xcode CLT install, MacPorts, the `pam_tid` sudo edit and the swiftDialog UI have not been exercised end to end. `tests/e2e-macos.sh` runs capture, verify, restore, doctor and undo with the real Homebrew and `defaults` on macOS CI runners (`.github/workflows/e2e.yml`); it is new, so treat a green run as a first data point, not a guarantee. Always run `migrate restore --plan` or `--dry-run` first, and treat your first real run as a rehearsal on a spare Mac or VM.
 
@@ -75,19 +76,39 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 
 ## A safe migration, start to finish
 
-```bash
-# OLD Mac
-./migrate audit                                  # what would a capture miss? fix it first
-./migrate --data ~/Sync/migration capture        # note the "Fingerprint:" it prints
-./migrate --data ~/Sync/migration verify --secrets   # does the passphrase really open the bundle?
+Both Macs on the same Wi-Fi (or joined by a Thunderbolt or USB-C cable):
 
-# carry the folder across, then on the NEW Mac
-./migrate --data ~/Sync/migration verify --fingerprint 3fa9c2d1e07b44aa   # the one you noted
-./migrate --data ~/Sync/migration restore --plan # look first; changes nothing
-./migrate --data ~/Sync/migration restore        # backs up whatever it replaces
+```bash
+# OLD Mac: find what a capture would miss, and fix it first
+./migrate audit
+
+# NEW Mac: start listening
+./migrate receive
+
+# OLD Mac: capture, check, and send. Both Macs show a 6-digit code;
+# type each Mac's code into the other one.
+./migrate send
+
+# NEW Mac: receive already checked the data and showed the plan
+./migrate restore                                # backs up whatever it replaces
 ./migrate doctor                                 # does the machine match the capture?
 ./migrate undo --dry-run                         # changed your mind? see what undo would do
 ```
+
+No shared network? Carry the folder instead:
+
+```bash
+# OLD Mac
+./migrate --data /Volumes/USB/migration capture         # note the "Fingerprint:" it prints
+./migrate --data /Volumes/USB/migration verify --secrets  # does the passphrase really open the bundle?
+
+# NEW Mac
+./migrate --data /Volumes/USB/migration verify --fingerprint 3fa9c2d1e07b44aa   # the one you noted
+./migrate --data /Volumes/USB/migration restore --plan  # look first; changes nothing
+./migrate --data /Volumes/USB/migration restore
+```
+
+How the transfer works and why it is safe: [docs/TRANSFER.md](docs/TRANSFER.md).
 
 ## Tool vs. data
 
@@ -99,7 +120,8 @@ migration-machine/        the tool (this repo)
   lib/                    engine + capture/restore implementations
   steps/                  one script per provisioning step
   manifests/              example manifests (copy + customize)
-  docs/                   RUNBOOK, MANIFEST schema
+  link/                   mm-link, the transfer helper behind send/receive (Go)
+  docs/                   RUNBOOK, MANIFEST schema, TRANSFER
 
 $MIGRATION_DATA/          your data (NOT in the repo)
   payload/  manifest/  secrets/  logs/  backups/
@@ -110,32 +132,40 @@ Mac as it is now. Do not keep your own files in them.
 
 ## Quick start
 
-On the OLD Mac:
+On the NEW Mac, start listening:
 
 ```bash
 git clone https://github.com/callmesukhi/migration-machine.git
 cd migration-machine
-./migrate --data ~/Sync/migration capture
+./migrate receive
 ```
 
-Carry `~/Sync/migration` to the new Mac (cloud sync, drive, etc.).
-
-On the NEW Mac:
+On the OLD Mac, send:
 
 ```bash
 git clone https://github.com/callmesukhi/migration-machine.git
 cd migration-machine
+./migrate send
+```
+
+The data lands in `~/migration-data` on the new Mac (choose another folder with `--data`). Then, on the new Mac:
+
+```bash
 cp manifests/example-homebrew.json manifests/local-mymac.json   # then edit it
-./migrate --data ~/Sync/migration provision -m local-mymac --dry-run   # preview
-./migrate --data ~/Sync/migration bootstrap -m local-mymac             # do it
+./migrate provision -m local-mymac --dry-run   # preview
+./migrate bootstrap -m local-mymac             # do it
 ```
 
 `bootstrap` installs the Command Line Tools first, then provisions. If git already works, `provision` is enough.
+
+`send` and `receive` use a small helper, `mm-link`. A release download includes it, built for Apple silicon and Intel. In a `git clone` it is built on first use, which needs [Go](https://go.dev) 1.25 or newer (`brew install go`). Prefer not to install Go? Use a release, or carry the folder as shown above.
 
 ## Commands
 
 ```
 migrate [--data DIR] audit [--root DIR]       old Mac: find what a capture would miss (read-only)
+migrate [--data DIR] receive [--no-bonjour]   NEW Mac: wait for the old Mac and receive its data
+migrate [--data DIR] send [--to HOST:PORT]    OLD Mac: capture, verify, and send to the new Mac
 migrate [--data DIR] capture                  export this Mac's config (OLD Mac)
 migrate [--data DIR] verify [--secrets]       check the data folder is complete and untampered
 migrate [--data DIR] verify --fingerprint ID  ...and that it is the capture you noted down
@@ -165,9 +195,10 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 - Capture scans what it copies and withholds any file that holds a token, key or password from the plaintext `payload/`. Those files go into the encrypted bundle, or are named in the report if you chose no bundle.
 - `SHA256SUMS` catches corruption, a half-finished sync and edits made after capture. It is **not authentication**: someone who can change the folder can change the sums too. To rule that out, write down the fingerprint that `capture` prints and pass it with `--fingerprint` on the new Mac.
 - Restore keeps a backup of every file it replaces on the new Mac (`~/.migration-machine-state/restores/`), not in the data folder, so an overwritten key never lands in a cloud-synced folder. That folder is separate from the install folder (`~/.migration-machine`), so updating the tool never deletes your backups or the undo journal.
+- `migrate send` encrypts everything it sends, and only to the Mac whose code you typed. Someone on the same network cannot read the data or swap it, and a Mac that did not pair cannot join. The new Mac re-checks every file against the old Mac's fingerprint before it keeps anything. Details and limits: [docs/TRANSFER.md](docs/TRANSFER.md).
 - If you host the bundle anywhere fetchable, treat that URL as sensitive and expire it after use.
 - Run from a Terminal: secrets restore prompts for the passphrase and several steps use `sudo`. The GUI shows progress but does not collect the passphrase.
-- A stale file from an earlier capture is not deleted when you capture into the same data folder again (it would be hashed and restored with the rest). Use a fresh data folder for each capture.
+- A new capture replaces `payload/` and `manifest/` as a whole, so a file from an earlier capture is never sent or restored by mistake.
 
 ## What it does not do
 

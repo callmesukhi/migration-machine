@@ -1035,9 +1035,15 @@ main() {
     log "Something important failed. Fix it and run capture again before you wipe or sell the old Mac."
   else
     fp="$(integrity_fingerprint "$BASE" 2>/dev/null | cut -c1-16)"
-    [ -n "$fp" ] && log "Fingerprint: $fp  (to check on the new Mac that the folder is the one captured here: migrate verify --fingerprint $fp)"
-    log "Next: move or sync the data folder to the new Mac, check it with: migrate verify"
-    log "      then preview with: migrate restore --plan"
+    if [ "${MIGRATE_NO_NEXT:-0}" = "1" ]; then
+      # `migrate send` runs capture and says what comes next itself.
+      [ -n "$fp" ] && log "Fingerprint: $fp"
+    else
+      [ -n "$fp" ] && log "Fingerprint: $fp  (to check on the new Mac that the folder is the one captured here: migrate verify --fingerprint $fp)"
+      log "Next: send it with migrate send (run migrate receive on the new Mac first),"
+      log "      or move or sync the data folder yourself and check it there with: migrate verify"
+      log "      then preview with: migrate restore --plan"
+    fi
   fi
   finish_code
   exit $?

@@ -11,6 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache: false
       - name: Run engine tests
         run: bash tests/run.sh
       - name: Run capture and restore lifecycle tests
@@ -29,6 +33,10 @@ jobs:
             arch: Intel
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache: false
       - name: Run engine tests with the system bash (3.2, the real target)
         run: /bin/bash tests/run.sh
       - name: Run capture and restore lifecycle tests with the system bash
@@ -38,6 +46,44 @@ jobs:
           for m in example-homebrew example-macports; do
             ./migrate --data "$RUNNER_TEMP/migration-data" provision -m "$m" --dry-run --ui cli
           done
+
+  link:
+    name: transfer helper (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest ]
+    defaults:
+      run:
+        working-directory: link
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache: false
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: Test (race detector)
+        run: go test -race -count=1 ./...
+      - name: Build the universal macOS helper the way a release does
+        if: runner.os == 'macOS'
+        run: |
+          for arch in arm64 amd64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/mm-link-$arch" .
+          done
+          lipo -create -output "$RUNNER_TEMP/mm-link" "$RUNNER_TEMP/mm-link-arm64" "$RUNNER_TEMP/mm-link-amd64"
+          lipo -info "$RUNNER_TEMP/mm-link"
+          "$RUNNER_TEMP/mm-link" version
+      - name: Bonjour on a real Mac (informational; runner networks vary)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        env:
+          MM_LINK_TEST_BONJOUR: '1'
+        run: go test -count=1 -run Bonjour -v ./...
 
   shellcheck:
     name: shellcheck

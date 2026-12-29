@@ -28,14 +28,14 @@
 <div class="wrap docs">
   <aside class="sidebar" aria-label="Documentation">
     <section><h4>Start</h4><a href="#wizard">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a></section>
-    <section><h4>Runbook</h4><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a></section>
+    <section><h4>Runbook</h4><a href="#send">Send over your network</a><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a></section>
     <section><h4>Reference</h4><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a><a href="manifest">Manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
   </aside>
 
   <article id="main">
     <span class="eyebrow">Docs</span>
     <h1>Migrate, end to end.</h1>
-    <p class="intro">Run <code>audit</code> and <code>capture</code> on the old Mac, carry the data folder over, <code>verify</code> it, then restore or <code>provision</code> on the new one and run <code>doctor</code>. Look before you apply (<code>--plan</code> and <code>--dry-run</code> change nothing), and read the manual checklist before you start: it's the difference between a smooth first day and a week of "why is this broken".</p>
+    <p class="intro">Run <code>audit</code> on the old Mac, then <code>receive</code> on the new Mac and <code>send</code> on the old one (or capture and carry the folder yourself), <code>verify</code> it, then restore or <code>provision</code> on the new one and run <code>doctor</code>. Look before you apply (<code>--plan</code> and <code>--dry-run</code> change nothing), and read the manual checklist before you start: it's the difference between a smooth first day and a week of "why is this broken".</p>
     <div class="doc-meta"><span class="chip">plain bash · macOS</span><span class="chip">covers <b>main</b>, not yet released</span></div>
 
     <h2 id="wizard">Guided setup</h2>
@@ -46,7 +46,7 @@
     <div class="note tip"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg></span><div><b>Read before you pipe to a shell.</b> Save <a href="install.sh">install.sh</a>, skim it, then run it. Either way, the setup path previews everything as a dry run before it changes a thing; the old-Mac backup path runs after you confirm. <a href="#safety">How the installer is verified</a>.</div></div>
 
     <h2 id="install">Install</h2>
-    <p>It's plain bash with no runtime to install. Clone it on each machine:</p>
+    <p>It's plain bash. Clone it on each machine:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="git clone https://github.com/callmesukhi/migration-machine.git
 cd migration-machine">copy</button></div>
 <pre>git clone https://github.com/callmesukhi/migration-machine.git
@@ -56,10 +56,25 @@ cd migration-machine</pre></div>
 migrate wizard">copy</button></div>
 <pre>brew install callmesukhi/tap/migration-machine
 migrate wizard</pre></div>
+    <p><code>send</code> and <code>receive</code> use one small helper, <code>mm-link</code>. A release includes it, built for Apple silicon and Intel. In a clone, the first <code>send</code> or <code>receive</code> builds it, which needs Go 1.25 or newer (<code>brew install go</code>). Everything else is bash.</p>
 
     <h2 id="data">Tool vs data</h2>
     <p>The repo is the tool. Your captured config is <i>data</i>, kept in a separate folder so you can carry it between machines. Point at it with <code>--data DIR</code> or the <code>MIGRATION_DATA</code> environment variable. Default: <code>~/migration-data</code>.</p>
-    <div class="note tip"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg></span><div><b>Carry one folder.</b> A cloud-synced directory, a USB drive, anything you trust. The secrets inside it are encrypted, but the passphrase is the only wall, so choose a strong one.</div></div>
+    <div class="note tip"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg></span><div><b>One folder moves.</b> Send it over your network with <code>migrate send</code>, or carry it on a cloud-synced directory or a USB drive. The secrets inside it are encrypted, but the passphrase is the only wall, so choose a strong one.</div></div>
+
+    <h2 id="send">Send over your network</h2>
+    <p>Both Macs awake, on the same Wi-Fi or joined by a Thunderbolt or USB-C cable. No drive, no cloud folder, no account. First do the two old-Mac steps below (Full Disk Access, then <code>audit</code>). Then, on the <b>new</b> Mac:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate receive">copy</button></div>
+<pre>./migrate receive      # waits for the old Mac and prints its address</pre></div>
+    <p>On the <b>old</b> Mac. It captures (set the secrets passphrase when asked), checks the capture, and finds the new Mac:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate send">copy</button></div>
+<pre>./migrate send         # or: ./migrate send --to 192.168.1.20:51234</pre></div>
+    <ol>
+      <li><b>Pair with two codes.</b> Each Mac shows a 6-digit code. Type each Mac's code into the other one. Matching codes prove the Macs are talking to each other and not to some other device; after three wrong tries, nothing is sent.</li>
+      <li><b>The folder moves, encrypted.</b> If the connection drops, both Macs wait and continue where they stopped. Neither Mac sleeps while it runs.</li>
+      <li><b>The new Mac checks everything.</b> Every file is checked against the old Mac's fingerprint before the folder appears in <code>~/migration-data</code>. Then it runs <code>verify</code> and <code>restore --plan</code>, which change nothing.</li>
+    </ol>
+    <p>Continue with <a href="#new-mac">restore on the new Mac</a>; the data is in the default folder, so leave out <code>--data</code>. How the pairing and encryption work, and what they do not protect against, is in <a href="https://github.com/callmesukhi/migration-machine/blob/main/docs/TRANSFER.md" target="_blank" rel="noopener">docs/TRANSFER.md</a>.</p>
 
     <h2 id="old-mac">On the old Mac</h2>
     <ol>
@@ -68,7 +83,7 @@ migrate wizard</pre></div>
     </ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate audit">copy</button></div>
 <pre>./migrate audit        # add --root ~/clients for code outside the usual folders</pre></div>
-    <ol start="3"><li>Capture into a <b>fresh</b> data folder (a folder from an earlier capture keeps its old files):</li></ol>
+    <ol start="3"><li>Capture. Using <code>migrate send</code>? It does this and the next steps for you. Each capture replaces the folder's <code>payload/</code> and <code>manifest/</code> as a whole:</li></ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration capture">copy</button></div>
 <pre>./migrate --data ~/Sync/migration capture</pre></div>
     <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b>Store the passphrase in a password manager.</b> You're asked to set one for the encrypted secrets bundle. Lose it and the bundle is unrecoverable.</div></div>
@@ -78,7 +93,7 @@ migrate wizard</pre></div>
     <ol start="7"><li>Let your transport (cloud sync, drive) finish copying the folder.</li></ol>
 
     <h2 id="new-mac">On the new Mac</h2>
-    <p>Check the folder is complete and is the capture you noted. <code>verify</code> refuses one that is still syncing, has files missing or changed, or has a different fingerprint:</p>
+    <p>Used <code>receive</code>? It already checked the folder and showed the plan: skip to <b>Restore</b> below. Otherwise, check the folder is complete and is the capture you noted. <code>verify</code> refuses one that is still syncing, has files missing or changed, or has a different fingerprint:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration verify --fingerprint 3fa9c2d1e07b44aa">copy</button></div>
 <pre>./migrate --data ~/Sync/migration verify --fingerprint 3fa9c2d1e07b44aa</pre></div>
     <p>Then look before you leap. <code>--plan</code> lists every file it would add (<code>NEW</code>) or change (<code>CHG</code>) and every preference domain it would import, and changes nothing. Add <code>--diff</code> for text changes (anything that looks like a credential is hidden):</p>
@@ -124,6 +139,8 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
     <div class="tbl"><table class="ref">
       <tr><th>Command</th><th>What it does</th></tr>
       <tr><td><code>migrate audit</code></td><td>Find what a capture would miss: unpushed git work, secret-looking files, hand-installed apps. Read-only (OLD Mac).</td></tr>
+      <tr><td><code>migrate receive [--no-bonjour]</code></td><td>Wait for the old Mac, receive its data folder, check it, and preview the restore (NEW Mac, start it first).</td></tr>
+      <tr><td><code>migrate send [--to HOST:PORT]</code></td><td>Capture, verify, and send the data folder to the new Mac over the local network (OLD Mac).</td></tr>
       <tr><td><code>migrate capture</code></td><td>Export this Mac's config into the data folder (run on the OLD Mac). Prints a fingerprint of the result.</td></tr>
       <tr><td><code>migrate verify [--secrets] [--fingerprint ID]</code></td><td>Check the data folder is complete and unchanged, and optionally that it is the capture you noted. <code>--secrets</code> also opens the bundle with your passphrase.</td></tr>
       <tr><td><code>migrate provision -m M</code></td><td>Provision a fresh Mac from manifest <code>M</code> (run on the NEW Mac).</td></tr>
@@ -155,6 +172,7 @@ MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash i
     </ul>
     <p><b>Secrets</b> live in an AES-256 encrypted disk image. Its safety is your passphrase, which is never written to disk or put on a command line. Capture also scans what it copies and keeps any file that holds a token, key or password out of the plaintext folder.</p>
     <p><b>The data folder is checked before it is used.</b> Capture writes <code>SHA256SUMS</code>; restore and provision refuse a folder that is incomplete or changed since capture. This catches corruption, a half-finished sync and later edits. It is <i>not</i> authentication: someone who can change the folder can change the sums too, so note the fingerprint capture prints and pass it to <code>--fingerprint</code> on the new Mac.</p>
+    <p><b>Sending is paired and encrypted.</b> <code>migrate send</code> talks only to the Mac whose code you typed, and encrypts everything it sends (X25519 key agreement, AES-256-GCM). Someone on the same network can't read the folder, change it, or take over the connection, and the new Mac writes nothing into place until every file matches the old Mac's fingerprint. Nothing runs as root, and no server or account is involved.</p>
     <p><b>Restore never overwrites silently.</b> A file it replaces is backed up on the new Mac (not in the data folder, which may sync to the cloud), identical files are left alone, and <code>migrate undo</code> can reverse the run.</p>
     <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b>Not yet verified end to end:</b> the capture, verify, restore, doctor and undo path is tested in CI on macOS with the real <code>hdiutil</code> and stand-ins for Homebrew and <code>defaults</code>, and a separate job runs the real ones. A full package install, the Xcode tools install, <code>pam_tid</code> and the swiftDialog window have not been exercised on real hardware. Treat your first run as a rehearsal on a spare Mac or VM, and start with <code>restore --plan</code>.</div></div>
 
@@ -162,6 +180,10 @@ MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash i
     <details><summary>A file I expected is missing from capture</summary><p>Check <code>manifest/capture-report.txt</code> and the capture log for a <code>WARN</code>. Usual causes: Full Disk Access not granted (grant it and re-run), or the file looked like a credential and was kept out of the plaintext (it is in the encrypted bundle, or named in the report).</p></details>
     <details><summary>restore says the data folder is incomplete or changed</summary><p>The sync has not finished, or something was edited after capture. Wait for the sync, run <code>migrate verify</code> to see which files differ, and copy the folder again. Re-capture if the old Mac's folder is itself wrong. <code>--skip-verify</code> exists, but it removes the protection.</p></details>
     <details><summary>The capture could not build the encrypted secrets bundle</summary><p>The keys and credential files capture found are not in the data folder, and restoring cannot bring them back, so <code>restore</code>, <code>verify</code> and <code>doctor</code> report it as a failure. On the old Mac, run capture again and fix what <code>manifest/capture-report.txt</code> reports, then copy the data folder again. A bundle an earlier capture left in the folder is not used: capture moves it to <code>~/.migration-machine-state/earlier-bundles/</code>.</p></details>
+    <details><summary>send cannot find the new Mac</summary><p>Check <code>receive</code> still says <i>Waiting for the old Mac</i> and that both Macs are on the same network. Guest and office Wi-Fi often stop devices from seeing each other: join the Macs with a Thunderbolt or USB-C cable instead. Then pass the address the new Mac printed: <code>./migrate send --to 192.168.1.20:51234</code>.</p></details>
+    <details><summary>The codes do not match</summary><p>Each Mac shows its own code; type the code from the <i>other</i> Mac's screen. After three wrong tries nothing is sent. If you typed them right, another device answered: stop both Macs and start again, or use a cable.</p></details>
+    <details><summary>The connection dropped during a send</summary><p>Both Macs wait up to 5 minutes and continue where they stopped. If that is not enough, run <code>receive</code> and <code>send</code> again: files that already arrived are kept and are not sent twice.</p></details>
+    <details><summary>macOS asks whether mm-link may accept connections</summary><p>Allow it on the new Mac. It listens only while <code>receive</code> runs.</p></details>
     <details><summary>Every command exits 3</summary><p>3 means it finished with warnings or findings, not that it failed. Read the <code>WARN:</code> lines. Only <code>0</code> means nothing needs a look.</p></details>
     <details><summary>doctor says toolchain versions are still to install</summary><p>Install nvm, pyenv or rbenv (<code>brew install nvm</code>), then run <code>./migrate restore --only toolchains</code>. Versions that are already installed are skipped.</p></details>
     <details><summary>audit could not search everywhere</summary><p>A code folder, or one inside it, could not be read, so a repository there was not checked, and audit exits 1 instead of saying nothing is at risk. Fix the permissions it names, or give your terminal Full Disk Access (System Settings, Privacy &amp; Security), then run audit again before you wipe the Mac. A <code>--root</code> that is not a folder is reported the same way.</p></details>
@@ -172,10 +194,10 @@ MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash i
     <details><summary>VS Code extensions did not install</summary><p>Enable the <code>code</code> CLI in VS Code (<i>Shell Command: Install 'code' command in PATH</i>), then re-run the step.</p></details>
     <details><summary>“Refusing to use a manifest from outside this install”</summary><p>The manifest isn't in the install or your data folder. Read it, then either move it into your data folder or add <code>--trust</code>.</p></details>
     <details><summary>“checksum mismatch” from the installer</summary><p>The download didn't match the pinned hash, so nothing was installed. Retry on a different network; if it persists, <a href="https://github.com/callmesukhi/migration-machine/issues" target="_blank" rel="noopener">open an issue</a> with both hashes from the error.</p></details>
-    <p class="muted">More detail lives in <code>docs/RUNBOOK.md</code> in the repo.</p>
+    <p class="muted">More detail lives in <code>docs/RUNBOOK.md</code> and <code>docs/TRANSFER.md</code> in the repo.</p>
   </article>
 
-  <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#wizard" class="on">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a></aside>
+  <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#wizard" class="on">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a><a href="#send">Send over your network</a><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a></aside>
 </div>
 
 <footer><div class="wrap foot"><div><a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="./">Home</a><a href="manifest">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>

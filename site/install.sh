@@ -29,16 +29,24 @@ set -eu
 
 REPO="callmesukhi/migration-machine"
 
-# Pinned release. Bump BOTH lines when cutting a release (see CONTRIBUTING.md):
-#   curl -fsSL https://github.com/callmesukhi/migration-machine/archive/<tag>.tar.gz | shasum -a 256
+# Pinned release. Bump ALL THREE lines when cutting a release (see CONTRIBUTING.md).
+# From v0.2.0 on, pin the release asset, which also holds the prebuilt transfer
+# helper (bin/mm-link), and copy its sha256 from the .sha256 file next to it:
+#   https://github.com/callmesukhi/migration-machine/releases/download/<tag>/migration-machine-<tag>.tar.gz
 PINNED_REF="v0.1.0"
+PINNED_URL="https://github.com/$REPO/archive/$PINNED_REF.tar.gz"
 PINNED_SHA256="113e9f2eb0eea5c4cd50e76ff03a4d4ca5fe6c61802837968addc213a3237421"
 
 REF="${MIGRATION_MACHINE_REF:-$PINNED_REF}"
 DEST="${MIGRATION_MACHINE_HOME:-$HOME/.migration-machine}"
 # GitHub's bare archive endpoint resolves a branch, tag, or commit SHA, so we
 # do not have to guess what kind of ref MIGRATION_MACHINE_REF is.
-TARBALL="${MIGRATION_MACHINE_TARBALL_URL:-https://github.com/$REPO/archive/$REF.tar.gz}"
+if [ "$REF" = "$PINNED_REF" ]; then
+  default_tarball="$PINNED_URL"
+else
+  default_tarball="https://github.com/$REPO/archive/$REF.tar.gz"
+fi
+TARBALL="${MIGRATION_MACHINE_TARBALL_URL:-$default_tarball}"
 
 # Which checksum (if any) must the download match?
 if [ -n "${MIGRATION_MACHINE_SHA256:-}" ]; then

@@ -13,6 +13,9 @@ backups/
 manifests/local-*.json
 manifests/*.private.json
 
+# The transfer helper, built from link/ on first use (releases ship it prebuilt)
+/bin/
+
 # macOS noise
 .DS_Store
 .AppleDouble

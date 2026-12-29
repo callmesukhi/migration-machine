@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format is based on
   `--trust` (or set `MIGRATE_TRUST=1`), including for `--dry-run`.
 
 ### Changed
+- `capture` now suggests `migrate send` as the next step (moving the folder
+  yourself still works), and the installer can pin a release asset (`PINNED_URL`),
+  so the next pinned release installs the prebuilt transfer helper.
 - **Exit codes now tell the truth** (all commands): 0 worked, 1 failed, 2 bad usage
   or an unsafe input refused, 3 finished with warnings or findings. Before, a failed
   capture still printed "Done" and exited 0. A step script may exit 3 to say "ok, with
@@ -42,6 +45,19 @@ All notable changes to this project are documented here. The format is based on
   bash 3.2), dry-runs both shipped manifests there, and shellchecks `site/install.sh`.
 
 ### Added
+- **`migrate send` and `migrate receive`**: move the data folder straight to the
+  new Mac over the local network, with no drive or cloud folder. Run `receive` on
+  the new Mac, then `send` on the old one: `send` captures, verifies and finds the
+  new Mac (Bonjour, or `--to HOST:PORT`); both Macs show a 6-digit code that you
+  type into the other one; the folder moves encrypted (X25519, HKDF-SHA256,
+  AES-256-GCM) and resumes after a dropped connection; the new Mac checks every
+  file against the old Mac's fingerprint before the folder appears, then runs
+  `verify` and `restore --plan`. Powered by `mm-link`, a standard-library-only Go
+  helper in `link/`, built on first use in a clone or shipped prebuilt in a
+  release. See `docs/TRANSFER.md`.
+- Release workflow: a `v*` tag builds a universal `mm-link` and publishes a release
+  tarball with a sha256 and a build provenance attestation. The Homebrew formula
+  installs that prebuilt helper (a `--HEAD` install builds it with Go).
 - **`migrate verify`** (read-only): checks a data folder before you trust it:
   complete (no in-progress marker), unchanged since capture (`SHA256SUMS`), the
   Brewfile matches the Homebrew version noted, the bundle exists and is encrypted
