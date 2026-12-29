@@ -64,10 +64,12 @@ Extra files: list one path per line (`~/...`, or an absolute path inside your ho
 
 Your code: capture looks for git repositories in `~/code`, `~/src`, `~/dev`, `~/projects`, `~/work`, `~/Developer`, `~/repos`, `~/git`, `~/GitHub`, `~/workspace` and `~/Documents/GitHub`. When none of those exist it searches your whole home folder, except hidden folders (those repositories belong to tools, like editor plugins). List other folders, one per line, in `~/Sync/migration/repo-roots.txt`. On the new Mac each repository is cloned again from the remote its branch tracks (else `origin`), so only what that remote lacks travels, in the encrypted bundle:
 
-- commits on no remote, branches, tags and stashes;
+- commits on no remote, branches, tags and stashes, with the Git LFS file contents they (and your staged files) point at;
 - staged and unstaged changes (a submodule moved to another commit, once staged, too), deleted files and untracked files, with their permissions;
 - git-ignored files that look like secrets (`.env`, keys), but not other git-ignored files such as build output, `node_modules` or caches;
 - `.git/config`, hooks and `.git/info`.
+
+Git LFS files come back as small pointer files: install git-lfs and run `git lfs pull` in the repository to get their contents (the ones that traveled are already in it, the rest come from the remote).
 
 To know what a remote lacks, capture asks it what it has now (a fetch into a temporary folder; your repositories are not changed), so a branch that was merged and deleted there still travels. A repository with no remote, or whose remote cannot be reached or wants a password, travels whole, and on the new Mac that history rebuilds it even if the remote is out of reach. If a remote's history might be rewritten (force-pushed) before you restore, or the new Mac will not be able to reach it, capture with `CAPTURE_REPOS_FULL=1 ./migrate capture` to carry whole histories. `CAPTURE_REPOS=0` carries no repositories, and `CAPTURE_REPOS_DEPTH` (default 5) sets how deep the search goes.
 

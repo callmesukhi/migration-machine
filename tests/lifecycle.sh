@@ -2117,7 +2117,30 @@ if [ "$MAC" = 1 ]; then
   gitq "$H/code/super/mod" checkout HEAD~1; gitq "$H/code/super" add mod; gitq "$H/code/super" commit -m sub
   gitq "$H/code/super" push; gitq "$H/code/super/mod" checkout main; gitq "$H/code/super" add mod
   check "G8 (the submodule move is staged)" test "$(git -C "$H/code/super" diff --cached --name-only)" = mod
+  # Git LFS: commits hold pointers, the contents are in .git/lfs/objects (written here
+  # by hand, as git-lfs would).
+  lfsobj() {   # lfsobj REPO CONTENT -> where REPO keeps that content
+    local oid; oid="$(printf '%s' "$2" | shasum -a 256 | cut -d' ' -f1)"
+    printf '%s/.git/lfs/objects/%s/%s/%s\n' "$1" "${oid:0:2}" "${oid:2:2}" "$oid"
+  }
+  lfsadd() {   # lfsadd REPO FILE CONTENT: stage FILE as a pointer to CONTENT
+    local o; o="$(lfsobj "$1" "$3")"
+    mkdir -p "$(dirname "$o")"; printf '%s' "$3" > "$o"
+    printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %s\n' "$(basename "$o")" "${#3}" > "$1/$2"
+    gitq "$1" add "$2"
+  }
+  mkrepo lfsy pushed
+  lfsadd "$H/code/lfsy" pushed.bin "content the LFS store has"; gitq "$H/code/lfsy" commit -m pushed; gitq "$H/code/lfsy" push
+  lfsadd "$H/code/lfsy" local.bin "content only this Mac has"; gitq "$H/code/lfsy" commit -m local
+  lfsadd "$H/code/lfsy" staged.bin "staged content"
+  mkrepo lfsolo
+  lfsadd "$H/code/lfsolo" solo.bin "content of a repository with no remote"; gitq "$H/code/lfsolo" commit -m solo
+  # A repository with no commit yet: a staged file, edited since.
+  mkdir -p "$H/code/unborn"; gitq "$H/code/unborn" init
+  echo staged > "$H/code/unborn/s.txt"; gitq "$H/code/unborn" add s.txt; echo edited >> "$H/code/unborn/s.txt"
   run "$GOODIN" capture
+  check "G8 Git LFS contents the remote may lack are carried" out_has "1 changed or untracked file(s); with the contents of 2 Git LFS file(s) it points at"
+  check "G8 all of them when there is no remote" out_has "~/code/lfsolo: it has no remote, so its whole history is carried; with the contents of 1 Git LFS file(s) it points at"
   check "G8 its own ssh command reaches the remote" out_has "~/code/sshy: nothing exists only here: it is cloned again from ssh://fake.invalid"
   check "G8 a relative remote is asked from the repository" out_has "~/code/rel: nothing exists only here: it is cloned again from ../../../remote-rel.git"
   check "G8 capture finishes" test "$RC" -ne 1
@@ -2154,14 +2177,21 @@ if [ "$MAC" = 1 ]; then
   check "G8 a staged move of a submodule is staged again" test "$(git -C "$OLDH/code/super" ls-files -s mod)" = "$(git -C "$H/code/super" ls-files -s mod)"
   check "G8 the .env keeps its permissions" test "$(stat -f %Lp "$H/code/envy/.env")" = 600
   check "G8 untracked files with odd names are back" file_has "$H/code/oddnl/x"$'\n'"y" "both"
+  check "G8 the Git LFS content only the old Mac had is back" file_has "$(lfsobj "$H/code/lfsy" "content only this Mac has")" "content only this Mac has"
+  check "G8 so is that of a staged file" file_has "$(lfsobj "$H/code/lfsy" "staged content")" "staged content"
+  check "G8 and that of a repository with no remote" file_has "$(lfsobj "$H/code/lfsolo" "content of a repository with no remote")" "content of a repository with no remote"
+  check "G8 but not what the remote's LFS store has" absent "$(lfsobj "$H/code/lfsy" "content the LFS store has")"
+  check "G8 a repository with no commit yet is restored" same_repo "$OLDH/code/unborn" "$H/code/unborn"
   echo changed >> "$H/code/linky/z.txt"
   echo changed >> "$H/code/oddq/\"q\""; echo changed >> "$H/code/oddnl/x"$'\n'"y"; echo changed >> "$H/code/oddcr/c"$'\r'
+  echo again >> "$H/code/unborn/s.txt"
   run "$PASS1\n" restore --yes --only repos
   check "G8 a change after an untracked link to a folder is still noticed" out_has "~/code/linky: restored earlier and changed since"
   check "G8 not taken for a match" out_lacks "~/code/linky: already restored"
   check "G8 a change to a file named in quotes is noticed" out_has "~/code/oddq: restored earlier and changed since"
   check "G8 a change to a file with a line break in its name is noticed" out_has "~/code/oddnl: restored earlier and changed since"
   check "G8 a change to a file whose name ends in a carriage return is noticed" out_has "~/code/oddcr: restored earlier and changed since"
+  check "G8 a change to a staged file in a repository with no commit yet is noticed" out_has "~/code/unborn: restored earlier and changed since"
   # What restore records when the result was not exact: what it got differs from the capture.
   awk -F'\t' -v OFS='\t' '$1 ~ /\/code\/linky$/ { $3 = "not-what-was-captured" } { print }' "$S/repos-restored.tsv" > "$TM/record"
   mv "$TM/record" "$S/repos-restored.tsv"

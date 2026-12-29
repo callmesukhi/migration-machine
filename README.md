@@ -205,7 +205,7 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 ## What it does not do
 
 - Re-grant app permissions (Full Disk Access, Accessibility, Screen Recording), app sign-ins, license keys and Keychain. See [docs/RUNBOOK.md](docs/RUNBOOK.md) for the manual checklist.
-- Move your data (Documents, Photos) or databases and Docker volumes. Repositories move, but not their git-ignored build output and caches (`node_modules`, `.venv`, `dist`: rebuild them), the uncommitted changes inside submodules and linked worktrees, or Git LFS files (`git lfs pull` fetches them again). `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
+- Move your data (Documents, Photos) or databases and Docker volumes. Repositories move, but not their git-ignored build output and caches (`node_modules`, `.venv`, `dist`: rebuild them), the uncommitted changes inside submodules and linked worktrees, or the Git LFS file contents their remote already has (`git lfs pull` fetches them again; contents only the old Mac has do travel). `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
 - Undo what it installed through other tools: `migrate undo` reverses files and preferences, but not Homebrew packages, editor extensions or language versions.
 
 ## Credit

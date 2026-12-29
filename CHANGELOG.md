@@ -19,7 +19,8 @@ All notable changes to this project are documented here. The format is based on
   branch merged and deleted there still travels. A repository whose remote
   cannot be reached travels with its whole history. One in the middle of a
   merge, rebase, cherry-pick, revert or bisect is not carried: capture says how
-  to finish or stop it first.
+  to finish or stop it first. The Git LFS file contents the carried commits and
+  staged files point at travel with them.
 - `restore` has a new last phase, `repos`: each repository is cloned again from
   its remote, gets that work back, and is checked against the old Mac's state.
   `--plan` shows what it will do, a re-run leaves restored repositories alone,

@@ -112,7 +112,9 @@ repo_digest() {
     rgit "$d" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames \
       | tr '\0' '\n' | grep -v '^? .*/$'
     # shellcheck disable=SC2086  # the options are words on purpose
-    if rgit "$d" rev-parse -q --verify HEAD >/dev/null; then rgit "$d" diff $REPO_DIFF_OPTS --ignore-submodules=all HEAD; fi
+    # With no commit yet, what the files hold beyond the index (status has the index).
+    if rgit "$d" rev-parse -q --verify HEAD >/dev/null; then rgit "$d" diff $REPO_DIFF_OPTS --ignore-submodules=all HEAD
+    else rgit "$d" diff $REPO_DIFF_OPTS --ignore-submodules=all; fi
     echo '(submodules)'
     rgit "$d" ls-files -s | grep '^160000 '
     repo_untracked "$d" | _repo_path_sums "$d" modes
@@ -196,6 +198,19 @@ _repo_in_progress() {
   else
     return 1
   fi
+}
+
+# _repo_lfs_oids PROBE < OBJECT-IDS -> the Git LFS content id of each object that is an
+# LFS pointer: a blob under 1 KB that starts with the LFS spec line.
+_repo_lfs_oids() {
+  _pgit "$1" cat-file --batch-check='%(objecttype) %(objectname) %(objectsize)' 2>/dev/null \
+    | awk '$1 == "blob" && $3 < 1024 { print $2 }' \
+    | _pgit "$1" cat-file --batch='OBJ %(objectname) %(objectsize)' 2>/dev/null \
+    | LC_ALL=C awk '
+        left <= 0 { if ($1 == "OBJ") { left = $3 + 1; first = 1; lfs = 0 } next }
+        { left -= length($0) + 1
+          if (first) { lfs = ($0 == "version https://git-lfs.github.com/spec/v1"); first = 0 }
+          else if (lfs && length($0) == 75 && $0 ~ /^oid sha256:[0-9a-f]+$/) print substr($0, 12) }'
 }
 
 # repo_clone_remote DIR -> the remote a new clone should come from: the one the current
@@ -298,7 +313,7 @@ _repo_probe_fetch() {
 # DIR is only read. SCRATCH is an empty private folder for temporary files.
 # With CAPTURE_REPOS_FULL=1 the whole history travels, not only what the remote lacks.
 repo_capture() {
-  local d="$1" out="$2" scratch="$3" fmt h remote url nc p f nf=0 ng=0 ni=0 ns nt=0 reach=0 probe why=""
+  local d="$1" out="$2" scratch="$3" fmt h remote url nc p f nf=0 ng=0 ni=0 nl=0 ns nt=0 reach=0 probe why=""
   local pos=() cnt=() neg=() s
   REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""; REPO_SUMMARY=""; REPO_FROM=""; REPO_ONLY=0
   if [ -f "$d/.git" ]; then
@@ -443,6 +458,23 @@ repo_capture() {
     fi
   fi
 
+  # Git LFS keeps file contents in .git/lfs/objects; commits hold only small pointers to
+  # them, and the remote's LFS store has only what was pushed. So the contents that the
+  # carried commits and stashes, and the staged files, point at travel too.
+  if [ -d "$d/.git/lfs/objects" ]; then
+    { _pgit "$probe" rev-list --objects --filter=blob:limit=1024 "${pos[@]}" ${neg[@]+"${neg[@]}"} 2>/dev/null | cut -d' ' -f1
+      rgit "$d" diff --cached --raw --no-abbrev --no-renames --ignore-submodules=all 2>/dev/null | awk '{ print $4 }'
+    } | _repo_lfs_oids "$probe" | LC_ALL=C sort -u | while IFS= read -r p; do
+      f="${p:0:2}/${p:2:2}/$p"
+      [ -f "$d/.git/lfs/objects/$f" ] && [ ! -L "$d/.git/lfs/objects/$f" ] && printf '%s\0' "$f"
+    done > "$scratch/lfs"
+    if [ -s "$scratch/lfs" ]; then
+      nl="$(tr -cd '\0' < "$scratch/lfs" | wc -c | tr -d ' ')"
+      COPYFILE_DISABLE=1 tar -c -f "$out/lfs.tar" -C "$d/.git/lfs/objects" --no-recursion --null -T "$scratch/lfs" 2>"$scratch/err" \
+        || { REPO_MSG="could not copy its Git LFS files: $(tail -n 1 "$scratch/err")"; return 1; }
+    fi
+  fi
+
   rgit "$d" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames > "$out/status.z" 2>/dev/null
   REPO_DIGEST="$(repo_digest "$d")"
   printf '%s\n' "$REPO_DIGEST" > "$out/digest"
@@ -456,7 +488,7 @@ repo_capture() {
     REPO_MSG="its remote could not be asked what it has (${why:-no answer}), so its whole history is carried, with $ns stash(es) and $((nf + ng)) changed or untracked file(s)"
     [ "$ni" -gt 0 ] && REPO_MSG="$REPO_MSG, $ni git-ignored secret file(s)"
     REPO_ONLY=1
-  elif [ "$nc" -eq 0 ] && [ "$ns" -eq 0 ] && [ "$nt" -eq 0 ] && [ "$((nf + ng + ni))" -eq 0 ]; then
+  elif [ "$nc" -eq 0 ] && [ "$ns" -eq 0 ] && [ "$nt" -eq 0 ] && [ "$((nf + ng + ni + nl))" -eq 0 ]; then
     REPO_MSG="nothing exists only here: it is cloned again from $REPO_FROM"
   else
     REPO_ONLY=1
@@ -465,6 +497,7 @@ repo_capture() {
     [ "$ni" -gt 0 ] && REPO_MSG="$REPO_MSG, $ni git-ignored secret file(s)"
   fi
   [ -n "$remote" ] && [ "${CAPTURE_REPOS_FULL:-0}" = "1" ] && REPO_MSG="$REPO_MSG (its whole history is carried: CAPTURE_REPOS_FULL=1)"
+  [ "$nl" -gt 0 ] && REPO_MSG="$REPO_MSG; with the contents of $nl Git LFS file(s) it points at"
   [ -f "$d/.gitmodules" ] && _repo_note "it has submodules: after the restore, run 'git submodule update --init --recursive' in it (their own unpushed work is not carried)"
   [ "$(rgit "$d" worktree list --porcelain 2>/dev/null | grep -c '^worktree ')" -gt 1 ] \
     && _repo_note "it has linked worktrees: their branches are carried, their uncommitted changes are not"
@@ -704,6 +737,10 @@ _repo_build() {
   fi
   if [ -f "$item/files.tar" ]; then
     tar -x -p -f "$item/files.tar" -C "$tmp" 2>"$scratch/err" || { REPO_MSG="could not put back its working files: $(tail -n 1 "$scratch/err")"; return 1; }
+  fi
+  if [ -f "$item/lfs.tar" ]; then
+    { mkdir -p "$tmp/.git/lfs/objects" && tar -x -p -f "$item/lfs.tar" -C "$tmp/.git/lfs/objects"; } 2>"$scratch/err" \
+      || { REPO_MSG="could not put back its Git LFS files: $(tail -n 1 "$scratch/err")"; return 1; }
   fi
   if [ -f "$item/flagged.z" ]; then
     : > "$scratch/assume"; : > "$scratch/skip"
