@@ -253,8 +253,10 @@ undo_file() {
 # undo_repo DIGEST DEST -> move a repository the restore rebuilt to <run>/undone-repos/,
 # unless it changed after the restore (its digest differs): then it is KEPT, and with
 # --force it is moved anyway. It is never deleted, so nothing in it can be lost.
+# Deeper ones come first: one that holds a repository that stays stays as well (moving
+# it would take that one along), and HELD_REPOS lists those that stay.
 undo_repo() {
-  local want="$1" dest="$2" cur to n=1
+  local want="$1" dest="$2" cur to n=1 h
   case "$dest" in
     "$HOME"/*) ;;
     *) warn "$dest is outside your home folder; left alone"; N_KEPT=$((N_KEPT + 1)); return ;;
@@ -268,16 +270,25 @@ undo_repo() {
   if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then N_SAME=$((N_SAME + 1)); settled "$dest"; return; fi
   if [ -L "$dest" ] || [ ! -d "$dest/.git" ]; then
     say "KEEP" "$(tilde "$dest")" "(is not that repository any more; left alone)"
-    N_KEPT=$((N_KEPT + 1)); return
+    N_KEPT=$((N_KEPT + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'; return
   fi
   if ! git --version >/dev/null 2>&1; then
     fail "git does not work on this Mac, so $(tilde "$dest") could not be checked; it was not moved"
-    N_FAILED=$((N_FAILED + 1)); return
+    N_FAILED=$((N_FAILED + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'; return
   fi
+  while IFS= read -r h; do
+    case "$h" in
+      "$dest"/*)
+        say "KEEP" "$(tilde "$dest")" "(it holds $(tilde "$h"), which stays, so it stays too)"
+        N_KEPT=$((N_KEPT + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'; return ;;
+    esac
+  done <<EOF
+$HELD_REPOS
+EOF
   cur="$(repo_digest "$dest")"
   if [ "$cur" != "$want" ] && [ "$FORCE" != "1" ]; then
     say "KEEP" "$(tilde "$dest")" "(repository changed since the restore; --force moves it aside anyway, with your changes)"
-    N_KEPT=$((N_KEPT + 1)); return
+    N_KEPT=$((N_KEPT + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'; return
   fi
   to="$RUN/undone-repos/$(home_rel "$dest")"
   while [ -e "$to" ] || [ -L "$to" ]; do n=$((n + 1)); to="$RUN/undone-repos/$(home_rel "$dest").$n"; done
@@ -289,7 +300,7 @@ undo_repo() {
     say "MOVE" "$(tilde "$dest")" "(repository; moved to $(tilde "$to"))"
     N_REPOS=$((N_REPOS + 1)); settled "$dest"
   else
-    fail "could not move $(tilde "$dest") to $(tilde "$to")"; N_FAILED=$((N_FAILED + 1))
+    fail "could not move $(tilde "$dest") to $(tilde "$to")"; N_FAILED=$((N_FAILED + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'
   fi
 }
 
@@ -388,7 +399,7 @@ process_run() {
   local name="$1" journal origin lsha dest rel kind domain had rname
   RUN="$ROOT/$name"
   journal="$RUN/journal.tsv"
-  N_REMOVED=0; N_RESTORED=0; N_KEPT=0; N_SAME=0; N_FAILED=0; N_PREFS=0; N_REPOS=0
+  N_REMOVED=0; N_RESTORED=0; N_KEPT=0; N_SAME=0; N_FAILED=0; N_PREFS=0; N_REPOS=0; HELD_REPOS=""
   if [ ! -f "$journal" ]; then
     fail "$name has no journal, so it cannot be undone"
     N_FAILED=1
@@ -398,13 +409,15 @@ process_run() {
 
   section "$([ "$ACTION" = dry ] && echo 'Would undo' || echo 'Undoing') $name ($(run_when "$name"))"
 
-  # Repositories first, newest first: a file this run put inside one goes with it.
+  # Repositories first, newest first: a file this run put inside one goes with it. One
+  # inside another comes before it.
   while IFS="$TAB" read -r lsha dest; do
     [ -n "$dest" ] || continue
     undo_repo "$lsha" "$dest"
   done <<EOF
 $(awk -F'\t' '$1 == "REPO" { if (!($3 in last)) order[++n] = $3; last[$3] = $2 }
-  END { for (i = n; i >= 1; i--) printf "%s\t%s\n", last[order[i]], order[i] }' "$journal")
+  END { for (i = n; i >= 1; i--) printf "%d\t%s\t%s\n", length(order[i]), last[order[i]], order[i] }' "$journal" \
+  | LC_ALL=C sort -s -t "$TAB" -k1,1nr | cut -f2-)
 EOF
 
   # One line per file, newest change first: the first journal row of a file says what it

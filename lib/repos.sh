@@ -71,7 +71,20 @@ REPO_DIFF_OPTS="--binary --full-index --no-renames --no-ext-diff --no-textconv -
 # repo_untracked DIR -> its untracked files (not ignored), NUL-separated. A nested
 # repository shows up as "name/": it is found and carried on its own, so it is left out.
 repo_untracked() {
-  rgit "$1" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n' | grep -v '/$' | tr '\n' '\0'
+  local p
+  while IFS= read -r -d '' p; do
+    case "$p" in */) ;; *) printf '%s\0' "$p" ;; esac
+  done < <(rgit "$1" ls-files -z --others --exclude-standard 2>/dev/null)
+}
+
+# repo_flagged DIR -> its tracked files git is told to look past (assume-unchanged or
+# skip-worktree, often set to keep local edits to a config file out of git), as
+# "TAG MODE ID STAGE<tab>PATH", NUL-separated. Local edits to them do not show in git.
+repo_flagged() {
+  local r
+  while IFS= read -r -d '' r; do
+    case "$r" in [hsS]\ *) printf '%s\0' "$r" ;; esac
+  done < <(rgit "$1" ls-files -v -s -z 2>/dev/null)
 }
 
 # repo_ignored_secrets DIR -> its git-ignored files that look like secrets, outside
@@ -100,6 +113,11 @@ repo_digest() {
     repo_untracked "$d" | _repo_path_sums "$d"
     echo '(ignored secrets)'
     repo_ignored_secrets "$d" | _repo_path_sums "$d"
+    echo '(flagged)'
+    repo_flagged "$d" | tr '\0' '\n'
+    repo_flagged "$d" | while IFS= read -r -d '' r; do
+      r="${r#*$TAB}"; [ -e "$d/$r" ] || [ -L "$d/$r" ] && printf '%s\0' "$r"
+    done | _repo_path_sums "$d"
   } 2>/dev/null | _sha256_stdin
 }
 
@@ -228,7 +246,7 @@ _repo_probe_fetch() {
 # DIR is only read. SCRATCH is an empty private folder for temporary files.
 # With CAPTURE_REPOS_FULL=1 the whole history travels, not only what the remote lacks.
 repo_capture() {
-  local d="$1" out="$2" scratch="$3" fmt h remote url nc p nf=0 ng=0 ni=0 ns nt=0 reach=0 probe why=""
+  local d="$1" out="$2" scratch="$3" fmt h remote url nc p f nf=0 ng=0 ni=0 ns nt=0 reach=0 probe why=""
   local pos=() cnt=() neg=() s
   REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""; REPO_SUMMARY=""; REPO_FROM=""; REPO_ONLY=0
   if [ -f "$d/.git" ]; then
@@ -346,6 +364,14 @@ repo_capture() {
     rgit "$d" ls-files -z >> "$scratch/paths" 2>/dev/null
   fi
   repo_untracked "$d" >> "$scratch/paths"
+  # Files git is told to look past: their flags travel, and their content when it is not
+  # what git has for them.
+  while IFS= read -r -d '' p; do
+    printf '%s\0' "$p" >> "$out/flagged.z"
+    f="${p#*$TAB}"; p="${p%%$TAB*}"; p="${p#* * }"; p="${p%% *}"
+    [ -f "$d/$f" ] && [ ! -L "$d/$f" ] || continue
+    [ "$(rgit "$d" hash-object -- "$f" 2>/dev/null)" = "$p" ] || printf '%s\0' "$f" >> "$scratch/paths"
+  done < <(repo_flagged "$d")
   : > "$scratch/keep"; : > "$out/gone.z"
   while IFS= read -r -d '' p; do
     [ -n "$p" ] || continue
@@ -522,7 +548,9 @@ _repo_build() {
     # The ssh command it sets for itself (a key of its own, say), as capture used.
     ssh="$(git config -f "$item/config" --get core.sshCommand 2>/dev/null)"
     [ -n "$ssh" ] && cl=(-c "core.sshCommand=$ssh")
-    if ! GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git ${cl[@]+"${cl[@]}"} clone -q --no-checkout --origin "$name" -- "$url" "$tmp" 2>"$scratch/err"; then
+    # Cloned from inside the folder it is built in, beside its place, so that a remote
+    # given as a relative path is found where it was from the old Mac's copy.
+    if ! ( cd "$tmp" && GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git ${cl[@]+"${cl[@]}"} clone -q --no-checkout --origin "$name" -- "$url" . ) 2>"$scratch/err"; then
       line="$(_git_err "$scratch/err")"
       offline="could not clone it from $(url_display "$url"): $line. Sign in (for GitHub: gh auth login, or check ssh -T git@github.com), then run: migrate restore --only repos"
       # When its whole history was carried, the repository can be rebuilt without the
@@ -615,6 +643,19 @@ _repo_build() {
   fi
   if [ -f "$item/files.tar" ]; then
     tar -x -p -f "$item/files.tar" -C "$tmp" 2>"$scratch/err" || { REPO_MSG="could not put back its working files: $(tail -n 1 "$scratch/err")"; return 1; }
+  fi
+  if [ -f "$item/flagged.z" ]; then
+    : > "$scratch/assume"; : > "$scratch/skip"
+    while IFS= read -r -d '' line; do
+      case "$line" in [hs]\ *) printf '%s\0' "${line#*$TAB}" >> "$scratch/assume" ;; esac
+      case "$line" in [sS]\ *) printf '%s\0' "${line#*$TAB}" >> "$scratch/skip" ;; esac
+    done < "$item/flagged.z"
+    if [ -s "$scratch/assume" ] && ! restore_git "$tmp" update-index --assume-unchanged -z --stdin < "$scratch/assume" 2>"$scratch/err"; then
+      _repo_note "its files marked assume-unchanged could not be marked again ($(tail -n 1 "$scratch/err"))"
+    fi
+    if [ -s "$scratch/skip" ] && ! restore_git "$tmp" update-index --skip-worktree -z --stdin < "$scratch/skip" 2>"$scratch/err"; then
+      _repo_note "its files marked skip-worktree could not be marked again ($(tail -n 1 "$scratch/err"))"
+    fi
   fi
 
   got="$(repo_digest "$tmp")"

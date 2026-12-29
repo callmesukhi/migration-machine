@@ -1867,7 +1867,7 @@ same_repo() {
   for q in "symbolic-ref -q HEAD" "rev-parse -q --verify HEAD" \
            "for-each-ref --format=%(objectname)%(refname) refs/heads refs/tags" \
            "stash list --format=%H%gs" \
-           "status --porcelain=v2 --untracked-files=all" "diff --cached --binary" "diff --binary"; do
+           "status --porcelain=v2 --untracked-files=all" "diff --cached --binary" "diff --binary" "ls-files -v"; do
     # shellcheck disable=SC2086  # the git arguments are words on purpose
     a="$(GIT_CONFIG_GLOBAL=/dev/null git --no-optional-locks -C "$1" $q 2>&1)"
     # shellcheck disable=SC2086
@@ -2072,6 +2072,17 @@ if [ "$MAC" = 1 ]; then
   gitq "$H/code/swap" add dir f2; gitq "$H/code/swap" commit -m tree; gitq "$H/code/swap" push
   rm -r "$H/code/swap/dir" "$H/code/swap/f2"; echo now-a-file > "$H/code/swap/dir"
   mkdir "$H/code/swap/f2"; echo x > "$H/code/swap/f2/x"
+  echo nl > "$H/code/swap/new"$'\n'"line"
+  # Local edits git is told to look past.
+  mkrepo flags pushed
+  for f in cfg1 cfg2 cfg3; do echo base > "$H/code/flags/$f"; done
+  gitq "$H/code/flags" add cfg1 cfg2 cfg3; gitq "$H/code/flags" commit -m cfg; gitq "$H/code/flags" push
+  gitq "$H/code/flags" update-index --assume-unchanged cfg1 cfg3
+  gitq "$H/code/flags" update-index --skip-worktree cfg2
+  echo local-edit > "$H/code/flags/cfg1"; echo local-edit > "$H/code/flags/cfg2"
+  # A remote given as a path relative to the repository.
+  mkrepo rel pushed
+  gitq "$H/code/rel" remote set-url origin ../../../remote-rel.git
   # A remote reached only through the repository's own ssh command (a stand-in for ssh
   # that runs the remote side here).
   printf '%s\n' '#!/bin/sh' '[ "$1" = "-G" ] && exit 1' \
@@ -2087,6 +2098,7 @@ if [ "$MAC" = 1 ]; then
   gitq "$H/code/envy" push; echo 'KEY=from-the-old-mac' > "$H/code/envy/.env"
   run "$GOODIN" capture
   check "G8 its own ssh command reaches the remote" out_has "~/code/sshy: nothing exists only here: it is cloned again from ssh://fake.invalid"
+  check "G8 a relative remote is asked from the repository" out_has "~/code/rel: nothing exists only here: it is cloned again from ../../../remote-rel.git"
   check "G8 capture finishes" test "$RC" -ne 1
   check "G8 a branch deleted on the remote counts as work only here" out_has "~/code/squashed: cloned again from $SB/remote-squashed.git; carries 1 commit(s) on no remote"
   check "G8 so does a tag the remote does not have" out_has "1 tag(s) the remote does not have"
@@ -2113,6 +2125,10 @@ if [ "$MAC" = 1 ]; then
   check "G8 folders and files swapped for each other are restored" same_repo "$OLDH/code/swap" "$H/code/swap"
   check "G8 a repository is cloned with its own ssh command" same_repo "$OLDH/code/sshy" "$H/code/sshy"
   check "G8 with its git-ignored .env" file_has "$H/code/envy/.env" "from-the-old-mac"
+  check "G8 files marked assume-unchanged or skip-worktree keep their flags" same_repo "$OLDH/code/flags" "$H/code/flags"
+  check "G8 and their local edits" file_has "$H/code/flags/cfg1" "local-edit"
+  check "G8 both kinds" file_has "$H/code/flags/cfg2" "local-edit"
+  check "G8 a relative remote is cloned from beside its place" same_repo "$OLDH/code/rel" "$H/code/rel"
   echo changed >> "$H/code/linky/z.txt"
   run "$PASS1\n" restore --yes --only repos
   check "G8 a change after an untracked link to a folder is still noticed" out_has "~/code/linky: restored earlier and changed since"
@@ -2122,8 +2138,28 @@ if [ "$MAC" = 1 ]; then
   check "G8 (the copy cloned by hand is there)" test -f "$H/code/envy/.gitignore"
   run "$PASS1\n" restore --yes --only repos
   check "G8 a copy cloned by hand without its .env is not taken as restored" out_has "~/code/envy: a copy of it is already there and differs"
+
+  # --- G9: undo keeps a repository that holds one it keeps ---------------------
+  sandbox g9; seed_home
+  mkrepo parent pushed
+  mkdir -p "$H/code/parent/child"; gitq "$H/code/parent/child" init
+  echo c > "$H/code/parent/child/c.txt"; gitq "$H/code/parent/child" add c.txt; gitq "$H/code/parent/child" commit -m c
+  run "$GOODIN" capture
+  check "G9 capture finds the inner one too" out_has "~/code/parent/child: it has no remote"
+  OLDH="$H"
+  newhome_for_restore
+  run "$PASS1\n" restore --yes --only repos
+  check "G9 both are restored" same_repo "$OLDH/code/parent/child" "$H/code/parent/child"
+  echo mine >> "$H/code/parent/child/c.txt"
+  run "" undo --yes
+  check "G9 undo keeps the inner one you changed" file_has "$H/code/parent/child/c.txt" "mine"
+  check "G9 and the one that holds it" exists "$H/code/parent/.git"
+  check "G9 and says why" out_has "which stays, so it stays too"
+  run "" undo --yes --force "$(basename "$(ls -d "$S"/restores/restore-* | head -1)")"
+  check "G9 --force moves both aside" absent "$H/code/parent"
+  check "G9 with your change kept" file_has "$(ls -d "$S"/restores/restore-* | head -1)/undone-repos/code/parent/child/c.txt" "mine"
 else
-  skip "G2-G8 repository round trips need macOS (hdiutil)"
+  skip "G2-G9 repository round trips need macOS (hdiutil)"
 fi
 
 printf '\n== manifests ==\n'
