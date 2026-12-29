@@ -1982,6 +1982,25 @@ if [ "$MAC" = 1 ]; then
   check "G5 a folder holding only a matching .env becomes the repository" same_repo "$OLDH/code/work" "$H/code/work"
   check "G5 and restore says it kept the file" out_has "already in its folder were kept"
   check "G5 the step is not marked as done" absent "$S/receipts/repos"
+  # A folder where the repository has a file, and a move that fails part way, change nothing.
+  newhome_for_restore
+  mkdir -p "$H/code/work/a.txt"
+  echo mine > "$H/code/work/unique.txt"; echo child > "$H/code/work/a.txt/child"
+  run "$PASS1\n" restore --yes --only repos
+  check "G5 a folder where the repository has a file is refused" out_has "where the old Mac's repository has the file a.txt"
+  check "G5 and what was there is untouched" file_has "$H/code/work/unique.txt" "mine"
+  check "G5 all of it" file_has "$H/code/work/a.txt/child" "child"
+  newhome_for_restore
+  mkdir -p "$H/code/work/locked"
+  echo mine > "$H/code/work/unique.txt"; echo kept > "$H/code/work/locked/b"
+  chmod 555 "$H/code/work/locked"
+  run "$PASS1\n" restore --yes --only repos
+  chmod 755 "$H/code/work/locked"
+  check "G5 a move that fails part way exits 1" rc_is 1
+  check "G5 and puts back what it had moved" file_has "$H/code/work/unique.txt" "mine"
+  check "G5 and keeps the rest" file_has "$H/code/work/locked/b" "kept"
+  check "G5 and says the folder was left as it was" out_has "so its folder was left as it was"
+  check "G5 no build folder is left after a failed merge" no_build_dirs "$H/code"
 
   # --- G6: a remote that lost commits, a remote that is gone, and a retry -------
   sandbox g6; seed_home
@@ -2040,6 +2059,13 @@ if [ "$MAC" = 1 ]; then
   # All it has that the remote lacks is a tag, so what travels for it is only that tag.
   mkrepo tagonly pushed
   gitq "$H/code/tagonly" tag -a v2 -m release
+  # A shallow clone whose remote cannot be reached, and an untracked link to a folder.
+  mkrepo deep pushed
+  echo two >> "$H/code/deep/a.txt"; gitq "$H/code/deep" commit -am two; gitq "$H/code/deep" push
+  gitq "$H/code" clone --depth 1 --branch main "file://$SB/remote-deep.git" shallow
+  mv "$SB/remote-deep.git" "$SB/remote-deep.away"
+  mkrepo linky pushed
+  mkdir "$H/code/linky/d"; echo in > "$H/code/linky/d/in.txt"; ln -s d "$H/code/linky/a-link"; echo z > "$H/code/linky/z.txt"
   run "$GOODIN" capture
   check "G8 capture finishes" test "$RC" -ne 1
   check "G8 a branch deleted on the remote counts as work only here" out_has "~/code/squashed: cloned again from $SB/remote-squashed.git; carries 1 commit(s) on no remote"
@@ -2060,6 +2086,14 @@ if [ "$MAC" = 1 ]; then
   run "$PASS1\n" restore --yes --only repos
   check "G8 a retry once the remote is back restores it" rc_is 0
   check "G8 exactly" same_repo "$OLDH/code/tagonly" "$H/code/tagonly"
+  check "G8 the shallow clone was shallow on the old Mac" test -f "$OLDH/code/shallow/.git/shallow"
+  check "G8 rebuilt without its remote, its history can be read" git -C "$H/code/shallow" rev-list --count HEAD
+  check "G8 and it matches the old Mac" same_repo "$OLDH/code/shallow" "$H/code/shallow"
+  check "G8 a repository with an untracked link to a folder is restored" same_repo "$OLDH/code/linky" "$H/code/linky"
+  echo changed >> "$H/code/linky/z.txt"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 a change after an untracked link to a folder is still noticed" out_has "~/code/linky: restored earlier and changed since"
+  check "G8 not taken for a match" out_lacks "~/code/linky: already restored"
 else
   skip "G2-G8 repository round trips need macOS (hdiutil)"
 fi

@@ -85,8 +85,25 @@ repo_digest() {
       | tr '\0' '\n' | grep -v '^? .*/$'
     # shellcheck disable=SC2086  # the options are words on purpose
     if rgit "$d" rev-parse -q --verify HEAD >/dev/null; then rgit "$d" diff $REPO_DIFF_OPTS HEAD; fi
-    repo_untracked "$d" | tr '\0' '\n' | rgit "$d" hash-object --no-filters --stdin-paths 2>/dev/null
+    _repo_untracked_sums "$d"
   } 2>/dev/null | _sha256_stdin
+}
+
+# _repo_untracked_sums DIR -> a line for each untracked file: its content id, or for a
+# link where it points (as git records links). A file that cannot be read still gets
+# its own line, so one such file never hides the ones after it.
+_repo_untracked_sums() {
+  local d="$1" f out files=()
+  while IFS= read -r -d '' f; do
+    if [ -L "$d/$f" ]; then printf 'link %s %s\n' "$f" "$(readlink "$d/$f")"; else files+=("$f"); fi
+  done < <(repo_untracked "$d")
+  [ "${#files[@]}" -gt 0 ] || return 0
+  if out="$(printf '%s\n' "${files[@]}" | rgit "$d" hash-object --no-filters --stdin-paths 2>/dev/null)"; then
+    printf '%s\n' "$out"; return 0
+  fi
+  for f in "${files[@]}"; do
+    rgit "$d" hash-object --no-filters -- "$f" 2>/dev/null || printf 'unreadable %s\n' "$f"
+  done
 }
 
 # url_display URL -> URL without credentials: no user name or password in a URL with a
@@ -259,8 +276,12 @@ repo_capture() {
     rm -f "$out/objects.bundle"
     grep -q 'empty bundle' "$scratch/err" || { REPO_MSG="git could not bundle its commits: $(tail -n 1 "$scratch/err")"; return 1; }
   fi
-  # Only a bundle with nothing subtracted can rebuild the repository without its remote.
+  # Only a bundle with nothing subtracted can rebuild the repository without its remote,
+  # and a shallow one needs to know where its history was cut off.
   [ "$reach" = "1" ] || : > "$out/whole"
+  if [ -f "$d/.git/shallow" ]; then
+    cp -p "$d/.git/shallow" "$out/shallow" 2>"$scratch/err" || { REPO_MSG="could not copy .git/shallow: $(tail -n 1 "$scratch/err")"; return 1; }
+  fi
 
   # What you are told: your commits that are on no branch or tag of the remote (all of
   # them when there is no remote) and your tags it does not have. The commits git makes
@@ -407,37 +428,73 @@ repo_restore() {
 }
 
 # _repo_merge_into DEST BUILT SCRATCH -> DEST becomes the repository built in BUILT,
-# keeping the files DEST already had. Refused (5, nothing changed) when one of them
-# differs from the file of the same name in the repository.
+# keeping what DEST already had. Refused (5, nothing changed) when something there
+# differs from, or is in the way of, what the repository has at that path. When a move
+# fails part way, what was moved is put back first (1, nothing changed).
 _repo_merge_into() {
-  local dest="$1" built="$2" scratch="$3" f n=0 prev
-  ( cd "$dest" && find . \( -type f -o -type l \) -print0 ) > "$scratch/have" 2>/dev/null
+  local dest="$1" built="$2" scratch="$3" f p n=0 prev orig
+  if ! ( cd "$dest" && find . \( ! -type d -o -empty \) -print0 ) > "$scratch/have" 2>"$scratch/err"; then
+    REPO_MSG="its folder could not be read in full ($(tail -n 1 "$scratch/err")), so it was left alone. Move it aside, then run: migrate restore --only repos"
+    return 5
+  fi
   while IFS= read -r -d '' f; do
     f="${f#./}"
-    if [ -e "$built/$f" ] || [ -L "$built/$f" ]; then
-      if [ -L "$dest/$f" ] || [ -L "$built/$f" ]; then
-        [ -L "$dest/$f" ] && [ -L "$built/$f" ] && [ "$(readlink "$dest/$f")" = "$(readlink "$built/$f")" ] && continue
-      elif [ -f "$built/$f" ] && cmp -s "$dest/$f" "$built/$f"; then
-        continue
+    # Each folder on the way to it must be a real folder in the repository as well.
+    p="$f"
+    while [ "${p%/*}" != "$p" ]; do
+      p="${p%/*}"
+      if [ -L "$built/$p" ] || { [ -e "$built/$p" ] && [ ! -d "$built/$p" ]; }; then
+        REPO_MSG="its folder already holds $f, where the old Mac's repository has the file $p, so it was left alone. Move the folder aside, then run: migrate restore --only repos"
+        return 5
       fi
-      REPO_MSG="its folder already holds $f, which differs from the old Mac's, so it was left alone. Move the folder aside, then run: migrate restore --only repos"
-      return 5
+    done
+    [ -e "$built/$f" ] || [ -L "$built/$f" ] || continue
+    if [ -d "$dest/$f" ] && [ ! -L "$dest/$f" ]; then
+      [ -d "$built/$f" ] && [ ! -L "$built/$f" ] && continue
+    elif [ -L "$dest/$f" ] || [ -L "$built/$f" ]; then
+      [ -L "$dest/$f" ] && [ -L "$built/$f" ] && [ "$(readlink "$dest/$f")" = "$(readlink "$built/$f")" ] && continue
+    elif [ -f "$dest/$f" ] && [ -f "$built/$f" ] && cmp -s "$dest/$f" "$built/$f"; then
+      continue
+    fi
+    REPO_MSG="its folder already holds $f, which differs from the old Mac's, so it was left alone. Move the folder aside, then run: migrate restore --only repos"
+    return 5
+  done < "$scratch/have"
+  : > "$scratch/merged"
+  while IFS= read -r -d '' f; do
+    f="${f#./}"
+    { [ -d "$dest/$f" ] && [ ! -L "$dest/$f" ]; } || n=$((n + 1))
+    [ -e "$built/$f" ] || [ -L "$built/$f" ] && continue
+    if mkdir -p "$(dirname "$built/$f")" 2>"$scratch/err" && mv "$dest/$f" "$built/$f" 2>"$scratch/err"; then
+      printf '%s\0' "$f" >> "$scratch/merged"
+    else
+      REPO_MSG="could not move $f into the rebuilt repository ($(tail -n 1 "$scratch/err")), so its folder was left as it was"
+      _repo_unmerge "$dest" "$built" "$scratch/merged"; return 1
     fi
   done < "$scratch/have"
-  while IFS= read -r -d '' f; do
-    f="${f#./}"
-    [ -e "$built/$f" ] || [ -L "$built/$f" ] || { mkdir -p "$(dirname "$built/$f")" && mv "$dest/$f" "$built/$f"; } || {
-      REPO_MSG="could not move $f into the rebuilt repository"; return 1; }
-    n=$((n + 1))
-  done < "$scratch/have"
   prev="$built.prev"
-  if ! { mv "$dest" "$prev" && mv "$built" "$dest"; }; then
-    [ -e "$prev" ] && [ ! -e "$dest" ] && mv "$prev" "$dest"
-    REPO_MSG="it was rebuilt but could not be moved into place"; return 1
+  if ! mv "$dest" "$prev" 2>"$scratch/err"; then
+    REPO_MSG="it was rebuilt but could not be moved into place ($(tail -n 1 "$scratch/err")), so its folder was left as it was"
+    _repo_unmerge "$dest" "$built" "$scratch/merged"; return 1
+  fi
+  if ! mv "$built" "$dest" 2>"$scratch/err"; then
+    REPO_MSG="it was rebuilt but could not be moved into place ($(tail -n 1 "$scratch/err")), so its folder was left as it was"
+    orig="$dest"
+    if [ -e "$dest" ] || [ -L "$dest" ] || ! mv "$prev" "$dest" 2>/dev/null; then
+      orig="$prev"; REPO_MSG="it was rebuilt but could not be moved into place; what its folder held is now in $prev"
+    fi
+    _repo_unmerge "$orig" "$built" "$scratch/merged"; return 1
   fi
   rm -rf "$prev"
   _repo_note "the $n file(s) already in its folder were kept in it"
   return 0
+}
+
+# _repo_unmerge ORIG BUILT LIST -> each path in LIST moved back from BUILT to ORIG.
+_repo_unmerge() {
+  local f
+  while IFS= read -r -d '' f; do
+    mkdir -p "$(dirname "$1/$f")" && mv "$2/$f" "$1/$f"
+  done < "$3"
 }
 
 # _repo_build ITEM TMP SCRATCH -> the repository captured in ITEM, built in the empty
@@ -456,6 +513,7 @@ _repo_build() {
       # remote. Otherwise the carried part needs the remote's commits.
       rm -rf "$tmp/.git"
       if [ -f "$item/whole" ] && [ -f "$item/objects.bundle" ] && git init -q --object-format="${fmt:-sha1}" "$tmp" 2>/dev/null \
+         && { [ ! -f "$item/shallow" ] || cp "$item/shallow" "$tmp/.git/shallow"; } \
          && restore_git "$tmp" bundle verify "$item/objects.bundle" >/dev/null 2>&1; then
         _repo_note "it could not be cloned from $(url_display "$url") ($line), so it was rebuilt from the history carried for it. Run 'git fetch' in it once that remote can be reached."
       else
@@ -466,6 +524,9 @@ _repo_build() {
   else
     git init -q --object-format="${fmt:-sha1}" "$tmp" 2>"$scratch/err" \
       || { REPO_MSG="could not create it: $(tail -n 1 "$scratch/err")"; return 1; }
+    if [ -f "$item/shallow" ]; then
+      cp "$item/shallow" "$tmp/.git/shallow" 2>"$scratch/err" || { REPO_MSG="could not put back .git/shallow: $(tail -n 1 "$scratch/err")"; return 1; }
+    fi
   fi
 
   if [ -f "$item/objects.bundle" ]; then
