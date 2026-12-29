@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+### Fixed
+- From a release, `migrate send` and `receive` asked for Go instead of using the
+  prebuilt helper on a Mac whose language setting sorts file names in C order
+  (for example `LANG=C.UTF-8`). The helper's source stamp is now computed in the
+  same order everywhere, and the release workflow checks, before publishing,
+  that a Mac without Go uses the packaged helper under several settings.
+
 ## [0.2.0] - 2026-12-28
 
 ### Security

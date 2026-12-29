@@ -44,11 +44,13 @@ usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' 
 
 # link_stamp -> a hash of the helper's source, so a build from older source is
 # never used. Release archives ship bin/mm-link with a matching bin/mm-link.src.
+# The files are read in C order: the stamp is made on the build machine and
+# checked on Macs whose language setting may sort file names differently.
 link_stamp() {
   local f
-  for f in "$MIGRATE_ROOT"/link/go.mod "$MIGRATE_ROOT"/link/*.go; do
+  (cd "$MIGRATE_ROOT/link" && printf '%s\n' go.mod *.go) | LC_ALL=C sort | while IFS= read -r f; do
     case "$f" in *_test.go) continue ;; esac
-    [ -f "$f" ] && cat "$f"
+    [ -f "$MIGRATE_ROOT/link/$f" ] && cat "$MIGRATE_ROOT/link/$f"
   done | _int_sha_stdin
 }
 
