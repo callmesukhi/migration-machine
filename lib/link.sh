@@ -99,9 +99,14 @@ mac_name() {
   printf '%s\n' "${n:-Mac}"
 }
 
-# data_flag -> "--data DIR " when the data folder is not the default one.
+# data_flag -> "--data DIR " when the data folder is not the default one, quoted so
+# the printed command still works when pasted (the path may contain spaces).
 data_flag() {
-  [ "$MIGRATION_DATA" = "$HOME/migration-data" ] || printf -- '--data %s ' "$(tilde "$MIGRATION_DATA")"
+  [ "$MIGRATION_DATA" = "$HOME/migration-data" ] && return 0
+  case "$MIGRATION_DATA" in
+    "$HOME"/*) printf -- '--data ~/%q ' "${MIGRATION_DATA#"$HOME"/}" ;;
+    *) printf -- '--data %q ' "$MIGRATION_DATA" ;;
+  esac
 }
 
 valid_duration() { case "$1" in ''|*[!0-9smh]*) return 1 ;; [0-9]*) return 0 ;; *) return 1 ;; esac; }

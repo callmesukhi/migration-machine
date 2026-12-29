@@ -559,11 +559,6 @@ func (s *stage) receiveFile(ch *channel, e entry, off int64, prog *progress) err
 			if err := s.root.Rename(pn, tp); err != nil {
 				return fatalf("could not place %s: %v", e.Path, err)
 			}
-			if err := s.root.Chmod(tp, fs.FileMode(e.Mode)); err != nil {
-				return fatalf("could not set the permissions of %s: %v", e.Path, err)
-			}
-			mt := time.Unix(0, e.MTime)
-			_ = s.root.Chtimes(tp, mt, mt)
 			s.verified[e.Path] = e.SHA256
 			return nil
 		default:
@@ -572,10 +567,12 @@ func (s *stage) receiveFile(ch *channel, e entry, off int64, prog *progress) err
 	}
 }
 
-// finish adds folders and links, checks every file is there, locks folders to their
-// listed permissions (deepest first) and moves tree/ into place.
+// finish adds folders and links, checks every file is there, gives files and then
+// folders (deepest first) their listed permissions and times, and moves tree/ into
+// place. Files kept from an earlier run get the metadata listed now, since a new
+// capture can change it without changing a file's bytes.
 func (s *stage) finish(entries []entry, fp string) error {
-	var dirs []entry
+	var dirs, files []entry
 	for _, e := range entries {
 		tp := treePath(e.Path)
 		switch e.Type {
@@ -589,6 +586,7 @@ func (s *stage) finish(entries []entry, fp string) error {
 			if err != nil || !fi.Mode().IsRegular() || fi.Size() != e.Size || s.verified[e.Path] != e.SHA256 {
 				return fatalf("%s is missing after the transfer; run it again", e.Path)
 			}
+			files = append(files, e)
 		case "l":
 			if fi, err := s.root.Lstat(tp); err == nil {
 				if fi.Mode()&fs.ModeSymlink != 0 {
@@ -607,6 +605,14 @@ func (s *stage) finish(entries []entry, fp string) error {
 	}
 	if sum, _, err := s.hashFile(treePath(sumsName)); err != nil || sum != fp {
 		return fatalf("%s does not match the fingerprint the old Mac sent; nothing was kept", sumsName)
+	}
+	for _, f := range files {
+		tp := treePath(f.Path)
+		if err := s.root.Chmod(tp, fs.FileMode(f.Mode)); err != nil {
+			return fatalf("could not set the permissions of %s: %v", f.Path, err)
+		}
+		mt := time.Unix(0, f.MTime)
+		_ = s.root.Chtimes(tp, mt, mt)
 	}
 	sort.SliceStable(dirs, func(i, j int) bool {
 		return strings.Count(dirs[i].Path, "/") > strings.Count(dirs[j].Path, "/")

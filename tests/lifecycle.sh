@@ -1783,7 +1783,7 @@ else
 
   # --- X1: capture on the old Mac, send, receive, check, plan -------------------
   sandbox l1; seed_home; XENV=(CAPTURE_SECRETS=0); OLDSB="$SB"; OD="$D"; side old; XENV=()
-  sandbox l1new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"; side new
+  sandbox l1new; NEWSB="$SB"; ND="$H/Migration Data"; D="$ND"; side new
   pair right send
   check "X1 neither Mac hung" test "$PRC" = 0
   check "X1 send captures first" has "$OOUT" "Step 1 of 3: capture this Mac"
@@ -1795,7 +1795,9 @@ else
     bash -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$(tree_of "$OD")" "$(tree_of "$ND")"
   check "X1 the new Mac checks it against the fingerprint that came with it" has "$NOUT" "fingerprint matches the capture you noted"
   check "X1 the new Mac shows the restore plan" has "$NOUT" "PLAN ONLY"
-  check "X1 and the command to run next" has "$NOUT" "migrate --data $ND restore"
+  check "X1 and the command to run next, quoted for a path with a space" has "$NOUT" 'migrate --data ~/Migration\ Data restore'
+  check "X1 which a shell reads back as the received folder" env HOME="$H" "$BASH" -c \
+    'want="$2"; line="$(printf "%s\n" "$1" | grep -F "migrate --data" | tail -1)"; eval "set -- $line"; [ "$3" = "$want" ]' _ "$NOUT" "$ND"
   check "X1 nothing is restored by receive" absent "$NEWSB/home/.zshrc"
   check "X1 the received folder is private" mode_is "$ND" drwx------
   check "X1 no staging folder is left" absent "$ND.incoming"

@@ -523,6 +523,38 @@ func TestNextRunContinuesWhereTheLastStopped(t *testing.T) {
 	}
 }
 
+// A file that already arrived is kept on the next run, but with the permissions and
+// time the old Mac lists now: a new capture can change those without its bytes.
+func TestNextRunAppliesTheCurrentMetadata(t *testing.T) {
+	src := makeData(t)
+	dst := filepath.Join(t.TempDir(), "migration-data")
+	breakFirstConnection(t, 700<<10, true)
+	r := transfer(t, src, dst, plan{
+		recv: func(o *recvOpts) { o.reconnect = 300 * time.Millisecond },
+		send: func(o *sendOpts) { o.reconnect = 300 * time.Millisecond },
+	})
+	if r.recvErr == nil || r.sendErr == nil {
+		t.Fatalf("the broken run did not fail:\n%s", r.dump())
+	}
+	t.Cleanup(func() { unlock(incomingDir(dst)) })
+	if _, err := os.Lstat(filepath.Join(incomingDir(dst), "tree", "payload", "a.txt")); err != nil {
+		t.Fatalf("the first run kept nothing: %v\n%s", err, r.dump())
+	}
+
+	a := filepath.Join(src, "payload", "a.txt")
+	must(t, os.Chmod(a, 0o600))
+	later := time.Date(2026, 12, 1, 2, 3, 4, 500000000, time.UTC)
+	must(t, os.Chtimes(a, later, later))
+
+	dialer = dialFirst
+	r = transfer(t, src, dst, plan{})
+	if r.recvErr != nil || r.sendErr != nil {
+		t.Fatal(r.dump())
+	}
+	t.Cleanup(func() { unlock(dst) })
+	sameTree(t, src, dst)
+}
+
 // A sender whose bytes do not match what it listed is caught, and nothing is kept.
 func TestReceiverRejectsDataThatDoesNotMatch(t *testing.T) {
 	ca, cb := channels(t)

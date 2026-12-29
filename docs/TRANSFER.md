@@ -34,7 +34,7 @@ Not sent: `logs/`, `backups/`, other files at the top of the data folder, `.DS_S
 - Files arrive in `<folder>.incoming/`, which only you can read. Each file is checked against its SHA-256 as it lands, and `SHA256SUMS` against the fingerprint the old Mac sent.
 - Before any file is sent, the new Mac checks it has room for the whole folder plus 64 MiB.
 - Only when every file is there and checked is the folder renamed into place, in one step. Until then, `restore` sees no data folder at all.
-- An interrupted transfer leaves `<folder>.incoming/`. The next `receive` into the same folder keeps every file that is already complete and checked, asks only for the rest, and continues a half-sent file from where it stopped.
+- An interrupted transfer leaves `<folder>.incoming/`. The next `receive` into the same folder keeps every file that is already complete and checked, asks only for the rest, and continues a half-sent file from where it stopped. Kept files still get the permissions and modification times the old Mac lists in that run.
 
 ## Pairing and encryption
 
