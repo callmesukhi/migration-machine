@@ -34,7 +34,7 @@ How it works and what it protects against: [TRANSFER.md](TRANSFER.md).
 ## 1. On the OLD Mac
 
 1. Give your terminal Full Disk Access (System Settings > Privacy & Security > Full Disk Access). Some files (Safari bookmarks, protected folders) are unreadable otherwise and will silently skip.
-2. Clone the repo and **audit** first. It changes nothing; it lists work that exists only on this Mac and that a capture cannot save:
+2. Clone the repo and **audit** first. It changes nothing; it lists work that exists only on this Mac:
 
    ```bash
    git clone https://github.com/callmesukhi/migration-machine.git
@@ -42,7 +42,7 @@ How it works and what it protects against: [TRANSFER.md](TRANSFER.md).
    ./migrate audit                   # add --root ~/clients for code outside the usual folders
    ```
 
-   Commit and push (or `git bundle`) what it lists, move the secret-looking files it names into your password manager or into `secrets-extra-paths.txt` (see below), and run it again until it is quiet. Exit code 0 means nothing is at risk; 3 means there are findings.
+   Capture carries the work in your git repositories (see "Your code" below), but a push is still the safest copy: commit and push what you can, move the secret-looking files it names into your password manager or into `secrets-extra-paths.txt` (see below), and run it again until it is quiet. Exit code 0 means nothing is at risk; 3 means there are findings.
 3. Capture. Each capture replaces `payload/` and `manifest/` as a whole, so the folder always matches this Mac as it is now:
 
    ```bash
@@ -61,6 +61,15 @@ How it works and what it protects against: [TRANSFER.md](TRANSFER.md).
 8. Let your transport (cloud sync, drive) finish copying `~/Sync/migration`.
 
 Extra files: list one path per line (`~/...`, or an absolute path inside your home folder) in `~/Sync/migration/capture-extra-paths.txt` to add plain files to the capture, or in `secrets-extra-paths.txt` to put them in the encrypted bundle. Paths outside your home folder, or containing `..`, are refused. Both files live in the data folder, so copy them into a fresh one.
+
+Your code: capture looks for git repositories in `~/code`, `~/src`, `~/dev`, `~/projects`, `~/work`, `~/Developer`, `~/repos`, `~/git`, `~/GitHub`, `~/workspace` and `~/Documents/GitHub`. When none of those exist it searches your whole home folder, except hidden folders (those repositories belong to tools, like editor plugins). List other folders, one per line, in `~/Sync/migration/repo-roots.txt`. On the new Mac each repository is cloned again from the remote its branch tracks (else `origin`), so only what that remote lacks travels, in the encrypted bundle:
+
+- commits on no remote, branches, tags and stashes;
+- staged and unstaged changes, deleted files and untracked files;
+- git-ignored files that look like secrets (`.env`, keys), but not other git-ignored files such as build output, `node_modules` or caches;
+- `.git/config`, hooks and `.git/info`.
+
+To know what a remote lacks, capture asks it what it has now (a fetch into a temporary folder; your repositories are not changed), so a branch that was merged and deleted there still travels. A repository with no remote, or whose remote cannot be reached or wants a password, travels whole, and on the new Mac that history rebuilds it even if the remote is out of reach. If a remote's history might be rewritten (force-pushed) before you restore, or the new Mac will not be able to reach it, capture with `CAPTURE_REPOS_FULL=1 ./migrate capture` to carry whole histories. `CAPTURE_REPOS=0` carries no repositories, and `CAPTURE_REPOS_DEPTH` (default 5) sets how deep the search goes.
 
 ## 2. On the NEW Mac
 
@@ -86,6 +95,8 @@ Extra files: list one path per line (`~/...`, or an absolute path inside your ho
    ./migrate --data ~/Sync/migration restore --yes      # or all at once
    ```
 
+   The last phase, `repos`, clones your repositories, so the new Mac needs a network connection and access to your remotes. It runs after the secrets phase, so SSH remotes use the keys that phase restored; for HTTPS remotes, sign in first (`gh auth login`). Each repository is rebuilt beside its folder and moved into place only when it is complete, then checked against the old Mac's state. One that is already there is left alone.
+
    To use a manifest instead (packages, dotfiles repo, macOS settings, TouchID for sudo), copy and edit one, then:
 
    ```bash
@@ -104,7 +115,7 @@ Extra files: list one path per line (`~/...`, or an absolute path inside your ho
    ```
 
    `doctor` exits 0 when this Mac matches the capture, 3 when it works but needs a look, 1 when something is wrong (for example a private key that other users can read).
-6. Changed your mind about a restore? `./migrate undo --list` shows every run, `--dry-run` shows what undoing would do, `./migrate undo` rolls back the newest one. A file you edited after the restore (its content or its permissions) is kept unless you add `--force` (your version is saved first). Undo reverses files and preferences, not the Homebrew packages, editor extensions or language versions the restore installed.
+6. Changed your mind about a restore? `./migrate undo --list` shows every run, `--dry-run` shows what undoing would do, `./migrate undo` rolls back the newest one. A file you edited after the restore (its content or its permissions) is kept unless you add `--force` (your version is saved first). A restored repository is never deleted: undo moves it to that run's `undone-repos/` folder, and keeps one you changed since unless you add `--force`. Undo reverses files, preferences and repositories, not the Homebrew packages, editor extensions or language versions the restore installed.
 
 Run from a Terminal, not a pure GUI launch: secrets restore prompts for the passphrase and several steps use `sudo`.
 
@@ -115,7 +126,7 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - [ ] Re-enter license keys for paid, non-subscription apps.
 - [ ] Keychain. Passwords, Wi-Fi, and certificates do not move with these scripts. Turn on iCloud Keychain on both Macs and let it sync, or export specific items from Keychain Access. Much of "why is this not working" traces back to a missing Keychain entry.
 - [ ] Browser profiles. Sign into your browser account to restore extensions and history; the captured bookmarks are a safety net, not the primary path.
-- [ ] Your data: Documents, Photos, Mail, Messages, large repos. This tool is config only. Move data separately.
+- [ ] Your data: Documents, Photos, Mail, Messages. This tool moves config and your git repositories, not other files. Move data separately.
 - [ ] Verify keys: `ssh-add -l` and a test `git fetch`; `gpg --list-secret-keys`.
 
 ## Troubleshooting
@@ -140,5 +151,9 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - VS Code extensions did not install: enable the `code` CLI in VS Code (Shell Command: Install 'code' command in PATH), then `./migrate restore --only editors`.
 - `doctor` says node, python or ruby versions are still to install: install nvm, pyenv or rbenv (`brew install nvm`), then `./migrate restore --only toolchains`. Versions that are already installed are skipped.
 - `audit` says it could not search everywhere (exit 1): a code folder, or one inside it, could not be read, so a repository there was not checked. Fix the permissions it names, or give your terminal Full Disk Access (System Settings > Privacy & Security), and run audit again before you wipe the Mac. A `--root` that is not a folder is reported the same way.
+- `restore` could not clone a repository: the new Mac could not reach its remote, or is not signed in to it. Check the network, run `ssh -T git@github.com` (or `gh auth login` for HTTPS remotes), then `./migrate restore --only repos`. Repositories already restored are left as they are, and a failed one leaves nothing half-built behind. A repository whose whole history was carried is rebuilt from it instead; run `git fetch` in it once the remote can be reached.
+- `restore` says a remote no longer has commits that the carried work builds on: that remote's history was rewritten (a force push) after the capture. On the old Mac, run `CAPTURE_REPOS_FULL=1 ./migrate capture`, which carries whole histories, and copy or send the folder again.
+- `restore` left a repository alone: something else is in its place (a file, a different clone, or a folder holding a file that differs). Move it aside and run `./migrate restore --only repos`.
+- `undo` keeps a repository: it changed after the restore (a commit, an edit, a new file). `./migrate undo --force RUN_ID` moves it to that run's `undone-repos/` folder anyway, with your changes in it.
 - `undo` keeps a file: it no longer matches what the restore wrote (its content or its permissions), so you edited it (or a later restore changed it). Look at it; `./migrate undo --force RUN_ID` replaces it and saves your version in that run's `undo-overwritten/` folder. Files the first undo already put back are left as they are, with any change you made since.
 - `undo` keeps a preference domain: a later restore imported it too, so putting this run's older backup back would throw that run's settings away. Undo the later run first (`./migrate undo --all` goes newest first), or `--force` replaces it after exporting the current settings to `undo-overwritten/.defaults/`.

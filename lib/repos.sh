@@ -1,0 +1,552 @@
+#!/usr/bin/env bash
+#
+# repos.sh - git repositories: find them, carry what only this Mac has, rebuild them.
+#
+# Sourced after common.sh by audit, capture, restore, undo and doctor.
+#
+# A repository is not copied as a folder. The new Mac clones it again from its remote,
+# and only what the remote does not have travels, inside the encrypted bundle:
+#   - commits that are on no branch of that remote (a git bundle), and stashes;
+#   - every local branch and tag, and where HEAD points;
+#   - the staged changes (a patch), and the working files that differ from the last
+#     commit or are untracked, byte for byte, plus files git ignores that look like
+#     secrets (.env, *.pem, ...);
+#   - the repository's own .git/config, .git/info and hooks.
+# A repository with no remote travels whole. Reading a repository never changes it:
+# no lock is taken and the index is not refreshed.
+#
+# The state of a repository (HEAD, branches, tags, stashes, status, the changes to its
+# tracked files and the content of its untracked files) is summed up in one digest.
+# Capture records it, restore checks the rebuilt repository against it, and undo
+# uses it to tell whether you changed the repository after it was restored.
+#
+# macOS bash 3.2 compatible.
+
+# Names of files that usually hold credentials.
+SECRET_NAMES='(^|/)(\.env(\.[A-Za-z0-9_.-]+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|local\.properties|terraform\.tfvars|[A-Za-z0-9_.-]+\.tfvars|[A-Za-z0-9_.-]+\.(pem|p12|pfx|key|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|service-account[A-Za-z0-9_.-]*\.json|secrets?\.(json|ya?ml|toml))$'
+
+# Folders of third-party code inside a repository. Their files are not yours, so they
+# are neither reported nor carried as local-only credentials.
+DEPENDENCY_DIRS='(^|/)(node_modules|vendor|Pods|bower_components|site-packages|venv|\.venv|\.tox|\.terraform|\.cache|\.gradle)/'
+
+# Where repositories are looked for, unless more folders are given.
+default_roots() {
+  local d found=0
+  for d in "$HOME/code" "$HOME/src" "$HOME/dev" "$HOME/projects" "$HOME/work" "$HOME/Developer" \
+           "$HOME/repos" "$HOME/git" "$HOME/GitHub" "$HOME/workspace" "$HOME/Documents/GitHub"; do
+    [ -d "$d" ] && { printf '%s\n' "$d"; found=1; }
+  done
+  [ "$found" = "1" ] || printf '%s\n' "$HOME"
+}
+
+# find_repos ERRFILE DEPTH ROOT... -> one repository folder per line, unique. What find
+# could not read is appended to ERRFILE: after an error its results are not complete,
+# and a repository in a folder it could not enter is simply missing from them.
+find_repos() {
+  local err="$1" depth="$2" r; shift 2
+  for r in "$@"; do
+    [ -d "$r" ] || continue
+    # -H: a root that is a link (~/code kept on another disk) is searched where it
+    # points; links inside it are still not followed.
+    find -H "$r" -maxdepth "$depth" \
+      \( -name node_modules -o -name Library -o -name .Trash -o -name .cache -o -name .cargo \
+         -o -name .rustup -o -name .nvm -o -name .pyenv -o -name .rbenv -o -name .npm -o -name .gem \
+         -o -name .oh-my-zsh -o -name Pods -o -name vendor -o -name .terraform -o -name venv -o -name .venv \) -prune \
+      -o -name .git \( -type d -o -type f \) -print 2>>"$err" \
+      || printf 'find: %s: the search did not finish\n' "$r" >> "$err"
+  done | sed 's#/\.git$##' | LC_ALL=C sort -u
+}
+
+# rgit DIR ARGS... -> git on DIR, for reading: no optional lock (so no index refresh is
+# written), raw path names, no colour.
+rgit() {
+  local d="$1"; shift
+  GIT_OPTIONAL_LOCKS=0 git -C "$d" -c core.quotepath=false -c color.ui=false "$@"
+}
+
+# The diff options capture and the digest share: a patch `git apply` takes whatever the
+# user's git config says about prefixes, external diff tools or text conversion.
+REPO_DIFF_OPTS="--binary --full-index --no-renames --no-ext-diff --no-textconv --no-color --ignore-submodules=all --src-prefix=a/ --dst-prefix=b/"
+
+# repo_untracked DIR -> its untracked files (not ignored), NUL-separated. A nested
+# repository shows up as "name/": it is found and carried on its own, so it is left out.
+repo_untracked() {
+  rgit "$1" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n' | grep -v '/$' | tr '\n' '\0'
+}
+
+# repo_digest DIR -> one line that changes whenever the repository's state does.
+repo_digest() {
+  local d="$1"
+  {
+    rgit "$d" symbolic-ref -q HEAD || rgit "$d" rev-parse -q --verify HEAD || echo '(no commit yet)'
+    rgit "$d" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags
+    rgit "$d" stash list --format='%H %gs'
+    rgit "$d" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames \
+      | tr '\0' '\n' | grep -v '^? .*/$'
+    # shellcheck disable=SC2086  # the options are words on purpose
+    if rgit "$d" rev-parse -q --verify HEAD >/dev/null; then rgit "$d" diff $REPO_DIFF_OPTS HEAD; fi
+    repo_untracked "$d" | tr '\0' '\n' | rgit "$d" hash-object --no-filters --stdin-paths 2>/dev/null
+  } 2>/dev/null | _sha256_stdin
+}
+
+# url_display URL -> URL without credentials: no user name or password in a URL with a
+# scheme (https://TOKEN@host is common), no password in scp-style user:pass@host:path.
+# The user name of scp-style git@host:path is kept: it is part of the address.
+url_display() {
+  printf '%s\n' "$1" | sed -E -e 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#' -e 's#^([^/:@]+):[^/@]*@([^:/]+:)#\1@\2#'
+}
+
+# repo_clone_remote DIR -> the remote a new clone should come from: the one the current
+# branch tracks, else origin, else the first one. Nothing when there is none.
+repo_clone_remote() {
+  local d="$1" b r
+  if b="$(rgit "$d" symbolic-ref -q --short HEAD)"; then
+    r="$(rgit "$d" config --get "branch.$b.remote" 2>/dev/null)"
+    if [ -n "$r" ] && [ "$r" != "." ] && rgit "$d" config --get "remote.$r.url" >/dev/null 2>&1; then
+      printf '%s\n' "$r"; return 0
+    fi
+  fi
+  if rgit "$d" config --get remote.origin.url >/dev/null 2>&1; then echo origin; return 0; fi
+  for r in $(rgit "$d" remote 2>/dev/null); do
+    rgit "$d" config --get "remote.$r.url" >/dev/null 2>&1 && { printf '%s\n' "$r"; return 0; }
+  done
+  return 0
+}
+
+# The record of the repositories restore rebuilt on this Mac, in its state folder:
+# "folder<TAB>digest captured<TAB>digest once restored", one line per restore. With it a
+# repository restored and then changed is left alone without a warning on the next run,
+# and one restored here is told apart from one you cloned yourself.
+repos_record() { printf '%s/repos-restored.tsv\n' "$(state_dir)"; }
+
+# repo_restored_as DEST CAPTURED -> the digest DEST had when restore rebuilt it here from
+# that capture, if it did.
+repo_restored_as() {
+  [ -f "$(repos_record)" ] || return 1
+  awk -F'\t' -v d="$1" -v w="$2" '$1 == d && $2 == w { r = $3 } END { if (r == "") exit 1; print r }' "$(repos_record)"
+}
+
+# repo_rel_ok REL -> 0 when REL is a plain path inside the home folder.
+repo_rel_ok() {
+  case "$1" in ""|/*|*"$NL"*) return 1 ;; esac
+  case "/$1/" in */../*|*/./*|*//*) return 1 ;; esac
+  return 0
+}
+
+# Results for the caller (the functions below run in the caller's shell, so they can
+# register temporary folders for cleanup): REPO_MSG says what happened in one line,
+# REPO_NOTES holds extra lines (one per line), REPO_DIGEST the digest, REPO_SUMMARY the
+# counts as "commits<TAB>stashes<TAB>files", REPO_FROM where it is cloned from.
+REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""; REPO_SUMMARY=""; REPO_FROM=""; REPO_ONLY=0
+
+_repo_note() { REPO_NOTES="$REPO_NOTES$1$NL"; }
+
+# _git_err FILE -> the line of git's error output that says what went wrong (git ends
+# many errors with advice, so the last line is often not it), without credentials.
+_git_err() {
+  local l
+  l="$(grep -m 1 -E '^(fatal|error): ' "$1" 2>/dev/null)" || l="$(grep -m 1 -v '^[[:space:]]*$' "$1" 2>/dev/null)"
+  l="${l#fatal: }"; l="${l#error: }"
+  # A URL in it loses any user name or password, as in url_display.
+  printf '%s' "$l" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]'"'"']*@#\1#g'
+}
+
+# _pgit PROBE ARGS... -> git on the scratch repository that capture bundles from.
+_pgit() {
+  local p="$1"; shift
+  GIT_OPTIONAL_LOCKS=0 git --git-dir="$p" -c gc.auto=0 -c maintenance.auto=false -c core.hooksPath=/dev/null "$@"
+}
+
+# _repo_probe_init DIR FORMAT PROBE -> PROBE: a new bare repository that reads DIR's
+# objects (through alternates) and has DIR's branches, tags, stash and HEAD. Nothing is
+# written to DIR.
+_repo_probe_init() {
+  local d="$1" fmt="$2" p="$3" objs h
+  objs="$(cd "$d/.git/objects" 2>/dev/null && pwd -P)" || { echo "its .git/objects folder cannot be read" >&2; return 1; }
+  git init -q --bare --object-format="${fmt:-sha1}" "$p" || return 1
+  printf '%s\n' "$objs" > "$p/objects/info/alternates" || return 1
+  if [ -f "$d/.git/shallow" ]; then cp "$d/.git/shallow" "$p/shallow" || return 1; fi
+  rgit "$d" for-each-ref --format='create %(refname) %(objectname)' refs/heads refs/tags refs/stash \
+    | _pgit "$p" update-ref --stdin || return 1
+  if h="$(rgit "$d" symbolic-ref -q HEAD)"; then _pgit "$p" symbolic-ref HEAD "$h"
+  elif h="$(rgit "$d" rev-parse -q --verify HEAD)"; then _pgit "$p" update-ref --no-deref HEAD "$h"
+  fi
+}
+
+# _repo_probe_fetch DIR PROBE URL -> the remote's branches and tags as they are now, in
+# PROBE (refs/remote/heads/*, refs/remote/tags/*). Only objects DIR lacks are
+# downloaded. Nothing waits for a password: a remote that wants one, or cannot be
+# reached, fails, and then the whole history is carried instead.
+_repo_probe_fetch() {
+  local d="$1" p="$2" url="$3" cmd
+  cmd="$(rgit "$d" config --get core.sshCommand 2>/dev/null)"
+  (
+    cd "$d" || exit 1
+    if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ]; then
+      if [ -n "$cmd" ]; then export GIT_SSH_COMMAND="$cmd"
+      else export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=20"; fi
+    fi
+    GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 _pgit "$p" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
+      fetch -q --no-tags --no-recurse-submodules "$url" '+refs/heads/*:refs/remote/heads/*' '+refs/tags/*:refs/remote/tags/*'
+  )
+}
+
+# repo_capture DIR OUT SCRATCH -> write into OUT what DIR has that its remote does not.
+# 0 done | 1 failed | 2 left out on purpose (a linked worktree or a submodule).
+# DIR is only read. SCRATCH is an empty private folder for temporary files.
+# With CAPTURE_REPOS_FULL=1 the whole history travels, not only what the remote lacks.
+repo_capture() {
+  local d="$1" out="$2" scratch="$3" fmt h remote url nc p nf=0 ng=0 ni=0 ns nt=0 reach=0 probe why=""
+  local pos=() cnt=() neg=() s
+  REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""; REPO_SUMMARY=""; REPO_FROM=""; REPO_ONLY=0
+  if [ -f "$d/.git" ]; then
+    REPO_MSG="its .git is a file, so it is a linked worktree or a submodule: its commits move with the repository it belongs to, its uncommitted changes do not"
+    return 2
+  fi
+  if [ "$(rgit "$d" rev-parse --is-bare-repository 2>/dev/null)" != "false" ]; then
+    REPO_MSG="git cannot read it as a repository"
+    return 1
+  fi
+  mkdir -p "$out" || { REPO_MSG="could not create a folder for it in the staging area"; return 1; }
+
+  fmt="$(rgit "$d" rev-parse --show-object-format 2>/dev/null)" || fmt=sha1
+  printf '%s\n' "${fmt:-sha1}" > "$out/format"
+  if h="$(rgit "$d" symbolic-ref -q HEAD)"; then
+    printf 'ref %s\n' "$h" > "$out/head"
+  elif h="$(rgit "$d" rev-parse -q --verify HEAD)"; then
+    printf 'sha %s\n' "$h" > "$out/head"
+  else
+    REPO_MSG="git cannot tell where its HEAD points"; return 1
+  fi
+  rgit "$d" for-each-ref --format='%(objectname)%09%(refname)' refs/heads refs/tags > "$out/refs.tsv" 2>"$scratch/err" \
+    || { REPO_MSG="could not list its branches and tags: $(tail -n 1 "$scratch/err")"; return 1; }
+  rgit "$d" stash list --format='%H%x09%gs' > "$out/stash.tsv" 2>"$scratch/err" \
+    || { REPO_MSG="could not list its stashes: $(tail -n 1 "$scratch/err")"; return 1; }
+  ns="$(grep -c . "$out/stash.tsv")"
+
+  remote="$(repo_clone_remote "$d")"
+  if [ -n "$remote" ]; then
+    url="$(rgit "$d" remote get-url "$remote" 2>/dev/null)" || url="$(rgit "$d" config --get "remote.$remote.url")"
+    printf '%s\t%s\n' "$remote" "$url" > "$out/remote"
+    REPO_FROM="$(url_display "$url")"
+  fi
+
+  # What is carried is decided by what the remote has now, not by this Mac's
+  # remote-tracking branches: those can be out of date (a branch squash-merged and then
+  # deleted on the remote still looks pushed here). The remote's branches and tags are
+  # fetched into a scratch repository that reads this one's objects, so only what is new
+  # there is downloaded, and this repository is not changed.
+  probe="$scratch/probe.git"
+  _repo_probe_init "$d" "$fmt" "$probe" 2>"$scratch/err" \
+    || { REPO_MSG="could not prepare its commits for the bundle: $(tail -n 1 "$scratch/err")"; return 1; }
+  if [ -n "$remote" ] && [ "${CAPTURE_REPOS_FULL:-0}" != "1" ]; then
+    if _repo_probe_fetch "$d" "$probe" "$url" 2>"$scratch/err"; then reach=1
+    else why="$(_git_err "$scratch/err")"; fi
+  fi
+
+  # Every commit a branch, a tag, HEAD or a stash needs, and every tag object, minus
+  # what the remote has. refs/stash names the newest stash, so a bundle that holds only
+  # stashes still has a ref; the older stashes are plain commits, carried as well.
+  pos=(--branches --tags)
+  rgit "$d" rev-parse -q --verify HEAD >/dev/null && pos+=(HEAD)
+  cnt=("${pos[@]}")
+  if rgit "$d" rev-parse -q --verify refs/stash >/dev/null; then
+    pos+=(refs/stash)
+    while IFS="$TAB" read -r s _; do [ -n "$s" ] && pos+=("$s"); done < "$out/stash.tsv"
+  fi
+  [ "$reach" = "1" ] && neg=(--not '--glob=refs/remote/*')
+  if ! LC_ALL=C _pgit "$probe" bundle create "$out/objects.bundle" "${pos[@]}" ${neg[@]+"${neg[@]}"} >/dev/null 2>"$scratch/err"; then
+    rm -f "$out/objects.bundle"
+    grep -q 'empty bundle' "$scratch/err" || { REPO_MSG="git could not bundle its commits: $(tail -n 1 "$scratch/err")"; return 1; }
+  fi
+  # Only a bundle with nothing subtracted can rebuild the repository without its remote.
+  [ "$reach" = "1" ] || : > "$out/whole"
+
+  # What you are told: your commits that are on no branch or tag of the remote (all of
+  # them when there is no remote) and your tags it does not have. The commits git makes
+  # for a stash are not counted. Without an answer from the remote, this Mac's
+  # remote-tracking branches are the best guess.
+  if [ "$reach" = "1" ] || [ -z "$remote" ]; then
+    nc="$(_pgit "$probe" rev-list --count "${cnt[@]}" ${neg[@]+"${neg[@]}"} 2>"$scratch/err")" \
+      || { REPO_MSG="could not work out which commits are on no remote: $(tail -n 1 "$scratch/err")"; return 1; }
+  else
+    nc="$(rgit "$d" rev-list --count "${cnt[@]}" --not "--remotes=$remote" 2>/dev/null)" || nc=0
+  fi
+  if [ "$reach" = "1" ]; then
+    _pgit "$probe" for-each-ref --format='%(refname:lstrip=3)%09%(objectname)' refs/remote/tags > "$scratch/rtags"
+    nt="$(_pgit "$probe" for-each-ref --format='%(refname:lstrip=2)%09%(objectname)' refs/tags \
+      | awk -F'\t' -v rt="$scratch/rtags" 'BEGIN { while ((getline l < rt) > 0) { split(l, a, "\t"); have[a[1]] = a[2] } }
+          have[$1] != $2 { n++ } END { print n + 0 }')"
+  fi
+
+  cp -p "$d/.git/config" "$out/config" 2>"$scratch/err" || { REPO_MSG="could not copy .git/config: $(tail -n 1 "$scratch/err")"; return 1; }
+  if [ -d "$d/.git/info" ]; then
+    for p in "$d"/.git/info/*; do
+      [ -f "$p" ] && [ ! -L "$p" ] || continue
+      mkdir -p "$out/info" && cp -p "$p" "$out/info/" || { REPO_MSG="could not copy .git/info/$(basename "$p")"; return 1; }
+    done
+  fi
+  if [ -d "$d/.git/hooks" ]; then
+    for p in "$d"/.git/hooks/*; do
+      [ -f "$p" ] && [ ! -L "$p" ] || continue
+      case "$p" in *.sample) continue ;; esac
+      mkdir -p "$out/hooks" && cp -p "$p" "$out/hooks/" || { REPO_MSG="could not copy .git/hooks/$(basename "$p")"; return 1; }
+    done
+  fi
+
+  # shellcheck disable=SC2086  # the options are words on purpose
+  rgit "$d" diff --cached $REPO_DIFF_OPTS > "$out/staged.patch" 2>"$scratch/err" \
+    || { REPO_MSG="could not read its staged changes: $(tail -n 1 "$scratch/err")"; return 1; }
+  [ -s "$out/staged.patch" ] || rm -f "$out/staged.patch"
+
+  # The working files: what differs from the last commit (staged or not), untracked
+  # files, and ignored files that look like secrets. They are taken as they are on
+  # disk; a deleted one is listed instead.
+  : > "$scratch/paths"
+  if rgit "$d" rev-parse -q --verify HEAD >/dev/null; then
+    rgit "$d" diff --name-only -z --no-renames --ignore-submodules=all HEAD >> "$scratch/paths" 2>"$scratch/err" \
+      || { REPO_MSG="could not list its changed files: $(tail -n 1 "$scratch/err")"; return 1; }
+  else
+    rgit "$d" ls-files -z >> "$scratch/paths" 2>/dev/null
+  fi
+  repo_untracked "$d" >> "$scratch/paths"
+  : > "$scratch/keep"; : > "$out/gone.z"
+  while IFS= read -r -d '' p; do
+    [ -n "$p" ] || continue
+    if [ -e "$d/$p" ] || [ -L "$d/$p" ]; then printf '%s\0' "$p" >> "$scratch/keep"; nf=$((nf + 1))
+    else printf '%s\0' "$p" >> "$out/gone.z"; ng=$((ng + 1)); fi
+  done < "$scratch/paths"
+  while IFS= read -r -d '' p; do
+    case "$p" in */) continue ;; esac
+    [[ "$p" =~ $DEPENDENCY_DIRS ]] && continue
+    [[ "$p" =~ $SECRET_NAMES ]] || continue
+    printf '%s\0' "$p" >> "$scratch/keep"; ni=$((ni + 1))
+  done < <(rgit "$d" ls-files -z --others --ignored --exclude-standard 2>/dev/null)
+  [ -s "$out/gone.z" ] || rm -f "$out/gone.z"
+  if [ -s "$scratch/keep" ]; then
+    if ! COPYFILE_DISABLE=1 tar -c -f "$out/files.tar" -C "$d" --no-recursion --null -T "$scratch/keep" 2>"$scratch/err"; then
+      REPO_MSG="could not copy its working files (did one change during the capture?): $(tail -n 1 "$scratch/err")"; return 1
+    fi
+  fi
+
+  rgit "$d" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames > "$out/status.z" 2>/dev/null
+  REPO_DIGEST="$(repo_digest "$d")"
+  printf '%s\n' "$REPO_DIGEST" > "$out/digest"
+  # shellcheck disable=SC2034  # read by capture
+  REPO_SUMMARY="$nc$TAB$ns$TAB$((nf + ng + ni))"
+
+  # shellcheck disable=SC2034  # REPO_ONLY is read by capture
+  if [ -z "$remote" ]; then
+    REPO_MSG="it has no remote, so its whole history is carried"; REPO_ONLY=1
+  elif [ "$reach" != "1" ] && [ "${CAPTURE_REPOS_FULL:-0}" != "1" ]; then
+    REPO_MSG="its remote could not be asked what it has (${why:-no answer}), so its whole history is carried, with $ns stash(es) and $((nf + ng)) changed or untracked file(s)"
+    [ "$ni" -gt 0 ] && REPO_MSG="$REPO_MSG, $ni git-ignored secret file(s)"
+    REPO_ONLY=1
+  elif [ "$nc" -eq 0 ] && [ "$ns" -eq 0 ] && [ "$nt" -eq 0 ] && [ "$((nf + ng + ni))" -eq 0 ]; then
+    REPO_MSG="nothing exists only here: it is cloned again from $REPO_FROM"
+  else
+    REPO_ONLY=1
+    REPO_MSG="cloned again from $REPO_FROM; carries $nc commit(s) on no remote, $ns stash(es), $((nf + ng)) changed or untracked file(s)"
+    [ "$nt" -gt 0 ] && REPO_MSG="$REPO_MSG, $nt tag(s) the remote does not have"
+    [ "$ni" -gt 0 ] && REPO_MSG="$REPO_MSG, $ni git-ignored secret file(s)"
+  fi
+  [ -n "$remote" ] && [ "${CAPTURE_REPOS_FULL:-0}" = "1" ] && REPO_MSG="$REPO_MSG (its whole history is carried: CAPTURE_REPOS_FULL=1)"
+  [ -f "$d/.gitmodules" ] && _repo_note "it has submodules: after the restore, run 'git submodule update --init --recursive' in it (their own unpushed work is not carried)"
+  [ "$(rgit "$d" worktree list --porcelain 2>/dev/null | grep -c '^worktree ')" -gt 1 ] \
+    && _repo_note "it has linked worktrees: their branches are carried, their uncommitted changes are not"
+  grep -qs 'filter=lfs' "$d/.gitattributes" && _repo_note "it uses Git LFS: after the restore, install git-lfs and run 'git lfs pull' in it"
+  return 0
+}
+
+# repo_restore ITEM DEST SCRATCH -> rebuild the repository captured in ITEM at DEST.
+# It is built in a new folder beside DEST and moved there only when it is complete, so
+# a failure leaves nothing behind. When DEST is a folder that is not a repository (an
+# earlier phase put back a .env inside it), the repository is built around what is
+# there, as long as each file there is identical to the rebuilt one or not in it.
+# 0 restored and identical | 3 restored, but not identical (REPO_MSG says how) |
+# 4 already restored | 5 something else is at DEST, left alone | 1 failed
+restore_git() { GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git -C "$@"; }
+
+repo_restore() {
+  local item="$1" dest="$2" scratch="$3" tmp merge=0 rc
+  REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""
+  if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
+    REPO_MSG="a file or link is in its place, so it was left alone. Move that aside, then run: migrate restore --only repos"
+    return 5
+  fi
+  if [ -e "$dest/.git" ] || [ -L "$dest/.git" ]; then
+    if [ "$(repo_digest "$dest")" = "$(cat "$item/digest" 2>/dev/null)" ]; then
+      REPO_MSG="already restored: it matches the old Mac"; return 4
+    fi
+    REPO_MSG="a copy of it is already there and differs from the old Mac's (cloned by hand, or restored earlier and changed since), so it was left alone. To get the old Mac's version, move that folder aside and run: migrate restore --only repos"
+    return 5
+  fi
+  if [ -d "$dest" ]; then
+    if [ -z "$(ls -A "$dest" 2>/dev/null)" ]; then
+      rmdir "$dest" 2>/dev/null || { REPO_MSG="an empty folder is in its place and could not be removed"; return 1; }
+    else
+      merge=1
+    fi
+  fi
+  mkdir -p "$(dirname "$dest")" 2>"$scratch/err" || { REPO_MSG="could not create its parent folder: $(tail -n 1 "$scratch/err")"; return 1; }
+  tmp="$(mktemp -d "$(dirname "$dest")/.$(basename "$dest").migrate.XXXXXX" 2>"$scratch/err")" \
+    || { REPO_MSG="could not create a folder beside it to build it in: $(tail -n 1 "$scratch/err")"; return 1; }
+  cleanup_dir "$tmp"
+  _repo_build "$item" "$tmp" "$scratch"; rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
+    if [ "$merge" = "1" ]; then _repo_merge_into "$dest" "$tmp" "$scratch" || rc=$?
+    elif ! mv "$tmp" "$dest" 2>"$scratch/err"; then
+      REPO_MSG="it was rebuilt but could not be moved into place: $(tail -n 1 "$scratch/err")"; rc=1
+    fi
+  fi
+  [ -e "$tmp" ] && rm -rf "$tmp" 2>/dev/null
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || return "$rc"
+  REPO_DIGEST="$(repo_digest "$dest")"
+  [ "$rc" -eq 0 ] && REPO_MSG="restored; it matches the old Mac"
+  return "$rc"
+}
+
+# _repo_merge_into DEST BUILT SCRATCH -> DEST becomes the repository built in BUILT,
+# keeping the files DEST already had. Refused (5, nothing changed) when one of them
+# differs from the file of the same name in the repository.
+_repo_merge_into() {
+  local dest="$1" built="$2" scratch="$3" f n=0 prev
+  ( cd "$dest" && find . \( -type f -o -type l \) -print0 ) > "$scratch/have" 2>/dev/null
+  while IFS= read -r -d '' f; do
+    f="${f#./}"
+    if [ -e "$built/$f" ] || [ -L "$built/$f" ]; then
+      if [ -L "$dest/$f" ] || [ -L "$built/$f" ]; then
+        [ -L "$dest/$f" ] && [ -L "$built/$f" ] && [ "$(readlink "$dest/$f")" = "$(readlink "$built/$f")" ] && continue
+      elif [ -f "$built/$f" ] && cmp -s "$dest/$f" "$built/$f"; then
+        continue
+      fi
+      REPO_MSG="its folder already holds $f, which differs from the old Mac's, so it was left alone. Move the folder aside, then run: migrate restore --only repos"
+      return 5
+    fi
+  done < "$scratch/have"
+  while IFS= read -r -d '' f; do
+    f="${f#./}"
+    [ -e "$built/$f" ] || [ -L "$built/$f" ] || { mkdir -p "$(dirname "$built/$f")" && mv "$dest/$f" "$built/$f"; } || {
+      REPO_MSG="could not move $f into the rebuilt repository"; return 1; }
+    n=$((n + 1))
+  done < "$scratch/have"
+  prev="$built.prev"
+  if ! { mv "$dest" "$prev" && mv "$built" "$dest"; }; then
+    [ -e "$prev" ] && [ ! -e "$dest" ] && mv "$prev" "$dest"
+    REPO_MSG="it was rebuilt but could not be moved into place"; return 1
+  fi
+  rm -rf "$prev"
+  _repo_note "the $n file(s) already in its folder were kept in it"
+  return 0
+}
+
+# _repo_build ITEM TMP SCRATCH -> the repository captured in ITEM, built in the empty
+# folder TMP. 0 identical to the old Mac | 3 not identical | 1 failed.
+_repo_build() {
+  local item="$1" tmp="$2" scratch="$3" want got head name url fmt line sha ref
+  local i msgs=() shas=() missing="" rc=0 offline=""
+  want="$(cat "$item/digest" 2>/dev/null)"
+  fmt="$(cat "$item/format" 2>/dev/null)"
+  if [ -f "$item/remote" ]; then
+    IFS="$TAB" read -r name url < "$item/remote"
+    if ! GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git clone -q --no-checkout --origin "$name" -- "$url" "$tmp" 2>"$scratch/err"; then
+      line="$(_git_err "$scratch/err")"
+      offline="could not clone it from $(url_display "$url"): $line. Sign in (for GitHub: gh auth login, or check ssh -T git@github.com), then run: migrate restore --only repos"
+      # When its whole history was carried, the repository can be rebuilt without the
+      # remote. Otherwise the carried part needs the remote's commits.
+      rm -rf "$tmp/.git"
+      if [ -f "$item/whole" ] && [ -f "$item/objects.bundle" ] && git init -q --object-format="${fmt:-sha1}" "$tmp" 2>/dev/null \
+         && restore_git "$tmp" bundle verify "$item/objects.bundle" >/dev/null 2>&1; then
+        _repo_note "it could not be cloned from $(url_display "$url") ($line), so it was rebuilt from the history carried for it. Run 'git fetch' in it once that remote can be reached."
+      else
+        REPO_MSG="$offline"
+        return 1
+      fi
+    fi
+  else
+    git init -q --object-format="${fmt:-sha1}" "$tmp" 2>"$scratch/err" \
+      || { REPO_MSG="could not create it: $(tail -n 1 "$scratch/err")"; return 1; }
+  fi
+
+  if [ -f "$item/objects.bundle" ]; then
+    if ! LC_ALL=C restore_git "$tmp" bundle verify "$item/objects.bundle" >/dev/null 2>"$scratch/err"; then
+      if grep -q 'prerequisite' "$scratch/err"; then
+        REPO_MSG="its remote no longer has commits that the work carried for it builds on (its history was rewritten there). On the old Mac, run capture again with CAPTURE_REPOS_FULL=1 to carry the full history."
+      else
+        REPO_MSG="the commits carried for it could not be read: $(tail -n 1 "$scratch/err")"
+      fi
+      return 1
+    fi
+    restore_git "$tmp" bundle unbundle "$item/objects.bundle" >/dev/null 2>"$scratch/err" \
+      || { REPO_MSG="the commits carried for it could not be added: $(tail -n 1 "$scratch/err")"; return 1; }
+  fi
+
+  cp "$item/config" "$tmp/.git/config" 2>"$scratch/err" || { REPO_MSG="could not put back its .git/config"; return 1; }
+  restore_git "$tmp" config --unset core.worktree 2>/dev/null
+  if [ -d "$item/info" ]; then mkdir -p "$tmp/.git/info" && cp -p "$item"/info/* "$tmp/.git/info/" 2>/dev/null; fi
+  if [ -d "$item/hooks" ]; then mkdir -p "$tmp/.git/hooks" && cp -p "$item"/hooks/* "$tmp/.git/hooks/" 2>/dev/null; fi
+
+  # Branches and tags exactly as on the old Mac: the clone's own are dropped first, so a
+  # branch deleted there, or a tag never fetched there, does not appear here.
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    awk -F'\t' -v r="$ref" '$2 == r { f = 1 } END { exit !f }' "$item/refs.tsv" || restore_git "$tmp" update-ref -d "$ref"
+  done < <(restore_git "$tmp" for-each-ref --format='%(refname)' refs/heads refs/tags)
+  while IFS="$TAB" read -r sha ref; do
+    [ -n "$ref" ] || continue
+    if ! restore_git "$tmp" cat-file -e "$sha" 2>/dev/null; then missing="$missing ${ref#refs/*/}"; continue; fi
+    restore_git "$tmp" update-ref "$ref" "$sha" 2>"$scratch/err" || { REPO_MSG="could not set $ref: $(tail -n 1 "$scratch/err")"; return 1; }
+  done < "$item/refs.tsv"
+  if [ -n "$missing" ] && [ -n "$offline" ]; then
+    REPO_MSG="$offline"; return 1
+  elif [ -n "$missing" ]; then
+    REPO_MSG="its remote no longer has the commits of:$missing (they were pushed when it was captured, and are gone from there now). On the old Mac, run capture again with CAPTURE_REPOS_FULL=1."
+    return 1
+  fi
+
+  read -r head line < "$item/head"
+  case "$head" in
+    ref) restore_git "$tmp" symbolic-ref HEAD "$line" ;;
+    sha) restore_git "$tmp" update-ref --no-deref HEAD "$line" ;;
+  esac 2>"$scratch/err" || { REPO_MSG="could not set HEAD: $(tail -n 1 "$scratch/err")"; return 1; }
+  if restore_git "$tmp" rev-parse -q --verify HEAD >/dev/null; then
+    restore_git "$tmp" reset -q --hard HEAD 2>"$scratch/err" || { REPO_MSG="could not check out its files: $(tail -n 1 "$scratch/err")"; return 1; }
+  fi
+
+  # Stashes, oldest first, so the newest ends up as stash@{0} again.
+  while IFS="$TAB" read -r sha line; do
+    [ -n "$sha" ] && { shas+=("$sha"); msgs+=("$line"); }
+  done < "$item/stash.tsv"
+  i=${#shas[@]}
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    restore_git "$tmp" stash store -m "${msgs[$i]}" "${shas[$i]}" 2>"$scratch/err" \
+      || { REPO_MSG="could not put back a stash: $(tail -n 1 "$scratch/err")"; return 1; }
+  done
+
+  if [ -f "$item/staged.patch" ] && ! restore_git "$tmp" apply --cached --whitespace=nowarn "$item/staged.patch" 2>"$scratch/err"; then
+    _repo_note "its staged changes could not be staged again ($(tail -n 1 "$scratch/err")); they are in its files, unstaged"
+  fi
+  if [ -f "$item/files.tar" ]; then
+    tar -x -p -f "$item/files.tar" -C "$tmp" 2>"$scratch/err" || { REPO_MSG="could not put back its working files: $(tail -n 1 "$scratch/err")"; return 1; }
+  fi
+  if [ -f "$item/gone.z" ]; then
+    while IFS= read -r -d '' line; do
+      case "/$line/" in */../*|*/./*|//) continue ;; esac
+      rm -f "$tmp/$line" 2>/dev/null
+    done < "$item/gone.z"
+  fi
+
+  got="$(repo_digest "$tmp")"
+  if [ -n "$want" ] && [ "$got" != "$want" ]; then
+    rc=3
+    REPO_MSG="restored, but it does not match the old Mac exactly"
+    if [ -f "$item/status.z" ]; then
+      rgit "$tmp" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames 2>/dev/null | tr '\0' '\n' > "$scratch/now"
+      tr '\0' '\n' < "$item/status.z" > "$scratch/then"
+      while IFS= read -r line; do _repo_note "$line"; done < <(diff "$scratch/then" "$scratch/now" | grep '^[<>]' | head -n 4 \
+        | sed -e 's/^< /old Mac: /' -e 's/^> /this Mac: /')
+    fi
+  fi
+  return "$rc"
+}

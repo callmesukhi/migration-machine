@@ -79,7 +79,7 @@ migrate wizard</pre></div>
     <h2 id="old-mac">On the old Mac</h2>
     <ol>
       <li>Give your terminal <b>Full Disk Access</b> (System Settings → Privacy &amp; Security). Without it, some files are unreadable and silently skipped.</li>
-      <li><b>Audit first.</b> This only reads. It lists work that exists only on this Mac and that a capture cannot save: uncommitted changes, commits that are on no remote (including ones only a detached HEAD or a local tag keeps), repositories with no remote, stashes, secret-looking files that git ignores (names only), apps in no Brewfile, launch agents, crontab and Docker volumes. Fix what it lists and run it until it is quiet.</li>
+      <li><b>Audit first.</b> This only reads. It lists work that exists only on this Mac: uncommitted changes, commits that are on no remote (including ones only a detached HEAD or a local tag keeps), repositories with no remote, stashes, secret-looking files that git ignores (names only), apps in no Brewfile, launch agents, crontab and Docker volumes. Capture carries the work in your git repositories (see below), but a push is still the safest copy. Fix what it lists and run it until it is quiet.</li>
     </ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate audit">copy</button></div>
 <pre>./migrate audit        # add --root ~/clients for code outside the usual folders</pre></div>
@@ -91,6 +91,7 @@ migrate wizard</pre></div>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration verify --secrets">copy</button></div>
 <pre>./migrate --data ~/Sync/migration verify --secrets</pre></div>
     <ol start="7"><li>Let your transport (cloud sync, drive) finish copying the folder.</li></ol>
+    <p><b>Your code.</b> Capture finds the git repositories in <code>~/code</code>, <code>~/src</code>, <code>~/Developer</code> and similar folders (or your whole home folder when none exist, skipping hidden folders); list others in <code>repo-roots.txt</code> in the data folder. On the new Mac each one is cloned again from its remote, so only what the remote lacks travels, encrypted: commits on no remote, branches, tags, stashes, staged and unstaged changes, untracked files, and git-ignored secret files like <code>.env</code>. Build output and caches stay behind. Capture asks each remote what it has now (without changing your repositories), so a branch merged and deleted there still travels, and a repository whose remote cannot be reached travels whole. If a remote may be force-pushed before you restore, or the new Mac cannot reach it, capture with <code>CAPTURE_REPOS_FULL=1</code> to carry whole histories; <code>CAPTURE_REPOS=0</code> carries none.</p>
 
     <h2 id="new-mac">On the new Mac</h2>
     <p>Used <code>receive</code>? It already checked the folder and showed the plan: skip to <b>Restore</b> below. Otherwise, check the folder is complete and is the capture you noted. <code>verify</code> refuses one that is still syncing, has files missing or changed, or has a different fingerprint:</p>
@@ -102,6 +103,7 @@ migrate wizard</pre></div>
     <p>Restore. Whatever it replaces is copied to <code>~/.migration-machine-state/restores/</code> on this Mac first (kept apart from the install folder, so updating the tool never deletes it), and the run can be undone:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration restore">copy</button></div>
 <pre>./migrate --data ~/Sync/migration restore</pre></div>
+    <p>The last phase clones your repositories, so the new Mac needs the network and access to your remotes. It runs after the secrets phase, which restores your SSH keys; for HTTPS remotes, sign in first (<code>gh auth login</code>). Each repository is checked against the old Mac's state, and one that is already there is left alone.</p>
     <p>Prefer a manifest (packages, your dotfiles repo, macOS settings, TouchID for sudo)? Pick the one that matches your package manager, copy it and point it at your dotfiles repo. The <a href="builder">manifest builder</a> writes the file for you.</p>
     <div class="cb" data-tabs>
       <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-t="brew">Homebrew</button><button role="tab" aria-selected="false" data-t="port">MacPorts</button></div>
@@ -120,7 +122,7 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
     <p><b>Check the result</b> instead of assuming it. <code>doctor</code> compares this Mac with the capture: packages, dotfiles, toolchains, your shell, and the permissions on your keys. It exits 0 when everything matches, 3 when it works but needs a look, and 1 when something is wrong (a private key other users can read, for example):</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate doctor --online">copy</button></div>
 <pre>./migrate doctor --online     # --online also tests your GitHub SSH login</pre></div>
-    <p><b>Changed your mind?</b> <code>migrate undo</code> rolls the newest restore back from its journal: files it added are removed, files it replaced get their original back, and preferences are put back. A file you edited after the restore, its content or its permissions, is kept (add <code>--force</code> to replace it; your version is saved first). It does not uninstall Homebrew packages, editor extensions or language versions the restore installed.</p>
+    <p><b>Changed your mind?</b> <code>migrate undo</code> rolls the newest restore back from its journal: files it added are removed, files it replaced get their original back, and preferences are put back. A file you edited after the restore, its content or its permissions, is kept (add <code>--force</code> to replace it; your version is saved first). A restored repository is moved aside to the run's <code>undone-repos/</code> folder, never deleted, and one you changed is kept unless you add <code>--force</code>. It does not uninstall Homebrew packages, editor extensions or language versions the restore installed.</p>
 
     <h2 id="checklist">Manual checklist</h2>
     <p>No script does these, by design. Budget an hour. Your progress is saved in this browser.</p>
@@ -131,14 +133,14 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
       <li><label><input type="checkbox"><span><b>Re-enter license keys</b><small>For paid, non-subscription apps.</small></span></label></li>
       <li><label><input type="checkbox"><span><b>Keychain</b><small>Turn on iCloud Keychain on both Macs, or export items manually. Most "why is this broken" traces back to a missing Keychain entry.</small></span></label></li>
       <li><label><input type="checkbox"><span><b>Browser profiles</b><small>Sign into your browser account to restore extensions and history.</small></span></label></li>
-      <li><label><input type="checkbox"><span><b>Your data</b><small>Documents, Photos, Mail, repos. This tool is config only.</small></span></label></li>
+      <li><label><input type="checkbox"><span><b>Your data</b><small>Documents, Photos, Mail. This tool moves config and your git repositories, not other files.</small></span></label></li>
       <li><label><input type="checkbox"><span><b>Verify keys</b><small><code>ssh-add -l</code>, a test <code>git fetch</code>, and <code>gpg --list-secret-keys</code>.</small></span></label></li>
     </ul>
 
     <h2 id="commands">Commands</h2>
     <div class="tbl"><table class="ref">
       <tr><th>Command</th><th>What it does</th></tr>
-      <tr><td><code>migrate audit</code></td><td>Find what a capture would miss: unpushed git work, secret-looking files, hand-installed apps. Read-only (OLD Mac).</td></tr>
+      <tr><td><code>migrate audit</code></td><td>Find what exists only on this Mac: unpushed git work, secret-looking files, hand-installed apps. Read-only (OLD Mac).</td></tr>
       <tr><td><code>migrate receive [--no-bonjour]</code></td><td>Wait for the old Mac, receive its data folder, check it, and preview the restore (NEW Mac, start it first).</td></tr>
       <tr><td><code>migrate send [--to HOST:PORT]</code></td><td>Capture, verify, and send the data folder to the new Mac over the local network (OLD Mac).</td></tr>
       <tr><td><code>migrate capture</code></td><td>Export this Mac's config into the data folder (run on the OLD Mac). Prints a fingerprint of the result.</td></tr>
@@ -150,7 +152,7 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
       <tr><td><code>migrate provision -m FILE --trust</code></td><td>Use a manifest from outside the install or data folder. Read it first.</td></tr>
       <tr><td><code>migrate restore --plan [--diff]</code></td><td>Show every file it would add or change. Changes nothing.</td></tr>
       <tr><td><code>migrate restore [--yes]</code></td><td>Restore captured config (no provisioning). Backs up whatever it replaces.</td></tr>
-      <tr><td><code>migrate restore --only PHASE</code></td><td>One phase: brew, dotfiles, config, editors, apps, macos, browser, fonts, extras, toolchains, secrets.</td></tr>
+      <tr><td><code>migrate restore --only PHASE</code></td><td>One phase: brew, dotfiles, config, editors, apps, macos, browser, fonts, extras, toolchains, secrets, repos.</td></tr>
       <tr><td><code>migrate doctor [--online]</code></td><td>Compare this Mac with the capture: pass, warn or fail per area (NEW Mac).</td></tr>
       <tr><td><code>migrate undo [--list|--dry-run|--all|--force]</code></td><td>Roll a restore back from its journal.</td></tr>
       <tr><td><code>migrate bootstrap -m M</code></td><td>Ensure Xcode CLT, then provision (bare Mac).</td></tr>
@@ -187,6 +189,8 @@ MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash i
     <details><summary>Every command exits 3</summary><p>3 means it finished with warnings or findings, not that it failed. Read the <code>WARN:</code> lines. Only <code>0</code> means nothing needs a look.</p></details>
     <details><summary>doctor says toolchain versions are still to install</summary><p>Install nvm, pyenv or rbenv (<code>brew install nvm</code>), then run <code>./migrate restore --only toolchains</code>. Versions that are already installed are skipped.</p></details>
     <details><summary>audit could not search everywhere</summary><p>A code folder, or one inside it, could not be read, so a repository there was not checked, and audit exits 1 instead of saying nothing is at risk. Fix the permissions it names, or give your terminal Full Disk Access (System Settings, Privacy &amp; Security), then run audit again before you wipe the Mac. A <code>--root</code> that is not a folder is reported the same way.</p></details>
+    <details><summary>restore could not clone a repository</summary><p>The new Mac could not reach its remote, or is not signed in to it. Check the network, run <code>ssh -T git@github.com</code> (or <code>gh auth login</code> for HTTPS remotes), then <code>./migrate restore --only repos</code>. Repositories already restored are left as they are, and a failed one leaves nothing half-built. One whose whole history was carried is rebuilt from it instead; run <code>git fetch</code> in it later.</p></details>
+    <details><summary>restore says a remote no longer has commits the work builds on</summary><p>That remote's history was rewritten (a force push) after the capture. On the old Mac, run <code>CAPTURE_REPOS_FULL=1 ./migrate capture</code>, which carries whole histories, and copy or send the folder again.</p></details>
     <details><summary>undo kept a file</summary><p>It no longer matches what the restore wrote (its content or its permissions), so you edited it (or a later restore changed it). Look at it. <code>./migrate undo --force RUN_ID</code> replaces it and saves your version in that run's <code>undo-overwritten/</code> folder. Files the first undo already put back are left as they are, with any change you made since.</p></details>
     <details><summary>undo kept a preference domain</summary><p>A later restore imported it too, so putting this run's older backup back would throw that run's settings away. Undo the later run first (<code>./migrate undo --all</code> goes newest first), or <code>--force</code> replaces it after exporting the current settings to <code>undo-overwritten/.defaults/</code>.</p></details>
     <details><summary>An app ignored its restored preferences</summary><p>It was running during import and overwrote them on quit. Quit it, then run <code>./migrate restore --only apps</code>.</p></details>

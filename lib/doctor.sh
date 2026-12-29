@@ -5,7 +5,7 @@
 # After a restore, "it finished" is not the same as "it works". doctor compares
 # the machine with the capture and says, for each area, whether you are done:
 # packages, dotfiles, editor extensions, language toolchains, keys and their
-# permissions, your shell. It changes nothing.
+# permissions, your git repositories, your shell. It changes nothing.
 #
 # Usage:
 #   migrate doctor              # everything that can be checked offline
@@ -37,6 +37,8 @@ SECRETS_DIR="$BASE/secrets"
 
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+# shellcheck source=repos.sh
+. "$LIB_DIR/repos.sh"
 
 install_traps
 
@@ -237,6 +239,46 @@ doctor_secrets() {
   fi
 }
 
+# ----------------------------------------------------------------------------
+# Git repositories: each one the capture listed is here, as it was on the old Mac
+# ----------------------------------------------------------------------------
+# say_some LABEL LIST -> LABEL followed by the first few names in LIST (one per line).
+say_some() {
+  local n more
+  n="$(printf '%s' "$2" | grep -c .)"
+  more=""; [ "$n" -gt 5 ] && more=", and $((n - 5)) more"
+  printf '%s %s%s' "$1" "$(printf '%s' "$2" | head -n 5 | paste -sd, - | sed 's/,/, /g')" "$more"
+}
+
+doctor_repos() {
+  local list="$MANIFEST/repos.tsv" rel want dest cur n=0 same=0 since=0 missing="" other=""
+  [ -s "$list" ] || return 0
+  section "Your code (git repositories)"
+  if ! git --version >/dev/null 2>&1; then
+    check_fail "git does not work on this Mac, so the $(grep -c . "$list") captured repositories could not be checked. Run: xcode-select --install"
+    return
+  fi
+  while IFS="$TAB" read -r rel _ _ _ _ want; do
+    repo_rel_ok "$rel" || continue
+    dest="$HOME/$rel"; n=$((n + 1))
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then missing="$missing$(tilde "$dest")$NL"; continue; fi
+    if [ ! -d "$dest/.git" ]; then other="$other$(tilde "$dest")$NL"; continue; fi
+    cur="$(repo_digest "$dest")"
+    if [ "$cur" = "$want" ]; then same=$((same + 1))
+    elif repo_restored_as "$dest" "$want" >/dev/null; then since=$((since + 1))
+    else other="$other$(tilde "$dest")$NL"; fi
+  done < "$list"
+  if [ -z "$missing" ] && [ -z "$other" ]; then
+    if [ "$since" -gt 0 ]; then check_pass "all $n captured repositories are here ($since changed since they were restored, which is fine)"
+    else check_pass "all $n captured repositories are here, exactly as on the old Mac"; fi
+  fi
+  [ -n "$missing" ] && check_warn "$(say_some "not restored yet:" "$missing"). Run: migrate restore --only repos"
+  if [ -n "$other" ]; then
+    check_warn "$(say_some "something else is in the place of:" "$other")"
+    check_info "the old Mac's work for them is in the encrypted bundle: move each one aside, then run: migrate restore --only repos"
+  fi
+}
+
 doctor_manual() {
   section "Still to do by hand"
   check_info "- System Settings > Privacy & Security: Full Disk Access, Accessibility and Screen Recording per app"
@@ -255,6 +297,7 @@ main() {
     check_warn "no data folder at $BASE: only the checks that do not need it ran. To compare with a capture: migrate --data PATH doctor"
   fi
   doctor_secrets
+  [ "$HAVE_DATA" = "1" ] && doctor_repos
   doctor_manual
 
   section "Result"

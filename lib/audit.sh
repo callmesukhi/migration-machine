@@ -2,11 +2,13 @@
 #
 # audit.sh - find what a plain capture would NOT save. RUN THIS ON THE OLD MAC.
 #
-# Capture moves your settings, packages and keys. It cannot move work that lives
-# only on this Mac: commits you never pushed, a repo with no remote, a .env file
-# that git ignores, an app you installed by hand. This looks for those and tells
-# you what to do before you wipe or sell the machine. It changes nothing: it only
-# reads, and it never prints the contents of a file.
+# Capture moves your settings, packages and keys, and the work in your git
+# repositories that exists only on this Mac (commits you never pushed, stashes,
+# uncommitted changes, a .env file that git ignores). This lists that work, so you
+# know what only this Mac has, and what capture cannot move at all: an app you
+# installed by hand, launch agents, Docker volumes. Run it before you wipe or sell
+# the machine. It changes nothing: it only reads, and it never prints the contents
+# of a file.
 #
 # Usage:
 #   migrate audit                      # look in the usual code folders
@@ -41,48 +43,17 @@ case "$DEPTH" in ''|*[!0-9]*) echo "--depth needs a number" >&2; exit 2 ;; esac
 
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+# shellcheck source=repos.sh
+. "$LIB_DIR/repos.sh"
 
 install_traps
 
 # Never take a lock or refresh the index: this must not change a repository.
 export GIT_OPTIONAL_LOCKS=0
 
-SECRET_NAMES='(^|/)(\.env(\.[A-Za-z0-9_.-]+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|local\.properties|terraform\.tfvars|[A-Za-z0-9_.-]+\.tfvars|[A-Za-z0-9_.-]+\.(pem|p12|pfx|key|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|service-account[A-Za-z0-9_.-]*\.json|secrets?\.(json|ya?ml|toml))$'
-
-# Folders of third-party code inside a repository. Their files are not yours, so they
-# are not reported as local-only credentials.
-DEPENDENCY_DIRS='(^|/)(node_modules|vendor|Pods|bower_components|site-packages|venv|\.venv|\.tox|\.terraform|\.cache|\.gradle)/'
-
 # ----------------------------------------------------------------------------
 # Git work that exists only here
 # ----------------------------------------------------------------------------
-default_roots() {
-  local d found=0
-  for d in "$HOME/code" "$HOME/src" "$HOME/dev" "$HOME/projects" "$HOME/work" "$HOME/Developer" \
-           "$HOME/repos" "$HOME/git" "$HOME/GitHub" "$HOME/workspace" "$HOME/Documents/GitHub"; do
-    [ -d "$d" ] && { printf '%s\n' "$d"; found=1; }
-  done
-  [ "$found" = "1" ] || printf '%s\n' "$HOME"
-}
-
-# find_repos ERRFILE ROOT... -> one repository folder per line, unique. What find could
-# not read is appended to ERRFILE: after an error its results are not complete, and a
-# repository in a folder it could not enter is simply missing from them.
-find_repos() {
-  local err="$1" r; shift
-  for r in "$@"; do
-    [ -d "$r" ] || continue
-    # -H: a root that is a link (~/code kept on another disk) is searched where it
-    # points; links inside it are still not followed.
-    find -H "$r" -maxdepth "$DEPTH" \
-      \( -name node_modules -o -name Library -o -name .Trash -o -name .cache -o -name .cargo \
-         -o -name .rustup -o -name .nvm -o -name .pyenv -o -name .rbenv -o -name .npm -o -name .gem \
-         -o -name .oh-my-zsh -o -name Pods -o -name vendor -o -name .terraform -o -name venv -o -name .venv \) -prune \
-      -o -name .git \( -type d -o -type f \) -print 2>>"$err" \
-      || printf 'find: %s: the search did not finish\n' "$r" >> "$err"
-  done | sed 's#/\.git$##' | LC_ALL=C sort -u
-}
-
 # audit_repo DIR -> prints findings, one per line (nothing when the repo is safe).
 audit_repo() {
   local repo="$1" n b c ref secrets tags st
@@ -173,7 +144,7 @@ audit_git() {
     return
   fi
   err="$tmp/find-errors"; : > "$err"
-  repos="$(find_repos "$err" "${roots[@]}")"
+  repos="$(find_repos "$err" "$DEPTH" "${roots[@]}")"
   if [ -s "$err" ]; then
     check_fail "could not search everywhere for repositories, so some may not have been checked:"
     while IFS= read -r line; do check_info "- ${line#find: }"; done < <(LC_ALL=C sort -u "$err" | head -n 5)
@@ -209,9 +180,10 @@ EOF
   else
     check_info ""
     check_info "$risky of $total repositories have work that exists only on this Mac."
-    check_info "Before you wipe it: commit and push (or 'git bundle' repos with no remote), and"
-    check_info "copy each secret-looking file to your password manager or the encrypted bundle"
-    check_info "(list them in \$MIGRATION_DATA/secrets-extra-paths.txt and run capture)."
+    check_info "Capture carries that work in its encrypted bundle, so the new Mac gets each"
+    check_info "repository back as it is here. It looks in the usual code folders; if --root"
+    check_info "found some elsewhere, add that folder to \$MIGRATION_DATA/repo-roots.txt."
+    check_info "Pushing is still the safest copy: a remote outlives both Macs."
   fi
 }
 

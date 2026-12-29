@@ -315,6 +315,7 @@ screen_provision_opts() {
     --checkbox "App preferences and config" \
     --checkbox "Language toolchains" \
     --checkbox "TouchID for sudo" \
+    --checkbox "Git repositories (your code)" \
     --button1text "Preview the plan" --button2text "Cancel" \
     --moveable --ontop --width 760
 }
@@ -391,6 +392,7 @@ while :; do
   is_true "$(json_get "App preferences and config")" && add_step "restore-config"
   is_true "$(json_get "Language toolchains")"        && add_step "toolchains"
   is_true "$(json_get "TouchID for sudo")"           && add_step "touchid-sudo"
+  is_true "$(json_get "Git repositories (your code)")" && add_step "repos"
 
   # Dotfiles selected but no repo => the step would be silently dropped. Tell the
   # user and re-prompt so the plan matches what they actually ticked.
