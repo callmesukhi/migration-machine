@@ -48,8 +48,9 @@ func advertise(name string, port int) (func(), error) {
 	}, nil
 }
 
-// A browse line: "18:39:12.443  Add  3  1 local.  _migrate-machine._tcp.  Name with spaces"
-var browseLine = regexp.MustCompile(`^\S+\s+(Add|Rmv)\s+\d+\s+\d+\s+\S+\s+(\S+)\s+(.+?)\s*$`)
+// A browse line: "18:39:12.443  Add  3  1 local.  _migrate-machine._tcp.  Name with spaces".
+// The hour is printed with %2d, so before 10:00 the line starts with a space.
+var browseLine = regexp.MustCompile(`^\s*\S+\s+(Add|Rmv)\s+\d+\s+\d+\s+\S+\s+(\S+)\s+(.+?)\s*$`)
 
 type browseEvent struct {
 	add  bool

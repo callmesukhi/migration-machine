@@ -21,6 +21,11 @@ func TestParseBrowse(t *testing.T) {
 	if !ok || ev.add || ev.name != "Ada's MacBook Pro" {
 		t.Fatalf("got %+v %v", ev, ok)
 	}
+	// dns-sd prints the hour with %2d, so before 10:00 a line starts with a space.
+	ev, ok = parseBrowse(" 3:41:02.118  Add        2   4 local.               _migrate-machine._tcp. Ada's MacBook Pro")
+	if !ok || !ev.add || ev.name != "Ada's MacBook Pro" {
+		t.Fatalf("a morning line: got %+v %v", ev, ok)
+	}
 	for _, line := range []string{
 		"Browsing for _migrate-machine._tcp.local.",
 		"DATE: ---Mon 28 Dec 2026---",
@@ -38,6 +43,9 @@ func TestParseResolve(t *testing.T) {
 	if !ok || h != "Adas-Mac.local." || p != 51234 {
 		t.Fatalf("got %q %d %v", h, p, ok)
 	}
+	if h, p, ok := parseResolve(" 9:05:44.010  Ada\\032Mac._migrate-machine._tcp.local. can be reached at Adas-Mac.local.:51234 (interface 1)"); !ok || h != "Adas-Mac.local." || p != 51234 {
+		t.Fatalf("a morning line: got %q %d %v", h, p, ok)
+	}
 	if _, _, ok := parseResolve(" v=1"); ok {
 		t.Fatal("a TXT line was parsed as an address")
 	}
@@ -48,6 +56,7 @@ func TestParseAddr(t *testing.T) {
 		"18:39:31.610  Add  40000002      14  PHP4R2LCPJ.local.                      10.0.0.138                                   4500": "10.0.0.138",
 		"18:39:31.611  Add  40000002      14  PHP4R2LCPJ.local.                      FE80:0000:0000:0000:00E1:411C:C060:2723%en0  4500": "fe80::e1:411c:c060:2723%en0",
 		"18:39:31.612  Add  40000002      14  PHP4R2LCPJ.local.                      2001:0DB8:0000:0000:0000:0000:0000:0001%<0>  4500": "2001:db8::1",
+		" 7:02:11.400  Add  40000002      14  PHP4R2LCPJ.local.                      10.0.0.139                                   4500": "10.0.0.139",
 	}
 	for line, want := range cases {
 		if got, ok := parseAddr(line); !ok || got != want {
