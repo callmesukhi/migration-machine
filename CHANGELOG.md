@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 - Your code moves with you. Capture finds the git repositories in your code
   folders (`~/code`, `~/src`, `~/Developer` and similar, plus any folder listed
