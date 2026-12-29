@@ -23,12 +23,20 @@
 #
 # Usage:
 #   migrate capture                       # capture everything that is enabled
-#   CAPTURE_SECRETS=0 migrate capture     # skip the encrypted secrets bundle
+#   CAPTURE_SECRETS=0 migrate capture     # skip the encrypted secrets bundle (and your repositories' work)
 #   CAPTURE_SCAN=0 migrate capture        # skip the credential scan (not advised)
+#   CAPTURE_REPOS=0 migrate capture       # do not carry your git repositories
+#   CAPTURE_REPOS_FULL=1 migrate capture  # carry their whole history, not only what their remote lacks
+#
+# Git repositories in the usual code folders (~/code, ~/src, ~/Developer, ... as listed
+# by 'migrate audit --help') are cloned again on the new Mac, and what only this Mac has
+# (unpushed commits, local branches, stashes, uncommitted changes, git-ignored .env
+# files) travels in the encrypted bundle.
 #
 # Extra paths to capture (one per line, ~ allowed, must be inside your home):
 #   $MIGRATION_DATA/capture-extra-paths.txt    plain files and folders
 #   $MIGRATION_DATA/secrets-extra-paths.txt    goes into the encrypted bundle
+#   $MIGRATION_DATA/repo-roots.txt             more folders to look for git repositories in
 #
 # shellcheck disable=SC2088  # '~' in strings is display text or a user-supplied path prefix
 set -o pipefail
@@ -45,6 +53,8 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CAPTURE_BROWSER:=1}"    # browser bookmarks + extension inventory
 : "${CAPTURE_SECRETS:=1}"    # encrypted secrets bundle
 : "${CAPTURE_SCAN:=1}"       # credential scan of everything stored in plaintext
+: "${CAPTURE_REPOS:=1}"      # git repositories (needs the encrypted bundle)
+: "${CAPTURE_REPOS_DEPTH:=5}" # how deep to look for repositories in each folder
 
 : "${MIGRATION_DATA:=$HOME/migration-data}"
 BASE="$MIGRATION_DATA"
@@ -61,8 +71,12 @@ mkdir -p "$BASE" "$LOGS" || { echo "ERROR: cannot create $BASE" >&2; exit 1; }
 . "$LIB_DIR/scan.sh"
 # shellcheck source=integrity.sh
 . "$LIB_DIR/integrity.sh"
+# shellcheck source=repos.sh
+. "$LIB_DIR/repos.sh"
 
 install_traps
+
+case "$CAPTURE_REPOS_DEPTH" in ''|*[!0-9]*) fail "CAPTURE_REPOS_DEPTH must be a number"; exit "$EXIT_USAGE" ;; esac
 
 # Quiet, predictable Homebrew: no surprise self-update in the middle of a capture.
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
@@ -82,6 +96,9 @@ mkdir -p "$S_PAYLOAD" "$S_MANIFEST/macos-defaults" "$S_MANIFEST/toolchains" "$S_
 N_FILES=0
 N_SECRET_ITEMS=0
 N_WITHHELD=0
+N_REPOS=0                  # repositories the bundle rebuilds
+N_REPOS_WORK=0             # ...of which hold work their remote does not have
+REPO_STAGE="$S_SECRETS/.migration-machine/repos"
 BUNDLE_STATE="none"        # none | ok | failed
 CAPTURED_TOP=" "           # top-level dotfiles we capture (for the coverage report)
 
@@ -781,14 +798,18 @@ bundle_is_encrypted() {
 
 build_bundle() {
   local count dmg="$STAGE/secrets.dmg"
-  count="$(find "$S_SECRETS" -type f 2>/dev/null | wc -l | tr -d ' ')"
+  count="$(find "$S_SECRETS" -path "$REPO_STAGE" -prune -o -type f -print 2>/dev/null | wc -l | tr -d ' ')"
   N_SECRET_ITEMS="$count"
-  if [ "$count" -eq 0 ]; then
+  if [ "$count" -eq 0 ] && [ "$N_REPOS" -eq 0 ]; then
     log "No secret files found to bundle."
     BUNDLE_STATE="none"
     return 0
   fi
-  log "Bundling $count secret file(s) (AES-256)"
+  if [ "$N_REPOS" -gt 0 ]; then
+    log "Bundling $count secret file(s) and $N_REPOS repositor$([ "$N_REPOS" -eq 1 ] && echo y || echo ies) (AES-256)"
+  else
+    log "Bundling $count secret file(s) (AES-256)"
+  fi
   if ! prompt_new_passphrase; then
     fail "the encrypted secrets bundle was NOT created (no usable passphrase). Re-run capture to try again."
     BUNDLE_STATE="failed"
@@ -819,6 +840,107 @@ build_bundle() {
   fi
   PASSPHRASE=""
   [ "$BUNDLE_STATE" = "ok" ]
+}
+
+# ----------------------------------------------------------------------------
+# REPOSITORIES -> cloned again on the new Mac; only what their remote lacks travels
+# ----------------------------------------------------------------------------
+# repo_search_roots -> sets REPO_ROOTS: the usual code folders and repo-roots.txt.
+repo_search_roots() {
+  local line abs
+  REPO_ROOTS=()
+  while IFS= read -r abs; do [ -n "$abs" ] && REPO_ROOTS+=("$abs"); done < <(default_roots)
+  [ -f "$BASE/repo-roots.txt" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ""|\#*) continue ;; esac
+    abs="$(resolve_home_path "$line")" || { N_WARN=$((N_WARN + 1)); continue; }
+    if [ -d "$abs" ]; then REPO_ROOTS+=("$abs")
+    else warn "repo-roots.txt lists $line, which is not a folder, so no repositories were looked for there"; fi
+  done < "$BASE/repo-roots.txt"
+}
+
+# repo_list LISTFILE ERRFILE -> the repositories to carry, one per line.
+repo_list() {
+  local root repo state
+  state="$(state_dir)"
+  for root in "${REPO_ROOTS[@]}"; do
+    find_repos "$2" "$CAPTURE_REPOS_DEPTH" "$root" | while IFS= read -r repo; do
+      case "$repo/" in "$BASE/"*|"$state/"*) continue ;; esac
+      # With no code folder, the whole home folder is searched, and repositories in
+      # hidden folders there belong to tools (editor plugins, oh-my-zsh), not to you.
+      if [ "$root" = "$HOME" ]; then case "/${repo#"$HOME"/}" in */.*) continue ;; esac; fi
+      printf '%s\n' "$repo"
+    done
+  done | LC_ALL=C sort -u > "$1"
+}
+
+capture_repos() {
+  section "Your code (git repositories)"
+  local tmp err list repo rel id n=0 rc line size
+  if ! has_cmd git; then log "git is not installed, so there are no repositories to carry."; return 0; fi
+  repo_search_roots
+  make_private_tmp tmp migrepo || { fail "could not create a temporary folder, so no repositories were carried"; return 1; }
+  err="$tmp/find-errors"; list="$tmp/repos"; : > "$err"
+  repo_list "$list" "$err"
+  if [ -s "$err" ]; then
+    warn "could not search everywhere for repositories, so some may be missing from this capture:"
+    while IFS= read -r line; do log "     - ${line#find: }"; done < <(LC_ALL=C sort -u "$err" | head -n 5)
+    log "     Fix those folders' permissions (or give your terminal Full Disk Access in System Settings), then run capture again."
+  fi
+  if [ ! -s "$list" ]; then
+    log "No git repositories found in: $(for line in "${REPO_ROOTS[@]}"; do printf '%s ' "$(tilde "$line")"; done)"
+    log "If your code lives somewhere else, list that folder in $BASE/repo-roots.txt."
+    return 0
+  fi
+  if [ "$CAPTURE_SECRETS" != "1" ]; then
+    n="$(grep -c . "$list")"
+    if [ "$n" -eq 1 ]; then line="1 git repository"; else line="$n git repositories"; fi
+    log "Found $line. The work in them that exists only on this Mac is NOT carried: it travels in the encrypted bundle, which CAPTURE_SECRETS=0 turns off."
+    log "Push it, or run 'migrate audit' to see what exists only on this Mac."
+    return 0
+  fi
+  log "Each one is cloned again on the new Mac, so only what its remote does not have is carried, encrypted."
+  log "Asking each remote what it has can take a moment (your repositories are not changed)."
+  mkdir -p "$REPO_STAGE" && : > "$REPO_STAGE/index.tsv" || { fail "could not stage the repositories"; return 1; }
+  while IFS= read -r repo; do
+    [ -n "$repo" ] || continue
+    if [ "$repo" = "$HOME" ]; then
+      log "  - ~: your home folder is itself a repository; it is not carried as one (your dotfiles are captured on their own)"
+      continue
+    fi
+    rel="${repo#"$HOME"/}"
+    case "$rel" in *"$TAB"*) warn "$(tilde "$repo") has a tab in its path, so it was not carried"; continue ;; esac
+    n=$((n + 1)); id="$(printf 'r%04d' "$n")"
+    rm -rf "$tmp/scratch" && mkdir "$tmp/scratch"
+    repo_capture "$repo" "$REPO_STAGE/$id" "$tmp/scratch"; rc=$?
+    case "$rc" in
+      0)
+        printf '%s\t%s\n' "$id" "$rel" >> "$REPO_STAGE/index.tsv"
+        printf '%s\t%s\t%s\t%s\n' "$rel" "${REPO_FROM:--}" "$REPO_SUMMARY" "$REPO_DIGEST" >> "$S_MANIFEST/repos.tsv"
+        N_REPOS=$((N_REPOS + 1)); size=""
+        if [ "$REPO_ONLY" = "1" ]; then
+          N_REPOS_WORK=$((N_REPOS_WORK + 1)); size=" ($(human_size "$REPO_STAGE/$id"))"
+        fi
+        log "  + $(tilde "$repo"): $REPO_MSG$size"
+        while IFS= read -r line; do [ -n "$line" ] && log "      note: $line"; done <<EOF
+$REPO_NOTES
+EOF
+        ;;
+      2)
+        rm -rf "${REPO_STAGE:?}/$id"
+        log "  - $(tilde "$repo"): not carried: $REPO_MSG"
+        if [ -n "$(rgit "$repo" status --porcelain --ignore-submodules=all 2>/dev/null | head -n 1)" ]; then
+          warn "$(tilde "$repo") has uncommitted changes that are not carried: commit and push them, or copy them by hand"
+        fi
+        ;;
+      *)
+        rm -rf "${REPO_STAGE:?}/$id"
+        fail "$(tilde "$repo") could not be captured: $REPO_MSG. Push its work (or fix the repository) and run capture again."
+        ;;
+    esac
+  done < "$list"
+  if [ "$N_REPOS" -eq 0 ]; then rm -rf "$REPO_STAGE"; rmdir "$S_SECRETS/.migration-machine" 2>/dev/null; fi
+  return 0
 }
 
 # ----------------------------------------------------------------------------
@@ -987,6 +1109,7 @@ write_reports() {
     echo "  when:            $(date)"
     echo "  files stored:    $N_FILES"
     echo "  secret files:    $N_SECRET_ITEMS (encrypted bundle: $BUNDLE_STATE)"
+    echo "  repositories:    $N_REPOS ($N_REPOS_WORK with work that exists only on this Mac)"
     echo "  withheld files:  $N_WITHHELD"
     if [ -s "$WITHHELD" ]; then
       while IFS="$(printf '\t')" read -r _ origin; do echo "    $origin"; done < "$WITHHELD"
@@ -1011,6 +1134,7 @@ main() {
   [ "$CAPTURE_MACOS" = "1" ]   && capture_macos
   [ "$CAPTURE_BROWSER" = "1" ] && capture_browser
   [ "$CAPTURE_SECRETS" = "1" ] && capture_secrets
+  [ "$CAPTURE_REPOS" = "1" ]   && capture_repos
 
   if ! scan_and_withhold; then
     section "Summary"
@@ -1027,6 +1151,13 @@ main() {
 
   section "Summary"
   log "Stored $N_FILES file(s) in plaintext. Encrypted bundle: $BUNDLE_STATE ($N_SECRET_ITEMS file(s))."
+  if [ "$N_REPOS" -gt 0 ]; then
+    if [ "$BUNDLE_STATE" = "ok" ]; then
+      log "Repositories: $N_REPOS, to be cloned again on the new Mac; $N_REPOS_WORK carry work that exists only here."
+    else
+      log "Repositories: $N_REPOS found, but NOT carried, because the encrypted bundle was not created."
+    fi
+  fi
   [ "$N_WITHHELD" -gt 0 ] && log "$N_WITHHELD file(s) with credentials were kept out of plaintext."
   log "Result: $(result_word)  ($N_WARN warning(s), $N_ERROR error(s))"
   log "Data folder: $BASE"

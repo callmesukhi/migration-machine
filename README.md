@@ -66,8 +66,9 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 
 ## What it does
 
-- **Audits** the old Mac for what a capture cannot save: uncommitted changes, unpushed commits (including ones only a detached HEAD or a local tag keeps), repositories with no remote, stashes, secret-looking files that git ignores, hand-installed apps, launch agents, crontab and Docker volumes.
+- **Audits** the old Mac, read-only: work that exists only there (uncommitted changes, unpushed commits including ones only a detached HEAD or a local tag keeps, repositories with no remote, stashes, secret-looking files that git ignores), and what no capture saves: hand-installed apps, launch agents, crontab and Docker volumes.
 - **Captures** dotfiles, `~/.config`, a Homebrew `Brewfile`, editor settings and extensions, language toolchains (node, python, ruby, global packages), app preference plists, macOS system defaults, and browser bookmarks. Secrets (SSH/GPG keys, tokens, and any dotfile that holds a credential) go into an AES-256 encrypted disk image, never plaintext.
+- **Moves your code.** Each git repository in your code folders is cloned again on the new Mac from its remote, then gets back what only the old Mac had: commits on no remote, branches, tags, notes and other refs of its own, stashes, staged and unstaged changes, untracked files, git-ignored secret files such as `.env`, hooks (with their helper files) and `.git/info`. That work travels in the encrypted bundle. Restore checks that each repository matches the old Mac exactly, and `undo` moves a restored repository aside instead of deleting it.
 - **Verifies** the data folder before you trust it: complete, unchanged (`SHA256SUMS` plus a short fingerprint you note down), bundle encrypted, no plaintext credentials.
 - **Restores** without destroying anything: `--plan` shows every file it would add or change, an overwritten file is backed up on the new Mac first, and identical files are left alone.
 - **Checks the result** with `doctor` instead of trusting that "it finished" means "it works".
@@ -172,7 +173,7 @@ migrate [--data DIR] verify --fingerprint ID  ...and that it is the capture you 
 migrate [--data DIR] restore --plan [--diff]  NEW Mac: show what would change, change nothing
 migrate [--data DIR] restore [--yes]          restore captured config (backs up what it replaces)
 migrate [--data DIR] restore --only PHASE     one phase: brew dotfiles config editors apps macos
-                                              browser fonts extras toolchains secrets
+                                              browser fonts extras toolchains secrets repos
 migrate [--data DIR] doctor [--online]        NEW Mac: compare this machine with the capture
 migrate undo [--list|--dry-run|--all|--force] roll a restore back from its journal
 migrate [--data DIR] provision -m MANIFEST    provision from a manifest (NEW Mac)
@@ -196,6 +197,7 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 - `SHA256SUMS` catches corruption, a half-finished sync and edits made after capture. It is **not authentication**: someone who can change the folder can change the sums too. To rule that out, write down the fingerprint that `capture` prints and pass it with `--fingerprint` on the new Mac.
 - Restore keeps a backup of every file it replaces on the new Mac (`~/.migration-machine-state/restores/`), not in the data folder, so an overwritten key never lands in a cloud-synced folder. That folder is separate from the install folder (`~/.migration-machine`), so updating the tool never deletes your backups or the undo journal.
 - `migrate send` encrypts everything it sends, and only to the Mac whose code you typed. Someone on the same network cannot read the data or swap it, and a Mac that did not pair cannot join. The new Mac re-checks every file against the old Mac's fingerprint before it keeps anything. Details and limits: [docs/TRANSFER.md](docs/TRANSFER.md).
+- Repository work travels only inside the encrypted bundle, `.git/config` included, so a token in a remote URL stays encrypted. The plaintext list of repositories (`manifest/repos.tsv`) shows each remote without a user name or password.
 - If you host the bundle anywhere fetchable, treat that URL as sensitive and expire it after use.
 - Run from a Terminal: secrets restore prompts for the passphrase and several steps use `sudo`. The GUI shows progress but does not collect the passphrase.
 - A new capture replaces `payload/` and `manifest/` as a whole, so a file from an earlier capture is never sent or restored by mistake.
@@ -203,7 +205,7 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 ## What it does not do
 
 - Re-grant app permissions (Full Disk Access, Accessibility, Screen Recording), app sign-ins, license keys and Keychain. See [docs/RUNBOOK.md](docs/RUNBOOK.md) for the manual checklist.
-- Move your data (Documents, Photos, large repositories) or databases and Docker volumes. `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
+- Move your data (Documents, Photos) or databases and Docker volumes. Repositories move, but not their git-ignored build output and caches (`node_modules`, `.venv`, `dist`: rebuild them), the uncommitted changes inside linked worktrees and submodules (or a submodule's unpushed commits), bare repositories, or the Git LFS file contents their remote already has (`git lfs pull` fetches them again; contents only the old Mac has do travel). `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
 - Undo what it installed through other tools: `migrate undo` reverses files and preferences, but not Homebrew packages, editor extensions or language versions.
 
 ## Credit

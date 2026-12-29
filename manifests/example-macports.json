@@ -82,6 +82,14 @@
       "run": "steps/toolchains.sh",
       "validation": "",
       "required": false
+    },
+    {
+      "id": "repos",
+      "title": "Your code",
+      "subtitle": "Clone your git repositories, with the work only the old Mac had",
+      "run": "steps/repos.sh",
+      "validation": "/bin/bash \"$MIGRATE_ROOT/steps/repos.sh\" --check",
+      "required": false
     }
   ]
 }

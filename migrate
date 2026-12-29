@@ -5,17 +5,19 @@
 #   migrate [--data DIR] <command> [options]
 #
 # Commands (in the order you use them):
-#   audit        Find what a plain capture would miss: unpushed git work,
+#   audit        List what exists only on this Mac: unpushed git work,
 #                local-only branches, apps outside Homebrew, launch agents.  (OLD Mac)
-#   capture      Export this Mac's config into the data directory.          (OLD Mac)
+#   capture      Export this Mac's config, keys and git work into the data
+#                directory.                                                 (OLD Mac)
 #   receive      Wait for the old Mac and receive its data folder over the
 #                network: no drive needed. Start this first.                (NEW Mac)
 #   send         Capture, verify, and send the data folder to the new Mac.  (OLD Mac)
 #   verify       Check the data directory is complete and untampered.
 #   provision    Provision a fresh Mac from a manifest + data.              (NEW Mac)
-#   restore      Restore captured config only. Start with: restore --plan   (NEW Mac)
+#   restore      Restore captured config, keys and repositories.
+#                Start with: restore --plan                                 (NEW Mac)
 #   doctor       Check the new Mac against what was captured: pass/warn/fail. (NEW Mac)
-#   undo         Roll back a restore run (files, preferences) from its journal.
+#   undo         Roll back a restore run (files, preferences, repositories).
 #   bootstrap    Ensure Xcode CLT, then provision                           (bare NEW Mac)
 #   wizard       Guided GUI setup with swiftDialog                          (either Mac)
 #   version      Print the version

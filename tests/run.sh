@@ -81,7 +81,7 @@ assert d["config"].get("dotfilesRepo") == "git@github.com:example/dotfiles.git",
 assert ids[:2] == ["xcode-clt", "package-manager"], "infra first: %s" % ids
 for want in ("secrets", "packages", "dotfiles", "touchid-sudo"):
     assert want in ids, "missing %s in %s" % (want, ids)
-for nope in ("macos-defaults", "restore-config"):
+for nope in ("macos-defaults", "restore-config", "repos"):
     assert nope not in ids, "unticked %s present in %s" % (nope, ids)
 PY
 then ok "S5 wizard build: config + selected steps correct"

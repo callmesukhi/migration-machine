@@ -6,7 +6,47 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Your code moves with you. Capture finds the git repositories in your code
+  folders (`~/code`, `~/src`, `~/Developer` and similar, plus any folder listed
+  in `repo-roots.txt` in the data folder) and carries what only this Mac has:
+  commits on no remote, branches, tags, notes and other refs of its own,
+  stashes, staged and unstaged changes, untracked files, git-ignored secret
+  files such as `.env`, `.git/config`, and what is in `.git/hooks` (helper
+  files included) and `.git/info`. It travels in the encrypted bundle; the
+  plaintext `manifest/repos.tsv` lists each repository, with its remote shown
+  without credentials. To know what a remote lacks, capture asks it what it has
+  now (a fetch into a temporary folder, leaving your repositories unchanged),
+  so a branch merged and deleted there still travels. A repository whose remote
+  cannot be reached travels with its whole history. One in the middle of a
+  merge, rebase, cherry-pick, revert or bisect is not carried: capture says how
+  to finish or stop it first. The Git LFS file contents the carried commits and
+  staged files point at travel with them. A repository whose git folder is kept
+  apart (`git init --separate-git-dir`) is carried too, and comes back with that
+  folder inside it. Linked worktrees and submodules are not carried on their own
+  (their uncommitted changes, and a submodule's unpushed commits, stay behind).
+- `restore` has a new last phase, `repos`: each repository is cloned again from
+  its remote, gets that work back, and is checked against the old Mac's state.
+  `--plan` shows what it will do, a re-run leaves restored repositories alone,
+  and a failure leaves nothing half-built. A repository carried with its whole
+  history is rebuilt from it when its remote cannot be reached, and one with no
+  commit yet is created without it. A copy already in place is left alone, and
+  one cloned by hand counts as restored only when it also has the old Mac's
+  hooks, `.git/info` files, `.git/config` settings and the Git LFS contents
+  only the old Mac had.
+- `undo` moves a restored repository aside to the run's `undone-repos/` folder
+  (it never deletes one), and keeps one you changed unless you add `--force`.
+  `doctor` checks the repositories are there and unchanged, and warns about one
+  that restore could not rebuild exactly.
+- The example manifests and the wizard have a "Your code" step
+  (`steps/repos.sh`).
+- Capture options: `CAPTURE_REPOS=0` (carry no repositories),
+  `CAPTURE_REPOS_FULL=1` (whole histories, for a remote that may be rewritten
+  before you restore) and `CAPTURE_REPOS_DEPTH` (default 5).
+
 ### Changed
+- `audit` and `capture` find repositories with the same search, and audit's
+  advice now says that capture carries repository work.
 - The one-line installer and the Homebrew formula install v0.2.1 from its
   release asset, which includes the prebuilt transfer helper (`bin/mm-link`),
   so `migrate send` and `receive` work without Go.

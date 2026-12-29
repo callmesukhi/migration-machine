@@ -25,7 +25,7 @@
 #   migrate restore               # interactive, confirm each phase
 #   migrate restore --yes         # run all phases without prompting
 #   migrate restore --only PHASE  # one phase:
-#       brew dotfiles config editors apps macos browser fonts extras toolchains secrets
+#       brew dotfiles config editors apps macos browser fonts extras toolchains secrets repos
 #   migrate restore --fingerprint ID   # refuse unless the folder is the capture you noted
 #   migrate restore --skip-verify      # do not check the folder against SHA256SUMS (not advised)
 #
@@ -38,7 +38,7 @@ set -o pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-ALL_PHASES="brew dotfiles config editors apps macos browser fonts extras toolchains secrets"
+ALL_PHASES="brew dotfiles config editors apps macos browser fonts extras toolchains secrets repos"
 
 PLAN=0
 DIFF=0
@@ -87,6 +87,8 @@ if [ -z "${MIGRATE_NO_LOG:-}" ] && [ -d "$BASE" ] && mkdir -p "$LOGS" 2>/dev/nul
 . "$LIB_DIR/scan.sh"
 # shellcheck source=integrity.sh
 . "$LIB_DIR/integrity.sh"
+# shellcheck source=repos.sh
+. "$LIB_DIR/repos.sh"
 
 install_traps
 
@@ -97,6 +99,10 @@ N_DEF=0
 N_SKIP=0   # files place_file left alone (a folder in the way, an unsafe name)
 KEEP_DIR_MODES=0   # 1 in the secrets phase: new folders keep the bundle's privacy
 BUNDLE_ROOT=""     # the opened bundle, while KEEP_DIR_MODES=1
+BUNDLE_MNT=""      # where the encrypted bundle is open (once per run, for secrets and repos)
+N_REPO_NEW=0       # repositories restored (or, in a plan, to restore)
+N_REPO_SAME=0      # already restored
+N_REPO_KEPT=0      # something else is in their place
 
 RUN_DIR=""
 BACKUP=""
@@ -840,7 +846,7 @@ restore_withheld_prefs() {
 }
 
 # Everything under .migration-machine/ in the bundle is placed as it is, except the
-# preference exports above, which restore_withheld_prefs imports instead of leaving
+# repositories (the repos phase rebuilds them) and the preference exports above, which restore_withheld_prefs imports instead of leaving
 # them lying in the home folder where nothing would ever apply them.
 place_bundle_meta() {
   local mnt="$1" item="$2" f rel
@@ -849,10 +855,31 @@ place_bundle_meta() {
     rel="${f#"$mnt"/}"
     case "$rel" in
       .migration-machine/withheld/manifest/app-prefs-*.plist|.migration-machine/withheld/manifest/macos-defaults/*.plist) continue ;;
+      .migration-machine/repos/*) continue ;;   # the repos phase rebuilds these
     esac
     is_junk_name "$(basename "$f")" && continue
     place_file "$f" "$HOME/$rel"
   done < <(find "$item" \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort)
+}
+
+# open_bundle -> the encrypted bundle, opened at BUNDLE_MNT once per run, so the secrets
+# and the repositories ask for its passphrase once.
+# 0 open | 1 no passphrase | 2 could not be opened | 3 hdiutil is missing | 4 no mount point
+open_bundle() {
+  local arc=0
+  if [ -n "$BUNDLE_MNT" ] && [ -d "$BUNDLE_MNT" ]; then return 0; fi
+  BUNDLE_MNT=""
+  has_cmd hdiutil || return 3
+  attach_bundle "$SECRETS_DIR/secrets.dmg" BUNDLE_MNT || arc=$?
+  [ "$arc" -eq 0 ] || { BUNDLE_MNT=""; return "$arc"; }
+  if [ -z "$BUNDLE_MNT" ] || [ ! -d "$BUNDLE_MNT" ]; then BUNDLE_MNT=""; return 4; fi
+  return 0
+}
+
+close_bundle() {
+  [ -n "$BUNDLE_MNT" ] || return 0
+  detach_bundle "$BUNDLE_MNT" || warn "could not detach the bundle; it will be retried on exit"
+  BUNDLE_MNT=""
 }
 
 phase_secrets() {
@@ -877,23 +904,17 @@ phase_secrets() {
     return 0
   fi
   confirm "Open the encrypted secrets bundle and restore keys/credentials?" || { log "Skipped."; return 0; }
-  if ! has_cmd hdiutil; then
-    fail "hdiutil is not available (this needs macOS); the secrets bundle was NOT restored"
-    return 1
-  fi
 
   local mnt item errs_before="$N_ERROR" skips_before="$N_SKIP" arc=0
-  attach_bundle "$dmg" mnt || arc=$?
+  open_bundle || arc=$?
   case "$arc" in
     0) ;;
     1) fail "no passphrase was provided; secrets NOT restored"; return 1 ;;
+    3) fail "hdiutil is not available (this needs macOS); the secrets bundle was NOT restored"; return 1 ;;
+    4) fail "internal error: the opened bundle has no mount point; nothing was restored"; return 1 ;;
     *) fail "could not open the secrets bundle (wrong passphrase, or the file is damaged). Nothing was restored from it."; return 1 ;;
   esac
-
-  if [ -z "$mnt" ] || [ ! -d "$mnt" ]; then
-    fail "internal error: the opened bundle has no mount point; nothing was restored"
-    return 1
-  fi
+  mnt="$BUNDLE_MNT"
   log "  Bundle opened. Restoring secret material into your home folder..."
   ensure_private_dir "$HOME/.ssh"
   KEEP_DIR_MODES=1; BUNDLE_ROOT="$mnt"
@@ -909,7 +930,8 @@ phase_secrets() {
   KEEP_DIR_MODES=0; BUNDLE_ROOT=""
   restore_withheld_prefs "$mnt/.migration-machine/withheld/manifest"
 
-  detach_bundle "$mnt" || warn "could not detach the bundle; it will be retried on exit"
+  # The repos phase reads the same bundle; it is closed once that is done.
+  should_run repos && [ -s "$MANIFEST/repos.tsv" ] || close_bundle
   log "  Fixing permissions..."
   fix_secret_permissions
   journal_final_modes
@@ -925,6 +947,141 @@ phase_secrets() {
     fi
   else
     fail "some secret files could not be restored (see the errors above)"
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# PHASE: repos (clone each repository again, then put back what only the old Mac had)
+# ----------------------------------------------------------------------------
+# repo_settled DEST CAPTURED -> 0 (and says so) when DEST is this capture's repository,
+# restored here before, or a copy with the same work. Its state now decides the word:
+# SAME, or changed since.
+repo_settled() {
+  local dest="$1" want="$2" now was
+  [ -d "$dest/.git" ] || return 1
+  now="$(repo_digest "$dest")"
+  if was="$(repo_restored_as "$dest" "$want")"; then
+    if [ "$now" = "$want" ] || [ "$now" = "$was" ]; then plan_line SAME "$(tilde "$dest")" "already restored"
+    else plan_line SAME "$(tilde "$dest")" "restored earlier and changed since, so it is left as it is"; fi
+  elif [ "$now" = "$want" ]; then
+    # Its hooks and settings are in the encrypted bundle, which a plan does not open.
+    plan_line SAME "$(tilde "$dest")" "a copy with the old Mac's work is already there; it is left alone (restore says so if it lacks the old Mac's hooks or settings)"
+  else
+    return 1
+  fi
+  N_REPO_SAME=$((N_REPO_SAME + 1))
+}
+
+plan_repos() {
+  local rel from c s f want dest what
+  log "  Each repository is cloned again from its remote, then gets back what only the old Mac had."
+  log "  That work is in the encrypted bundle: you will be asked for its passphrase (once, for the secrets too)."
+  while IFS="$TAB" read -r rel from c s f want; do
+    [ -n "$rel" ] || continue
+    repo_rel_ok "$rel" || { plan_line SKIP "$rel" "not a plain path inside your home folder"; continue; }
+    dest="$HOME/$rel"
+    repo_settled "$dest" "$want" && continue
+    if [ -e "$dest/.git" ] || [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
+      plan_line KEEP "$(tilde "$dest")" "something else is already there; it is left alone"
+      N_REPO_KEPT=$((N_REPO_KEPT + 1)); continue
+    fi
+    if [ "$from" = "-" ]; then what="create it with its whole history (it had no remote)"
+    else
+      what="clone from $from"
+      [ "$c" -gt 0 ] && what="$what, then add $c commit(s) that are on no remote"
+      [ "$s" -gt 0 ] && what="$what, $s stash(es)"
+      [ "$f" -gt 0 ] && what="$what, $f changed or untracked file(s)"
+    fi
+    [ -d "$dest" ] && [ -n "$(ls -A "$dest" 2>/dev/null)" ] && what="$what (the files already in its folder are kept if they match)"
+    plan_line REPO "$(tilde "$dest")" "$what"
+    N_REPO_NEW=$((N_REPO_NEW + 1))
+  done < "$MANIFEST/repos.tsv"
+}
+
+phase_repos() {
+  should_run repos || return 0
+  section "Your code (git repositories)"
+  local dmg="$SECRETS_DIR/secrets.dmg" list="$MANIFEST/repos.tsv" index arc=0 errs_before="$N_ERROR"
+  local id rel item dest want rc scratch line kept=0
+  if [ ! -s "$list" ]; then log "No repositories were captured; skipping."; return 0; fi
+  if [ ! -f "$dmg" ] || [ "$(bundle_state "$MANIFEST")" != "ok" ]; then
+    fail "the capture lists $(grep -c . "$list") repositories, but their work travels in the encrypted bundle, and this data folder has no usable one (see the secrets step). Re-run capture on the old Mac and copy the whole data folder again."
+    return 1
+  fi
+  if ! git --version >/dev/null 2>&1; then
+    fail "git does not work on this Mac yet, so no repository was restored. Install the Command Line Tools (xcode-select --install) or run 'brew install git', then run: migrate restore --only repos"
+    return 1
+  fi
+  if [ "$PLAN" = "1" ]; then plan_repos; return 0; fi
+  confirm "Clone your repositories and put back the work that only the old Mac had?" || { log "Skipped."; return 0; }
+
+  open_bundle || arc=$?
+  case "$arc" in
+    0) ;;
+    1) fail "no passphrase was provided; repositories NOT restored"; return 1 ;;
+    3) fail "hdiutil is not available (this needs macOS); repositories NOT restored"; return 1 ;;
+    *) fail "could not open the encrypted bundle (wrong passphrase, or the file is damaged); repositories NOT restored"; return 1 ;;
+  esac
+  index="$BUNDLE_MNT/.migration-machine/repos/index.tsv"
+  if [ ! -f "$index" ]; then
+    fail "the encrypted bundle holds no repositories, although the capture lists them. Re-run capture on the old Mac."
+    close_bundle; return 1
+  fi
+  make_private_tmp scratch migrepo || { fail "could not create a temporary folder; repositories NOT restored"; close_bundle; return 1; }
+  log "  Cloning each repository from its remote, then putting back what only the old Mac had..."
+  while IFS="$TAB" read -r id rel; do
+    [ -n "$id" ] || continue
+    case "$id" in *[!a-z0-9]*) fail "the bundle's repository list is damaged (entry '$id')"; continue ;; esac
+    if ! repo_rel_ok "$rel"; then fail "a repository in the bundle has an unsafe path ($rel); it was not restored"; continue; fi
+    item="$BUNDLE_MNT/.migration-machine/repos/$id"; dest="$HOME/$rel"
+    want="$(cat "$item/digest" 2>/dev/null)"
+    [ "$JOURNAL_OK" = "1" ] || break
+    # The run folder (and its undo journal) is made only when a repository is about to
+    # be built: a re-run that finds them all restored changes nothing and leaves none.
+    if [ ! -e "$dest/.git" ] && [ ! -L "$dest/.git" ] && [ ! -L "$dest" ] && { [ ! -e "$dest" ] || [ -d "$dest" ]; }; then
+      init_run || break
+    fi
+    rm -rf "$scratch/w" && mkdir "$scratch/w"
+    repo_restore "$item" "$dest" "$scratch/w"; rc=$?
+    case "$rc" in
+      0|3)
+        N_REPO_NEW=$((N_REPO_NEW + 1))
+        printf '%s\t%s\t%s\n' "$dest" "$want" "$REPO_DIGEST" >> "$(repos_record)" 2>>"$LOG"
+        if [ "$rc" -eq 0 ]; then log "  + $(tilde "$dest"): $REPO_MSG"
+        else warn "$(tilde "$dest"): $REPO_MSG"; fi
+        while IFS= read -r line; do [ -n "$line" ] && log "      $line"; done <<EOF
+$REPO_NOTES
+EOF
+        if ! journal_add "REPO$TAB$REPO_DIGEST$TAB$dest"; then
+          fail "could not write the undo journal ($JOURNAL), so undo will not remove $(tilde "$dest") (it is complete; delete it by hand if you do not want it). Nothing else will be changed in this run."
+          break
+        fi
+        ;;
+      4) N_REPO_SAME=$((N_REPO_SAME + 1)); log "  = $(tilde "$dest"): $REPO_MSG" ;;
+      5)
+        if [ -d "$dest/.git" ] && { line="$(repo_restored_as "$dest" "$want")"; } && [ -n "$line" ]; then
+          N_REPO_SAME=$((N_REPO_SAME + 1))
+          if [ "$(repo_digest "$dest")" = "$line" ]; then log "  = $(tilde "$dest"): already restored"
+          else log "  = $(tilde "$dest"): restored earlier and changed since, so it was left as it is"; fi
+        else
+          N_REPO_KEPT=$((N_REPO_KEPT + 1)); kept=1
+          warn "$(tilde "$dest"): $REPO_MSG"
+        fi
+        ;;
+      *) fail "$(tilde "$dest"): $REPO_MSG" ;;
+    esac
+  done < "$index"
+  close_bundle
+  if [ "$N_ERROR" -eq "$errs_before" ] && [ "$kept" -eq 0 ]; then
+    receipt_write repos "$(sha256_of "$dmg") restored from $dmg"
+    if [ -n "$JOURNAL" ] && ! journal_add "REC${TAB}repos"; then
+      rm -f "$(receipt_dir)/repos"
+      fail "could not write the undo journal ($JOURNAL), so the repos step is NOT marked as done. Fix the cause and run: migrate restore --only repos"
+    else
+      log "  Repositories restored. Remote branches come from each remote as it is today; other remotes than the one cloned from are fetched with: git fetch --all"
+    fi
+  elif [ "$kept" -eq 1 ]; then
+    log "  Some repositories were left alone (see above), so the repos step is not marked as done."
   fi
 }
 
@@ -984,14 +1141,17 @@ main() {
   for ph in $ALL_PHASES; do
     "phase_$ph"
   done
+  close_bundle
 
   section "Summary"
   if [ "$PLAN" = "1" ]; then
     log "Plan: $N_NEW new file(s), $N_CHG changed, $N_SAME already identical, $N_DEF preference domain(s) to import."
+    [ $((N_REPO_NEW + N_REPO_SAME + N_REPO_KEPT)) -gt 0 ] && log "Repositories: $N_REPO_NEW to restore, $N_REPO_SAME already restored, $N_REPO_KEPT left alone."
     log "No changes were made. Run again without --plan to apply."
   else
     log "Applied: $N_NEW new file(s), $N_CHG changed, $N_SAME already identical, $N_DEF preference domain(s) imported."
     [ "$N_SKIP" -gt 0 ] && log "Skipped: $N_SKIP file(s) could not be placed (see the warnings above)."
+    [ $((N_REPO_NEW + N_REPO_SAME + N_REPO_KEPT)) -gt 0 ] && log "Repositories: $N_REPO_NEW restored, $N_REPO_SAME already restored, $N_REPO_KEPT left alone."
     if [ -n "$RUN_DIR" ]; then
       log "Overwritten originals and the undo journal: $RUN_DIR"
       log "Undo this run with: migrate undo"

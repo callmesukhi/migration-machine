@@ -6,10 +6,11 @@
 # whatever it overwrote, on this Mac (~/.migration-machine-state/restores/<run>). This
 # reads that journal backwards: files the restore added are removed, files it
 # replaced get their original back, preference domains it imported are put back
-# (or deleted when the domain did not exist before).
+# (or deleted when the domain did not exist before), and git repositories it rebuilt
+# are moved out of the way, to <run>/undone-repos/ (never deleted).
 #
-# It never destroys work you did after the restore: a file that no longer matches
-# what the restore wrote is KEPT and reported, and so is a preference domain that a
+# It never destroys work you did after the restore: a file or a repository that no
+# longer matches what the restore left is KEPT and reported, and so is a preference domain that a
 # later restore imported too (undo the later run first). With --force they are
 # replaced anyway, after the current version is saved to <run>/undo-overwritten/.
 #
@@ -56,6 +57,8 @@ done
 LOG=/dev/null
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+# shellcheck source=repos.sh
+. "$LIB_DIR/repos.sh"
 
 install_traps
 
@@ -130,8 +133,8 @@ EOF
 # ----------------------------------------------------------------------------
 # One run
 # ----------------------------------------------------------------------------
-N_REMOVED=0; N_RESTORED=0; N_KEPT=0; N_SAME=0; N_FAILED=0; N_PREFS=0
-T_REMOVED=0; T_RESTORED=0; T_KEPT=0; T_PREFS=0
+N_REMOVED=0; N_RESTORED=0; N_KEPT=0; N_SAME=0; N_FAILED=0; N_PREFS=0; N_REPOS=0
+T_REMOVED=0; T_RESTORED=0; T_KEPT=0; T_PREFS=0; T_REPOS=0
 RESTART_UI=0
 
 save_current() {
@@ -247,6 +250,60 @@ undo_file() {
   fi
 }
 
+# undo_repo DIGEST DEST -> move a repository the restore rebuilt to <run>/undone-repos/,
+# unless it changed after the restore (its digest differs): then it is KEPT, and with
+# --force it is moved anyway. It is never deleted, so nothing in it can be lost.
+# Deeper ones come first: one that holds a repository that stays stays as well (moving
+# it would take that one along), and HELD_REPOS lists those that stay.
+undo_repo() {
+  local want="$1" dest="$2" cur to n=1 h
+  case "$dest" in
+    "$HOME"/*) ;;
+    *) warn "$dest is outside your home folder; left alone"; N_KEPT=$((N_KEPT + 1)); return ;;
+  esac
+  case "$dest" in
+    */../*|*/..) warn "$dest has a '..' in it; left alone"; N_KEPT=$((N_KEPT + 1)); return ;;
+  esac
+  if [ -f "$RUN/undo-files.done" ] && grep -qxF -- "$dest" "$RUN/undo-files.done"; then
+    N_SAME=$((N_SAME + 1)); return
+  fi
+  if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then N_SAME=$((N_SAME + 1)); settled "$dest"; return; fi
+  if [ -L "$dest" ] || [ ! -d "$dest/.git" ]; then
+    say "KEEP" "$(tilde "$dest")" "(is not that repository any more; left alone)"
+    N_KEPT=$((N_KEPT + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'; return
+  fi
+  if ! git --version >/dev/null 2>&1; then
+    fail "git does not work on this Mac, so $(tilde "$dest") could not be checked; it was not moved"
+    N_FAILED=$((N_FAILED + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'; return
+  fi
+  while IFS= read -r h; do
+    case "$h" in
+      "$dest"/*)
+        say "KEEP" "$(tilde "$dest")" "(it holds $(tilde "$h"), which stays, so it stays too)"
+        N_KEPT=$((N_KEPT + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'; return ;;
+    esac
+  done <<EOF
+$HELD_REPOS
+EOF
+  cur="$(repo_digest "$dest")"
+  if [ "$cur" != "$want" ] && [ "$FORCE" != "1" ]; then
+    say "KEEP" "$(tilde "$dest")" "(repository changed since the restore; --force moves it aside anyway, with your changes)"
+    N_KEPT=$((N_KEPT + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'; return
+  fi
+  to="$RUN/undone-repos/$(home_rel "$dest")"
+  while [ -e "$to" ] || [ -L "$to" ]; do n=$((n + 1)); to="$RUN/undone-repos/$(home_rel "$dest").$n"; done
+  if [ "$ACTION" = "dry" ]; then
+    say "MOVE" "$(tilde "$dest")" "(repository; would be moved to $(tilde "$to"))"
+    N_REPOS=$((N_REPOS + 1)); return
+  fi
+  if mkdir -p "$(dirname "$to")" 2>>"$LOG" && mv "$dest" "$to" 2>>"$LOG"; then
+    say "MOVE" "$(tilde "$dest")" "(repository; moved to $(tilde "$to"))"
+    N_REPOS=$((N_REPOS + 1)); settled "$dest"
+  else
+    fail "could not move $(tilde "$dest") to $(tilde "$to")"; N_FAILED=$((N_FAILED + 1)); HELD_REPOS="$HELD_REPOS$dest"$'\n'
+  fi
+}
+
 # undo_pref KIND DOMAIN HAD
 # A domain that an earlier undo of this run already put back is skipped: a retry
 # (undo --force RUN_ID, to finish files that were kept) must not delete or overwrite
@@ -342,7 +399,7 @@ process_run() {
   local name="$1" journal origin lsha dest rel kind domain had rname
   RUN="$ROOT/$name"
   journal="$RUN/journal.tsv"
-  N_REMOVED=0; N_RESTORED=0; N_KEPT=0; N_SAME=0; N_FAILED=0; N_PREFS=0
+  N_REMOVED=0; N_RESTORED=0; N_KEPT=0; N_SAME=0; N_FAILED=0; N_PREFS=0; N_REPOS=0; HELD_REPOS=""
   if [ ! -f "$journal" ]; then
     fail "$name has no journal, so it cannot be undone"
     N_FAILED=1
@@ -351,6 +408,17 @@ process_run() {
   if [ "$ACTION" = "apply" ]; then LOG="$RUN/undo.log"; else LOG=/dev/null; fi
 
   section "$([ "$ACTION" = dry ] && echo 'Would undo' || echo 'Undoing') $name ($(run_when "$name"))"
+
+  # Repositories first, newest first: a file this run put inside one goes with it. One
+  # inside another comes before it.
+  while IFS="$TAB" read -r lsha dest; do
+    [ -n "$dest" ] || continue
+    undo_repo "$lsha" "$dest"
+  done <<EOF
+$(awk -F'\t' '$1 == "REPO" { if (!($3 in last)) order[++n] = $3; last[$3] = $2 }
+  END { for (i = n; i >= 1; i--) printf "%d\t%s\t%s\n", length(order[i]), last[order[i]], order[i] }' "$journal" \
+  | LC_ALL=C sort -s -t "$TAB" -k1,1nr | cut -f2-)
+EOF
 
   # One line per file, newest change first: the first journal row of a file says what it
   # was before the restore, the last row says what the restore left behind.
@@ -385,13 +453,13 @@ EOF
 $(awk -F'\t' '$1 == "REC" { print $2 }' "$journal" | sort -u)
 EOF
 
-  log "  $N_REMOVED file(s) $([ "$ACTION" = dry ] && echo 'to remove' || echo removed), $N_RESTORED $([ "$ACTION" = dry ] && echo 'to restore' || echo restored), $N_PREFS preference domain(s), $N_SAME already as before, $N_KEPT kept, $N_FAILED failed"
+  log "  $N_REMOVED file(s) $([ "$ACTION" = dry ] && echo 'to remove' || echo removed), $N_RESTORED $([ "$ACTION" = dry ] && echo 'to restore' || echo restored), $N_PREFS preference domain(s), $N_REPOS repositor$([ "$N_REPOS" -eq 1 ] && echo y || echo ies) $([ "$ACTION" = dry ] && echo 'to move aside' || echo 'moved aside'), $N_SAME already as before, $N_KEPT kept, $N_FAILED failed"
   T_REMOVED=$((T_REMOVED + N_REMOVED)); T_RESTORED=$((T_RESTORED + N_RESTORED))
-  T_KEPT=$((T_KEPT + N_KEPT)); T_PREFS=$((T_PREFS + N_PREFS))
+  T_KEPT=$((T_KEPT + N_KEPT)); T_PREFS=$((T_PREFS + N_PREFS)); T_REPOS=$((T_REPOS + N_REPOS))
 
   if [ "$ACTION" = "apply" ] && [ "$N_FAILED" -eq 0 ]; then
-    printf '%s removed=%s restored=%s kept=%s prefs=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" \
-      "$N_REMOVED" "$N_RESTORED" "$N_KEPT" "$N_PREFS" > "$RUN/undone"
+    printf '%s removed=%s restored=%s kept=%s prefs=%s repos=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" \
+      "$N_REMOVED" "$N_RESTORED" "$N_KEPT" "$N_PREFS" "$N_REPOS" > "$RUN/undone"
   fi
 }
 
@@ -429,8 +497,9 @@ EOF
       exit "$EXIT_USAGE"
     fi
     for r in "${targets[@]}"; do
-      printf 'Undo %s (%s): %s file(s) added, %s replaced, %s preference domain(s)? [y/N] ' "$r" "$(run_when "$r")" \
-        "$(count_rows "$ROOT/$r/journal.tsv" NEW)" "$(count_rows "$ROOT/$r/journal.tsv" CHG)" "$(count_rows "$ROOT/$r/journal.tsv" DEF)"
+      printf 'Undo %s (%s): %s file(s) added, %s replaced, %s preference domain(s), %s repositories? [y/N] ' "$r" "$(run_when "$r")" \
+        "$(count_rows "$ROOT/$r/journal.tsv" NEW)" "$(count_rows "$ROOT/$r/journal.tsv" CHG)" "$(count_rows "$ROOT/$r/journal.tsv" DEF)" \
+        "$(awk -F'\t' '$1 == "REPO" { s[$3] = 1 } END { print length(s) + 0 }' "$ROOT/$r/journal.tsv" 2>/dev/null)"
       read -r a || a=""
       case "$a" in [yY]|[yY][eE][sS]) ;; *) echo "Nothing was changed."; exit "$EXIT_OK" ;; esac
     done
@@ -451,8 +520,10 @@ EOF
   section "Summary"
   if [ "$ACTION" = "dry" ]; then
     log "Would remove $T_REMOVED file(s), restore $T_RESTORED, put back $T_PREFS preference domain(s); $T_KEPT would be kept. Nothing was changed."
+    [ "$T_REPOS" -gt 0 ] && log "Would move $T_REPOS restored repositor$([ "$T_REPOS" -eq 1 ] && echo y || echo ies) aside (into the run's undone-repos folder, not deleted)."
   else
     log "Removed $T_REMOVED file(s), restored $T_RESTORED, put back $T_PREFS preference domain(s); $T_KEPT kept."
+    [ "$T_REPOS" -gt 0 ] && log "Moved $T_REPOS restored repositor$([ "$T_REPOS" -eq 1 ] && echo y || echo ies) aside, into the run's undone-repos folder (not deleted)."
   fi
   if [ "$T_KEPT" -gt 0 ]; then
     log "Kept items were changed after the restore, by you or by a later restore. To replace them (the current version is saved first): migrate undo --force RUN_ID"

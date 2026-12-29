@@ -1857,13 +1857,472 @@ else
   check "X7 and nothing is captured" absent "$D/payload"
 fi
 
+printf '\n== repositories ==\n'
+TAB="$(printf '\t')"
+
+# same_repo OLD NEW -> 0 when NEW has OLD's HEAD, branches, tags, stashes, staged and
+# unstaged changes, and untracked files. Prints what differs.
+same_repo() {
+  local q a b rc=0
+  for q in "symbolic-ref -q HEAD" "rev-parse -q --verify HEAD" \
+           "for-each-ref --format=%(objectname)%(refname) refs/heads refs/tags" \
+           "stash list --format=%H%gs" \
+           "status --porcelain=v2 --untracked-files=all" "diff --cached --binary" "diff --binary" "ls-files -v"; do
+    # shellcheck disable=SC2086  # the git arguments are words on purpose
+    a="$(GIT_CONFIG_GLOBAL=/dev/null git --no-optional-locks -C "$1" $q 2>&1)"
+    # shellcheck disable=SC2086
+    b="$(GIT_CONFIG_GLOBAL=/dev/null git --no-optional-locks -C "$2" $q 2>&1)"
+    [ "$a" = "$b" ] || { printf '  differs: git %s\n' "$q"; rc=1; }
+  done
+  return "$rc"
+}
+# no_build_dirs DIR -> 0 when restore left no folder it builds a repository in.
+no_build_dirs() { ! find "$1" -name '.*.migrate.*' 2>/dev/null | grep -q .; }
+
+# --- G1: no secrets bundle, no repositories; discovery ----------------------------
+sandbox g1
+mkrepo one pushed
+mkdir -p "$H/clients/two" "$H/.vim/plugged/three"
+gitq "$H/clients/two" init; gitq "$H/.vim/plugged/three" init
+XENV=(CAPTURE_SECRETS=0)
+run "" capture
+check "G1 with the bundle off, repository work is not carried" out_has "exists only on this Mac is NOT carried"
+check "G1 and it says how many it found in the code folders" out_has "Found 1 git repository."
+check "G1 no repository list is written" absent "$D/manifest/repos.tsv"
+printf '%s\n' '# more code' '~/clients' > "$D/repo-roots.txt"
+run "" capture
+check "G1 repo-roots.txt adds a folder to search" out_has "Found 2 git repositories."
+rm -rf "$H/code"; rm -f "$D/repo-roots.txt"
+run "" capture
+check "G1 with no code folder, the home folder is searched, but not tools' hidden folders" out_has "Found 1 git repository."
+
+if [ "$MAC" = 1 ]; then
+  # --- G2: capture carries what only this Mac has, and changes nothing ---------
+  sandbox g2; seed_home
+  mkrepo work pushed
+  W="$H/code/work"
+  printf '.env\n*.log\n' > "$W/.gitignore"; echo gone > "$W/gone.txt"; echo run > "$W/run.sh"
+  gitq "$W" add .gitignore gone.txt run.sh; gitq "$W" commit -m base; gitq "$W" push
+  echo two >> "$W/a.txt"; gitq "$W" commit -am local-only
+  gitq "$W" tag v-local; gitq "$W" branch spike
+  echo wip >> "$W/a.txt"; gitq "$W" stash
+  echo staged > "$W/staged.txt"; gitq "$W" add staged.txt
+  echo unstaged >> "$W/a.txt"; rm "$W/gone.txt"; chmod +x "$W/run.sh"
+  echo notes > "$W/notes.txt"; echo 'SECRET=from-the-old-mac' > "$W/.env"; echo noise > "$W/build.log"
+  echo private.txt >> "$W/.git/info/exclude"; echo mine > "$W/private.txt"
+  printf '#!/bin/sh\nexit 0\n' > "$W/.git/hooks/pre-commit"; chmod +x "$W/.git/hooks/pre-commit"
+  mkrepo solo; echo two > "$H/code/solo/b.txt"; gitq "$H/code/solo" add b.txt; gitq "$H/code/solo" commit -m two
+  mkrepo tidy pushed
+  before="$(snap "$H/code")"
+  run "$GOODIN" capture
+  check "G2 capture finishes" test "$RC" -ne 1
+  check "G2 capture leaves the repositories exactly as they were" test "$before" = "$(snap "$H/code")"
+  check "G2 the report counts them" file_has "$D/manifest/capture-report.txt" "repositories:    3 (2 with work that exists only on this Mac)"
+  check "G2 it says what travels" out_has "~/code/work: cloned again from $SB/remote-work.git; carries 1 commit(s) on no remote, 1 stash(es)"
+  check "G2 a repository with no remote travels whole" out_has "~/code/solo: it has no remote, so its whole history is carried"
+  check "G2 a fully pushed one is only cloned again" out_has "~/code/tidy: nothing exists only here"
+  check "G2 the .env stays out of plaintext" bash -c '! grep -rqF "SECRET=from-the-old-mac" "$1/payload" "$1/manifest"' _ "$D"
+  check "G2 the repository list has all three" test "$(grep -c . "$D/manifest/repos.tsv")" = 3
+  check "G2 a stash counts as a stash, not as commits" file_has "$D/manifest/repos.tsv" "code/work$TAB$SB/remote-work.git${TAB}1${TAB}1$TAB"
+
+  # --- G3: plan, restore, re-run, doctor ---------------------------------------
+  OLDH="$H"
+  newhome_for_restore
+  run "" restore --plan --only repos
+  check "G3 the plan exits 0" rc_is 0
+  check "G3 the plan shows the clone and the work on top" out_has "REPO ~/code/work  clone from $SB/remote-work.git, then add 1 commit(s) that are on no remote, 1 stash(es)"
+  check "G3 the plan shows a repository with no remote" out_has "REPO ~/code/solo  create it with its whole history"
+  check "G3 the plan changes nothing" absent "$H/code"
+  run "$PASS1\n" restore --yes --only repos
+  check "G3 restore exits 0" rc_is 0
+  for r in work solo tidy; do
+    check "G3 ~/code/$r is as it was on the old Mac" same_repo "$OLDH/code/$r" "$H/code/$r"
+  done
+  check "G3 the git-ignored .env is back" file_has "$H/code/work/.env" "SECRET=from-the-old-mac"
+  check "G3 a file excluded in .git/info is still excluded" file_has "$H/code/work/.git/info/exclude" "private.txt"
+  check "G3 the hook is back, executable" test -x "$H/code/work/.git/hooks/pre-commit"
+  check "G3 the executable bit change is back" test -x "$H/code/work/run.sh"
+  check "G3 ignored build output is not carried" absent "$H/code/work/build.log"
+  check "G3 the receipt is written" exists "$S/receipts/repos"
+  check "G3 each repository is in the undo journal" test "$(cat "$S"/restores/restore-*/journal.tsv | grep -c '^REPO')" = 3
+  check "G3 no build folder is left behind" no_build_dirs "$H/code"
+  check "G3 no mount or temp folder is left behind" bash -c 'ls "$1"/migmnt.* "$1"/migrepo.* >/dev/null 2>&1 && exit 1; mount | grep -q migmnt && exit 1; exit 0' _ "$TM"
+  run "$PASS1\n" restore --yes --only repos
+  check "G3 a second restore exits 0" rc_is 0
+  check "G3 and finds them already restored" out_has "~/code/work: already restored"
+  check "G3 a re-run that changes nothing leaves no new undo run" test "$(ls -d "$S"/restores/restore-* | wc -l | tr -d ' ')" = 1
+  run "" doctor
+  check "G3 doctor finds them all" out_has "all 3 captured repositories are here, exactly as on the old Mac"
+
+  # --- G4: undo moves them aside, and keeps one you changed --------------------
+  echo mine >> "$H/code/work/a.txt"
+  run "" undo --yes
+  check "G4 undo exits 3 when it kept one" rc_is 3
+  check "G4 an unchanged repository is moved aside, not deleted" exists "$(ls -d "$S"/restores/restore-*/undone-repos | head -1)/code/solo/.git"
+  check "G4 it is gone from the code folder" absent "$H/code/solo"
+  check "G4 a repository changed since is kept" file_has "$H/code/work/a.txt" "mine"
+  check "G4 and undo says why" out_has "repository changed since the restore"
+  check "G4 the receipt is cleared" absent "$S/receipts/repos"
+  run "" doctor
+  check "G4 doctor sees the missing ones" out_has "not restored yet: ~/code/solo, ~/code/tidy"
+  run "" undo --yes --force "$(basename "$(ls -d "$S"/restores/restore-* | head -1)")"
+  check "G4 --force moves the changed one aside too" absent "$H/code/work"
+  check "G4 with your change kept" file_has "$(ls -d "$S"/restores/restore-* | head -1)/undone-repos/code/work/a.txt" "mine"
+
+  # --- G5: what is already in a repository's place ------------------------------
+  newhome_for_restore
+  mkdir -p "$H/code/work" "$H/code/solo"
+  echo 'SECRET=from-the-old-mac' > "$H/code/work/.env"
+  gitq "$H/code/solo" init; echo other > "$H/code/solo/other.txt"
+  gitq "$H/code/solo" add other.txt; gitq "$H/code/solo" commit -m other
+  run "$PASS1\n" restore --yes --only repos
+  check "G5 a different repository in the way is a warning (exit 3)" rc_is 3
+  check "G5 it is left alone" file_has "$H/code/solo/other.txt" "other"
+  check "G5 and restore says how to get the old Mac's" out_has "move that folder aside and run: migrate restore --only repos"
+  check "G5 a folder holding only a matching .env becomes the repository" same_repo "$OLDH/code/work" "$H/code/work"
+  check "G5 and restore says it kept the file" out_has "already in its folder were kept"
+  check "G5 the step is not marked as done" absent "$S/receipts/repos"
+  # A folder holding a file the repository does not have: kept, so not an exact match.
+  newhome_for_restore
+  mkdir -p "$H/code/work"; echo mine > "$H/code/work/extra.txt"
+  run "$PASS1\n" restore --yes --only repos
+  check "G5 a folder with a file of its own becomes the repository, with a warning (exit 3)" rc_is 3
+  check "G5 and restore does not call it an exact match" out_has "~/code/work: restored, but it does not match the old Mac exactly"
+  check "G5 it names the file that differs" out_has "this Mac: ? extra.txt"
+  check "G5 the file is kept" file_has "$H/code/work/extra.txt" "mine"
+  run "" doctor
+  check "G5 doctor agrees" out_has "restored, but not exactly as on the old Mac: ~/code/work"
+  # A folder where the repository has a file, and a move that fails part way, change nothing.
+  newhome_for_restore
+  mkdir -p "$H/code/work/a.txt"
+  echo mine > "$H/code/work/unique.txt"; echo child > "$H/code/work/a.txt/child"
+  run "$PASS1\n" restore --yes --only repos
+  check "G5 a folder where the repository has a file is refused" out_has "where the old Mac's repository has the file a.txt"
+  check "G5 and what was there is untouched" file_has "$H/code/work/unique.txt" "mine"
+  check "G5 all of it" file_has "$H/code/work/a.txt/child" "child"
+  newhome_for_restore
+  mkdir -p "$H/code/work/locked"
+  echo mine > "$H/code/work/unique.txt"; echo kept > "$H/code/work/locked/b"
+  chmod 555 "$H/code/work/locked"
+  run "$PASS1\n" restore --yes --only repos
+  chmod 755 "$H/code/work/locked"
+  check "G5 a move that fails part way exits 1" rc_is 1
+  check "G5 and puts back what it had moved" file_has "$H/code/work/unique.txt" "mine"
+  check "G5 and keeps the rest" file_has "$H/code/work/locked/b" "kept"
+  check "G5 and says the folder was left as it was" out_has "so its folder was left as it was"
+  check "G5 no build folder is left after a failed merge" no_build_dirs "$H/code"
+
+  # --- G6: a remote that lost commits, a remote that is gone, and a retry -------
+  sandbox g6; seed_home
+  git init --bare -q "$SB/rw.git"
+  mkdir -p "$H/code/rw"; gitq "$H/code/rw" init
+  echo a > "$H/code/rw/a"; gitq "$H/code/rw" add a; gitq "$H/code/rw" commit -m a
+  echo b > "$H/code/rw/b"; gitq "$H/code/rw" add b; gitq "$H/code/rw" commit -m b
+  gitq "$H/code/rw" remote add origin "file://$SB/rw.git"; gitq "$H/code/rw" push -u origin main
+  echo c > "$H/code/rw/c"; gitq "$H/code/rw" add c; gitq "$H/code/rw" commit -m c
+  mkrepo moved pushed; echo two >> "$H/code/moved/a.txt"; gitq "$H/code/moved" commit -am two
+  run "$GOODIN" capture
+  OLDH="$H"
+  # The remote's history is rewritten: it loses the commit the carried work builds on.
+  # (--git-dir: newer git refuses -C on a bare repository.)
+  git --git-dir="$SB/rw.git" update-ref refs/heads/main "$(git -C "$OLDH/code/rw" rev-parse HEAD~2)"
+  mv "$SB/remote-moved.git" "$SB/remote-moved.away"
+  newhome_for_restore
+  run "$PASS1\n" restore --yes --only repos
+  check "G6 restore exits 1 when a repository could not be rebuilt" rc_is 1
+  check "G6 a remote that lost commits says how to carry the full history" out_has "CAPTURE_REPOS_FULL=1"
+  check "G6 a remote that cannot be reached says so" out_has "could not clone it from $SB/remote-moved.git"
+  check "G6 nothing half-built is left" absent "$H/code/rw"
+  check "G6 no build folder is left" no_build_dirs "$H/code"
+  check "G6 no receipt" absent "$S/receipts/repos"
+  mv "$SB/remote-moved.away" "$SB/remote-moved.git"
+  run "$PASS1\n" restore --yes --only repos
+  check "G6 a retry restores the one whose remote is back" same_repo "$OLDH/code/moved" "$H/code/moved"
+  H="$OLDH"; XENV=(CAPTURE_REPOS_FULL=1)
+  run "$GOODIN" capture
+  XENV=()
+  newhome_for_restore
+  run "$PASS1\n" restore --yes --only repos
+  check "G6 after a capture with CAPTURE_REPOS_FULL=1 it restores" rc_is 0
+  check "G6 exactly" same_repo "$OLDH/code/rw" "$H/code/rw"
+
+  # --- G7: a password in a remote URL never reaches plaintext -------------------
+  sandbox g7; seed_home
+  mkrepo tokened
+  gitq "$H/code/tokened" remote add origin "https://x-access-token:$FAKE_TOKEN@example.invalid/o/r.git"
+  run "$GOODIN" capture
+  check "G7 capture finishes" test "$RC" -ne 1
+  check "G7 the repository list shows the URL without the password" file_has "$D/manifest/repos.tsv" "https://example.invalid/o/r.git"
+  check "G7 the token is nowhere in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+
+  # --- G8: what the remote has now decides what travels, not this Mac's view of it ---
+  sandbox g8; seed_home
+  mkrepo squashed pushed
+  Q="$H/code/squashed"
+  gitq "$Q" checkout -b feature; echo f > "$Q/f.txt"; gitq "$Q" add f.txt; gitq "$Q" commit -m feat
+  gitq "$Q" push -u origin feature; gitq "$Q" checkout main
+  gitq "$Q" tag -a v1 -m release
+  # Squash-merged and deleted on the remote; this Mac still has origin/feature.
+  git --git-dir="$SB/remote-squashed.git" update-ref -d refs/heads/feature
+  mkrepo offline pushed
+  mv "$SB/remote-offline.git" "$SB/remote-offline.away"
+  # All it has that the remote lacks is a tag, so what travels for it is only that tag.
+  mkrepo tagonly pushed
+  gitq "$H/code/tagonly" tag -a v2 -m release
+  # A shallow clone whose remote cannot be reached, and an untracked link to a folder.
+  mkrepo deep pushed
+  echo two >> "$H/code/deep/a.txt"; gitq "$H/code/deep" commit -am two; gitq "$H/code/deep" push
+  gitq "$H/code" clone --depth 1 --branch main "file://$SB/remote-deep.git" shallow
+  mv "$SB/remote-deep.git" "$SB/remote-deep.away"
+  mkrepo linky pushed
+  mkdir "$H/code/linky/d"; echo in > "$H/code/linky/d/in.txt"; ln -s d "$H/code/linky/a-link"; echo z > "$H/code/linky/z.txt"
+  # A committed folder replaced by a file, and a committed file replaced by a folder.
+  mkrepo swap pushed
+  mkdir "$H/code/swap/dir"; echo a > "$H/code/swap/dir/a"; echo f > "$H/code/swap/f2"
+  gitq "$H/code/swap" add dir f2; gitq "$H/code/swap" commit -m tree; gitq "$H/code/swap" push
+  rm -r "$H/code/swap/dir" "$H/code/swap/f2"; echo now-a-file > "$H/code/swap/dir"
+  mkdir "$H/code/swap/f2"; echo x > "$H/code/swap/f2/x"
+  echo nl > "$H/code/swap/new"$'\n'"line"
+  # Local edits git is told to look past.
+  mkrepo flags pushed
+  for f in cfg1 cfg2 cfg3; do echo base > "$H/code/flags/$f"; done
+  gitq "$H/code/flags" add cfg1 cfg2 cfg3; gitq "$H/code/flags" commit -m cfg; gitq "$H/code/flags" push
+  gitq "$H/code/flags" update-index --assume-unchanged cfg1 cfg3
+  gitq "$H/code/flags" update-index --skip-worktree cfg2
+  echo local-edit > "$H/code/flags/cfg1"; echo local-edit > "$H/code/flags/cfg2"
+  # A remote given as a path relative to the repository.
+  mkrepo rel pushed
+  gitq "$H/code/rel" remote set-url origin ../../../remote-rel.git
+  # A remote reached only through the repository's own ssh command (a stand-in for ssh
+  # that runs the remote side here).
+  printf '%s\n' '#!/bin/sh' '[ "$1" = "-G" ] && exit 1' \
+    'while [ $# -gt 0 ]; do case "$1" in -o|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done' \
+    'shift; exec sh -c "$*"' > "$SB/fakessh"
+  chmod +x "$SB/fakessh"
+  mkrepo sshy pushed
+  gitq "$H/code/sshy" remote set-url origin "ssh://fake.invalid$SB/remote-sshy.git"
+  gitq "$H/code/sshy" config core.sshCommand "$SB/fakessh"
+  # A git-ignored .env, which a copy cloned by hand on the new Mac would not have.
+  mkrepo envy pushed
+  echo .env > "$H/code/envy/.gitignore"; gitq "$H/code/envy" add .gitignore; gitq "$H/code/envy" commit -m ignore
+  gitq "$H/code/envy" push; echo 'KEY=from-the-old-mac' > "$H/code/envy/.env"; chmod 600 "$H/code/envy/.env"
+  printf '#!/bin/sh\nexit 0\n' > "$H/code/envy/.git/hooks/pre-push"; chmod +x "$H/code/envy/.git/hooks/pre-push"
+  # Untracked files with names git's lists of names would misread.
+  mkrepo oddq; echo plain > "$H/code/oddq/q"; echo quoted > "$H/code/oddq/\"q\""
+  mkrepo oddnl; echo x > "$H/code/oddnl/x"; echo y > "$H/code/oddnl/y"; echo both > "$H/code/oddnl/x"$'\n'"y"
+  mkrepo oddcr; echo c > "$H/code/oddcr/c"; echo cr > "$H/code/oddcr/c"$'\r'
+  # A submodule moved to another commit, with the move staged.
+  mkrepo sub pushed; echo two >> "$H/code/sub/a.txt"; gitq "$H/code/sub" commit -am two; gitq "$H/code/sub" push
+  mkrepo super pushed
+  gitq "$H/code/super" -c protocol.file.allow=always submodule add "$SB/remote-sub.git" mod
+  gitq "$H/code/super/mod" checkout HEAD~1; gitq "$H/code/super" add mod; gitq "$H/code/super" commit -m sub
+  gitq "$H/code/super" push; gitq "$H/code/super/mod" checkout main; gitq "$H/code/super" add mod
+  check "G8 (the submodule move is staged)" test "$(git -C "$H/code/super" diff --cached --name-only)" = mod
+  # Git LFS: commits hold pointers, the contents are in .git/lfs/objects (written here
+  # by hand, as git-lfs would).
+  lfsobj() {   # lfsobj REPO CONTENT -> where REPO keeps that content
+    local oid; oid="$(printf '%s' "$2" | shasum -a 256 | cut -d' ' -f1)"
+    printf '%s/.git/lfs/objects/%s/%s/%s\n' "$1" "${oid:0:2}" "${oid:2:2}" "$oid"
+  }
+  lfsadd() {   # lfsadd REPO FILE CONTENT: stage FILE as a pointer to CONTENT
+    local o; o="$(lfsobj "$1" "$3")"
+    mkdir -p "$(dirname "$o")"; printf '%s' "$3" > "$o"
+    printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %s\n' "$(basename "$o")" "${#3}" > "$1/$2"
+    gitq "$1" add "$2"
+  }
+  mkrepo lfsy pushed
+  lfsadd "$H/code/lfsy" pushed.bin "content the LFS store has"; gitq "$H/code/lfsy" commit -m pushed; gitq "$H/code/lfsy" push
+  lfsadd "$H/code/lfsy" local.bin "content only this Mac has"; gitq "$H/code/lfsy" commit -m local
+  lfsadd "$H/code/lfsy" staged.bin "staged content"
+  mkrepo lfsolo
+  lfsadd "$H/code/lfsolo" solo.bin "content of a repository with no remote"; gitq "$H/code/lfsolo" commit -m solo
+  # A repository with no commit yet: a staged file, edited since.
+  mkdir -p "$H/code/unborn"; gitq "$H/code/unborn" init
+  echo staged > "$H/code/unborn/s.txt"; gitq "$H/code/unborn" add s.txt; echo edited >> "$H/code/unborn/s.txt"
+  # One with no commit yet whose remote cannot be reached.
+  mkdir -p "$H/code/unbornr"; gitq "$H/code/unbornr" init; gitq "$H/code/unbornr" remote add origin "$SB/remote-never.git"
+  echo staged > "$H/code/unbornr/s.txt"; gitq "$H/code/unbornr" add s.txt; echo new > "$H/code/unbornr/u.txt"
+  # Everything pushed but a note and a ref of its own beside its branches and tags, and a
+  # hook that runs a helper kept in a folder of its own.
+  mkrepo noted pushed
+  gitq "$H/code/noted" notes add -m "reviewed on the old Mac" HEAD
+  gitq "$H/code/noted" update-ref refs/backup/before-rewrite HEAD
+  mkdir -p "$H/code/noted/.git/hooks/lib"
+  printf '#!/bin/sh\nexec "$(dirname "$0")/lib/check.sh"\n' > "$H/code/noted/.git/hooks/pre-commit"
+  printf '#!/bin/sh\nexit 0\n' > "$H/code/noted/.git/hooks/lib/check.sh"
+  chmod +x "$H/code/noted/.git/hooks/pre-commit" "$H/code/noted/.git/hooks/lib/check.sh"
+  # One whose git folder is kept apart (so its .git is a file), with no remote, an edit
+  # and a hook; a linked worktree; and a bare repository with a worktree of its own,
+  # both reached through .git files.
+  mkdir -p "$H/code/sepg" "$H/gitdirs"; gitq "$H/code/sepg" init --separate-git-dir="$H/gitdirs/sepg.git"
+  echo one > "$H/code/sepg/a.txt"; gitq "$H/code/sepg" add a.txt; gitq "$H/code/sepg" commit -m "only on this Mac"
+  echo edited >> "$H/code/sepg/a.txt"
+  printf '#!/bin/sh\nexit 0\n' > "$H/gitdirs/sepg.git/hooks/pre-commit"; chmod +x "$H/gitdirs/sepg.git/hooks/pre-commit"
+  check "G8 (its .git is a file)" test -f "$H/code/sepg/.git"
+  mkrepo wtmain pushed; gitq "$H/code/wtmain" worktree add -b side "$H/code/wtlink"
+  echo new > "$H/code/wtlink/new.txt"
+  mkdir -p "$H/code/bw"; git clone -q --bare "$SB/remote-wtmain.git" "$H/code/bw/.bare" >/dev/null 2>&1
+  printf 'gitdir: ./.bare\n' > "$H/code/bw/.git"; gitq "$H/code/bw" worktree add "$H/code/bw/w1" main
+  check "G8 (the bare repository has a worktree)" test -f "$H/code/bw/w1/.git"
+  run "$GOODIN" capture
+  check "G8 one whose git folder is kept apart is carried" out_has "~/code/sepg: it has no remote, so its whole history is carried"
+  check "G8 and capture says where its git folder will be" out_has "sepg.git: on the new Mac it is put inside the repository, as .git"
+  check "G8 a linked worktree is not carried on its own" out_has "~/code/wtlink: not carried: it is a linked worktree of "
+  check "G8 and its uncommitted changes are named" out_has "~/code/wtlink has uncommitted changes that are not carried"
+  check "G8 a submodule is not carried on its own" out_has "~/code/super/mod: not carried: it is a submodule: "
+  check "G8 a .git file pointing at a bare repository is not carried" out_has "~/code/bw: not carried: its .git file points at a bare repository"
+  check "G8 nor a worktree of that bare repository" out_has "~/code/bw/w1: not carried: it is a linked worktree of a bare repository"
+  check "G8 Git LFS contents the remote may lack are carried" out_has "1 changed or untracked file(s); with the contents of 2 Git LFS file(s) it points at"
+  check "G8 all of them when there is no remote" out_has "~/code/lfsolo: it has no remote, so its whole history is carried; with the contents of 1 Git LFS file(s) it points at"
+  check "G8 notes and other refs of its own count as work only here" out_has "~/code/noted: cloned again from $SB/remote-noted.git; carries 0 commit(s) on no remote, 0 stash(es), 0 changed or untracked file(s), 2 other ref(s) of its own (notes, say)"
+  check "G8 one with no commit yet whose remote cannot be asked is captured" out_has "~/code/unbornr: its remote could not be asked what it has"
+  check "G8 its own ssh command reaches the remote" out_has "~/code/sshy: nothing exists only here: it is cloned again from ssh://fake.invalid"
+  check "G8 a relative remote is asked from the repository" out_has "~/code/rel: nothing exists only here: it is cloned again from ../../../remote-rel.git"
+  check "G8 capture finishes" test "$RC" -ne 1
+  check "G8 a branch deleted on the remote counts as work only here" out_has "~/code/squashed: cloned again from $SB/remote-squashed.git; carries 1 commit(s) on no remote"
+  check "G8 so does a tag the remote does not have" out_has "1 tag(s) the remote does not have"
+  check "G8 a remote that cannot be asked gets the whole history carried" out_has "~/code/offline: its remote could not be asked what it has"
+  OLDH="$H"
+  newhome_for_restore
+  mv "$SB/remote-tagonly.git" "$SB/remote-tagonly.away"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 restore exits 1 while a remote it needs cannot be reached" rc_is 1
+  check "G8 the deleted branch and the unpushed tag are back" same_repo "$OLDH/code/squashed" "$H/code/squashed"
+  check "G8 a repository whose remote is gone is rebuilt from its carried history" same_repo "$OLDH/code/offline" "$H/code/offline"
+  check "G8 and restore says to fetch once the remote is back" out_has "so it was rebuilt from the history carried for it"
+  check "G8 one carried only in part is not rebuilt without its remote" absent "$H/code/tagonly"
+  check "G8 and says to sign in and retry" out_has "could not clone it from $SB/remote-tagonly.git"
+  check "G8 not that its remote lost commits" out_lacks "no longer has"
+  check "G8 one with a staged move of a submodule matches the old Mac" out_has "~/code/super: restored; it matches the old Mac"
+  check "G8 so does one with local notes and a ref of its own" out_has "~/code/noted: restored; it matches the old Mac"
+  check "G8 one with no commit yet is created without its unreachable remote" out_has "it has no commit yet, so it was created without its remote"
+  check "G8 one whose git folder was kept apart matches the old Mac" out_has "~/code/sepg: restored; it matches the old Mac"
+  mv "$SB/remote-tagonly.away" "$SB/remote-tagonly.git"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 a retry once the remote is back restores it" rc_is 0
+  check "G8 exactly" same_repo "$OLDH/code/tagonly" "$H/code/tagonly"
+  check "G8 the shallow clone was shallow on the old Mac" test -f "$OLDH/code/shallow/.git/shallow"
+  check "G8 rebuilt without its remote, its history can be read" git -C "$H/code/shallow" rev-list --count HEAD
+  check "G8 and it matches the old Mac" same_repo "$OLDH/code/shallow" "$H/code/shallow"
+  check "G8 a repository with an untracked link to a folder is restored" same_repo "$OLDH/code/linky" "$H/code/linky"
+  check "G8 folders and files swapped for each other are restored" same_repo "$OLDH/code/swap" "$H/code/swap"
+  check "G8 a repository is cloned with its own ssh command" same_repo "$OLDH/code/sshy" "$H/code/sshy"
+  check "G8 with its git-ignored .env" file_has "$H/code/envy/.env" "from-the-old-mac"
+  check "G8 files marked assume-unchanged or skip-worktree keep their flags" same_repo "$OLDH/code/flags" "$H/code/flags"
+  check "G8 and their local edits" file_has "$H/code/flags/cfg1" "local-edit"
+  check "G8 both kinds" file_has "$H/code/flags/cfg2" "local-edit"
+  check "G8 a relative remote is cloned from beside its place" same_repo "$OLDH/code/rel" "$H/code/rel"
+  check "G8 a staged move of a submodule is staged again" test "$(git -C "$OLDH/code/super" ls-files -s mod)" = "$(git -C "$H/code/super" ls-files -s mod)"
+  check "G8 the .env keeps its permissions" test "$(stat -f %Lp "$H/code/envy/.env")" = 600
+  check "G8 untracked files with odd names are back" file_has "$H/code/oddnl/x"$'\n'"y" "both"
+  check "G8 the Git LFS content only the old Mac had is back" file_has "$(lfsobj "$H/code/lfsy" "content only this Mac has")" "content only this Mac has"
+  check "G8 so is that of a staged file" file_has "$(lfsobj "$H/code/lfsy" "staged content")" "staged content"
+  check "G8 and that of a repository with no remote" file_has "$(lfsobj "$H/code/lfsolo" "content of a repository with no remote")" "content of a repository with no remote"
+  check "G8 but not what the remote's LFS store has" absent "$(lfsobj "$H/code/lfsy" "content the LFS store has")"
+  check "G8 a repository with no commit yet is restored" same_repo "$OLDH/code/unborn" "$H/code/unborn"
+  check "G8 so is one whose remote cannot be reached" same_repo "$OLDH/code/unbornr" "$H/code/unbornr"
+  check "G8 with that remote" test "$(git -C "$H/code/unbornr" remote get-url origin 2>&1)" = "$SB/remote-never.git"
+  check "G8 local notes are back" test "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$H/code/noted" notes show HEAD 2>&1)" = "reviewed on the old Mac"
+  check "G8 so is a ref of its own" test "$(git -C "$H/code/noted" rev-parse -q --verify refs/backup/before-rewrite)" = "$(git -C "$OLDH/code/noted" rev-parse HEAD)"
+  check "G8 a hook's helper in a folder of its own is back" test -x "$H/code/noted/.git/hooks/lib/check.sh"
+  check "G8 so the hook runs" sh -c 'cd "$1" && .git/hooks/pre-commit' _ "$H/code/noted"
+  check "G8 one whose git folder was kept apart is back, with its commit and edit" same_repo "$OLDH/code/sepg" "$H/code/sepg"
+  check "G8 with that folder inside it" test -d "$H/code/sepg/.git"
+  check "G8 and its hook" test -x "$H/code/sepg/.git/hooks/pre-commit"
+  echo changed >> "$H/code/linky/z.txt"
+  echo changed >> "$H/code/oddq/\"q\""; echo changed >> "$H/code/oddnl/x"$'\n'"y"; echo changed >> "$H/code/oddcr/c"$'\r'
+  echo again >> "$H/code/unborn/s.txt"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 a change after an untracked link to a folder is still noticed" out_has "~/code/linky: restored earlier and changed since"
+  check "G8 not taken for a match" out_lacks "~/code/linky: already restored"
+  check "G8 a change to a file named in quotes is noticed" out_has "~/code/oddq: restored earlier and changed since"
+  check "G8 a change to a file with a line break in its name is noticed" out_has "~/code/oddnl: restored earlier and changed since"
+  check "G8 a change to a file whose name ends in a carriage return is noticed" out_has "~/code/oddcr: restored earlier and changed since"
+  check "G8 a change to a staged file in a repository with no commit yet is noticed" out_has "~/code/unborn: restored earlier and changed since"
+  # What restore records when the result was not exact: what it got differs from the capture.
+  awk -F'\t' -v OFS='\t' '$1 ~ /\/code\/linky$/ { $3 = "not-what-was-captured" } { print }' "$S/repos-restored.tsv" > "$TM/record"
+  mv "$TM/record" "$S/repos-restored.tsv"
+  run "" doctor
+  check "G8 doctor warns about a repository that was not restored exactly" out_has "restored, but not exactly as on the old Mac: ~/code/linky"
+  check "G8 and does not count it as fine" out_lacks "changed since they were restored, which is fine"
+  newhome_for_restore
+  mkdir -p "$H/code"; gitq "$H/code" clone --branch main "$SB/remote-envy.git" envy
+  check "G8 (the copy cloned by hand is there)" test -f "$H/code/envy/.gitignore"
+  # A copy with all of the old Mac's work but the Git LFS contents only it had.
+  cp -Rp "$OLDH/code/lfsy" "$H/code/lfsy"; rm -rf "$H/code/lfsy/.git/lfs"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 a copy without the Git LFS contents only the old Mac had is not taken as restored" out_has "~/code/lfsy: a copy of it is already there with the old Mac's work, but not with the old Mac's Git LFS file contents, so it was left alone"
+  check "G8 a copy cloned by hand without its .env is not taken as restored" out_has "~/code/envy: a copy of it is already there and differs"
+  cp "$OLDH/code/envy/.env" "$H/code/envy/.env"; chmod 644 "$H/code/envy/.env"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 nor one whose .env others can read, where the old Mac's was private" out_has "~/code/envy: a copy of it is already there and differs"
+  chmod 600 "$H/code/envy/.env"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 nor one with the old Mac's work but not its hooks" out_has "~/code/envy: a copy of it is already there with the old Mac's work, but not with the old Mac's hooks, so it was left alone"
+  check "G8 which is left as it is" absent "$H/code/envy/.git/hooks/pre-push"
+  run "" restore --plan --only repos
+  check "G8 the plan does not call such a copy restored either" out_has "a copy with the old Mac's work is already there"
+  cp -p "$OLDH/code/envy/.git/hooks/pre-push" "$H/code/envy/.git/hooks/"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 with them, a copy cloned by hand matches the old Mac" out_has "~/code/envy: already restored: it matches the old Mac"
+  check "G8 the copy without Git LFS contents is left as it is" absent "$(lfsobj "$H/code/lfsy" "content only this Mac has")"
+  cp -Rp "$OLDH/code/lfsy/.git/lfs" "$H/code/lfsy/.git/lfs"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 with them, it matches the old Mac" out_has "~/code/lfsy: already restored: it matches the old Mac"
+
+  # --- G9: undo keeps a repository that holds one it keeps ---------------------
+  sandbox g9; seed_home
+  mkrepo parent pushed
+  mkdir -p "$H/code/parent/child"; gitq "$H/code/parent/child" init
+  echo c > "$H/code/parent/child/c.txt"; gitq "$H/code/parent/child" add c.txt; gitq "$H/code/parent/child" commit -m c
+  run "$GOODIN" capture
+  check "G9 capture finds the inner one too" out_has "~/code/parent/child: it has no remote"
+  OLDH="$H"
+  newhome_for_restore
+  run "$PASS1\n" restore --yes --only repos
+  check "G9 both are restored" same_repo "$OLDH/code/parent/child" "$H/code/parent/child"
+  echo mine >> "$H/code/parent/child/c.txt"
+  run "" undo --yes
+  check "G9 undo keeps the inner one you changed" file_has "$H/code/parent/child/c.txt" "mine"
+  check "G9 and the one that holds it" exists "$H/code/parent/.git"
+  check "G9 and says why" out_has "which stays, so it stays too"
+  run "" undo --yes --force "$(basename "$(ls -d "$S"/restores/restore-* | head -1)")"
+  check "G9 --force moves both aside" absent "$H/code/parent"
+  check "G9 with your change kept" file_has "$(ls -d "$S"/restores/restore-* | head -1)/undone-repos/code/parent/child/c.txt" "mine"
+
+  # --- G10: a merge or a rebase stopped part way is finished first ---------------
+  sandbox g10; seed_home
+  for r in merging rebasing; do
+    mkrepo "$r" pushed
+    gitq "$H/code/$r" checkout -b other; echo theirs > "$H/code/$r/a.txt"; gitq "$H/code/$r" commit -am theirs
+    gitq "$H/code/$r" checkout main; echo ours > "$H/code/$r/a.txt"; gitq "$H/code/$r" commit -am ours
+  done
+  gitq "$H/code/merging" merge other; gitq "$H/code/rebasing" rebase other
+  mkrepo calm pushed
+  check "G10 (both stopped on a conflict)" test -f "$H/code/merging/.git/MERGE_HEAD" -a -d "$H/code/rebasing/.git/rebase-merge"
+  run "$GOODIN" capture
+  check "G10 capture reports an error" rc_is 1
+  check "G10 it says to finish or stop the merge" out_has "~/code/merging could not be captured: it is in the middle of a merge: finish it (git commit) or stop it (git merge --abort)"
+  check "G10 and the rebase" out_has "~/code/rebasing could not be captured: it is in the middle of a rebase: finish it (git rebase --continue) or stop it (git rebase --abort)"
+  check "G10 neither is in the repository list" bash -c '! grep -qE "^code/(merging|rebasing)" "$1"' _ "$D/manifest/repos.tsv"
+  check "G10 the others still travel" file_has "$D/manifest/repos.tsv" "code/calm"
+  check "G10 the merge is left as it was" test -f "$H/code/merging/.git/MERGE_HEAD"
+  gitq "$H/code/merging" merge --abort; gitq "$H/code/rebasing" rebase --abort
+  run "$GOODIN" capture
+  check "G10 once they are stopped, capture carries them" test "$(grep -c . "$D/manifest/repos.tsv")" = 3
+else
+  skip "G2-G10 repository round trips need macOS (hdiutil)"
+fi
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do
   check "M1 $m validates secrets against the bundle it restored" grep -qF 'steps/secrets.sh\" --check' "$REPO/manifests/$m.json"
   check "M1 $m does not validate secrets by ~/.ssh/id_*" bash -c '! grep -qF ".ssh/id_" "$1"' _ "$REPO/manifests/$m.json"
   check "M1 $m lists the toolchains step" grep -qF '"steps/toolchains.sh"' "$REPO/manifests/$m.json"
+  check "M1 $m lists the repos step, validated by its receipt" grep -qF 'steps/repos.sh\" --check' "$REPO/manifests/$m.json"
 done
+check "M1 the repos check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/repos' "$REPO/steps/repos.sh"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
