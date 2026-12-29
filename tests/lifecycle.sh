@@ -1826,6 +1826,11 @@ else
   check "X4 send refuses an unfinished capture (exit 1)" rc_is 1
   check "X4 and says nothing was sent" out_has "nothing was sent"
   check "X4 an up-to-date helper is not rebuilt" out_lacks "Building the transfer helper"
+  # A release stamps its helper on a build machine; the Mac running it may use
+  # another language setting, which sorts file names differently.
+  sed 's/ LC_ALL=C / LC_ALL=en_US.UTF-8 /' "$OLDSB/old.sh" > "$OLDSB/old-en.sh"; chmod +x "$OLDSB/old-en.sh"
+  lrun "$OLDSB/old-en.sh" send --skip-capture --to 127.0.0.1:9
+  check "X4 nor under another language setting" out_lacks "Building the transfer helper"
   rm -f "$OD/.capture-in-progress"
   printf '\n// changed\n' >> "$LROOT/link/main.go"
   lrun "$OLDSB/old.sh" send --skip-capture --to 127.0.0.1:9

@@ -52,6 +52,25 @@ jobs:
           cp -R dist/bin "stage/$name/bin"
           COPYFILE_DISABLE=1 tar -C stage -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" && cat "$name.tar.gz.sha256")
+      - name: Check a Mac without Go uses the packaged helper
+        run: |
+          name="migration-machine-$TAG"
+          rm -rf check && mkdir check && tar -xzf "dist/$name.tar.gz" -C check
+          root="$PWD/check/$name"
+          # The stamp is made here; Macs check it under their own language setting.
+          for loc in C C.UTF-8 en_US.UTF-8; do
+            [ "$(LC_ALL=$loc /bin/bash "$root/lib/link.sh" stamp)" = "$(cat "$root/bin/mm-link.src")" ] \
+              || { echo "under LC_ALL=$loc the source stamp does not match bin/mm-link.src"; exit 1; }
+            home="$(mktemp -d)"
+            out="$(env -i HOME="$home" TMPDIR="$home/" LC_ALL=$loc PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              MIGRATE_UI=cli MIGRATE_LINK_BIND=127.0.0.1 \
+              /bin/bash "$root/migrate" receive --no-bonjour --wait 1s < /dev/null 2>&1 || true)"
+            printf '%s\n' "$out"
+            case "$out" in
+              *"Waiting for the old Mac"*) ;;
+              *) echo "under LC_ALL=$loc receive did not start with the packaged helper"; exit 1 ;;
+            esac
+          done
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
