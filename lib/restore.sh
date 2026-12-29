@@ -954,16 +954,18 @@ phase_secrets() {
 # PHASE: repos (clone each repository again, then put back what only the old Mac had)
 # ----------------------------------------------------------------------------
 # repo_settled DEST CAPTURED -> 0 (and says so) when DEST is this capture's repository,
-# restored here before. Its state now decides the word: SAME, or changed since.
+# restored here before, or a copy with the same work. Its state now decides the word:
+# SAME, or changed since.
 repo_settled() {
   local dest="$1" want="$2" now was
   [ -d "$dest/.git" ] || return 1
   now="$(repo_digest "$dest")"
-  if [ "$now" = "$want" ]; then
-    plan_line SAME "$(tilde "$dest")" "already restored"
-  elif was="$(repo_restored_as "$dest" "$want")"; then
-    if [ "$now" = "$was" ]; then plan_line SAME "$(tilde "$dest")" "already restored"
+  if was="$(repo_restored_as "$dest" "$want")"; then
+    if [ "$now" = "$want" ] || [ "$now" = "$was" ]; then plan_line SAME "$(tilde "$dest")" "already restored"
     else plan_line SAME "$(tilde "$dest")" "restored earlier and changed since, so it is left as it is"; fi
+  elif [ "$now" = "$want" ]; then
+    # Its hooks and settings are in the encrypted bundle, which a plan does not open.
+    plan_line SAME "$(tilde "$dest")" "a copy with the old Mac's work is already there; it is left alone (restore says so if it lacks the old Mac's hooks or settings)"
   else
     return 1
   fi

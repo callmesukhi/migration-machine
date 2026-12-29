@@ -529,7 +529,7 @@ repo_capture() {
 restore_git() { GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git -C "$@"; }
 
 repo_restore() {
-  local item="$1" dest="$2" scratch="$3" tmp merge=0 rc want
+  local item="$1" dest="$2" scratch="$3" tmp merge=0 rc want what
   REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""
   if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
     REPO_MSG="a file or link is in its place, so it was left alone. Move that aside, then run: migrate restore --only repos"
@@ -537,6 +537,12 @@ repo_restore() {
   fi
   if [ -e "$dest/.git" ] || [ -L "$dest/.git" ]; then
     if [ "$(repo_digest "$dest")" = "$(cat "$item/digest" 2>/dev/null)" ]; then
+      # The digest leaves out hooks, .git/info and .git/config, so a copy cloned by hand
+      # can match it without them.
+      if what="$(_repo_meta_lacks "$item" "$dest" "$scratch")"; then
+        REPO_MSG="a copy of it is already there with the old Mac's work, but not with the old Mac's $what, so it was left alone. To get those too, move that folder aside and run: migrate restore --only repos"
+        return 5
+      fi
       REPO_MSG="already restored: it matches the old Mac"; return 4
     fi
     REPO_MSG="a copy of it is already there and differs from the old Mac's (cloned by hand, or restored earlier and changed since), so it was left alone. To get the old Mac's version, move that folder aside and run: migrate restore --only repos"
@@ -572,6 +578,41 @@ repo_restore() {
   fi
   [ "$rc" -eq 0 ] && REPO_MSG="restored; it matches the old Mac"
   return "$rc"
+}
+
+# _repo_meta_lacks ITEM DEST SCRATCH -> which of the repository's own git files carried
+# in ITEM (hooks, .git/info, .git/config) DEST does not have as the old Mac did; 1 (and
+# nothing) when it has them all. Hooks and .git/info files are compared by content,
+# executable bit and link target; DEST may have more. Settings are compared as git reads
+# them, except core.worktree (restore drops it).
+_repo_meta_lacks() {
+  local item="$1" dest="$2" scratch="$3" n l f a b what=""
+  for n in hooks info; do
+    [ -f "$item/$n.tar" ] || continue
+    l=hooks; [ "$n" = info ] && l=".git/info files"
+    rm -rf "$scratch/meta" && mkdir -p "$scratch/meta" && tar -x -p -f "$item/$n.tar" -C "$scratch/meta" 2>/dev/null \
+      || { what="$what, $l"; continue; }
+    while IFS= read -r -d '' f; do
+      a="$scratch/meta/$f"; b="$dest/.git/$n/$f"
+      if [ -L "$a" ]; then
+        [ -L "$b" ] && [ "$(readlink "$a")" = "$(readlink "$b")" ] && continue
+      elif [ -f "$b" ] && [ ! -L "$b" ] && cmp -s "$a" "$b" \
+           && [ "$([ -x "$a" ] && echo x)" = "$([ -x "$b" ] && echo x)" ]; then
+        continue
+      fi
+      what="$what, $l"; break
+    done < <(cd "$scratch/meta" && find . \( -type f -o -type l \) -print0)
+  done
+  if [ -f "$item/config" ]; then
+    git config -f "$item/config" -l 2>/dev/null | grep -v '^core\.worktree=' | LC_ALL=C sort > "$scratch/cfg.then"
+    git config -f "$dest/.git/config" -l 2>/dev/null | grep -v '^core\.worktree=' | LC_ALL=C sort > "$scratch/cfg.now"
+    cmp -s "$scratch/cfg.then" "$scratch/cfg.now" || what="$what, .git/config settings"
+  fi
+  rm -rf "$scratch/meta" "$scratch/cfg.then" "$scratch/cfg.now"
+  [ -n "$what" ] || return 1
+  what="${what#, }"
+  case "$what" in *", "*) what="${what%, *} and ${what##*, }" ;; esac
+  printf '%s\n' "$what"
 }
 
 # _repo_merge_into DEST BUILT SCRATCH -> DEST becomes the repository built in BUILT,

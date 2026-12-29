@@ -2106,6 +2106,7 @@ if [ "$MAC" = 1 ]; then
   mkrepo envy pushed
   echo .env > "$H/code/envy/.gitignore"; gitq "$H/code/envy" add .gitignore; gitq "$H/code/envy" commit -m ignore
   gitq "$H/code/envy" push; echo 'KEY=from-the-old-mac' > "$H/code/envy/.env"; chmod 600 "$H/code/envy/.env"
+  printf '#!/bin/sh\nexit 0\n' > "$H/code/envy/.git/hooks/pre-push"; chmod +x "$H/code/envy/.git/hooks/pre-push"
   # Untracked files with names git's lists of names would misread.
   mkrepo oddq; echo plain > "$H/code/oddq/q"; echo quoted > "$H/code/oddq/\"q\""
   mkrepo oddnl; echo x > "$H/code/oddnl/x"; echo y > "$H/code/oddnl/y"; echo both > "$H/code/oddnl/x"$'\n'"y"
@@ -2228,6 +2229,15 @@ if [ "$MAC" = 1 ]; then
   cp "$OLDH/code/envy/.env" "$H/code/envy/.env"; chmod 644 "$H/code/envy/.env"
   run "$PASS1\n" restore --yes --only repos
   check "G8 nor one whose .env others can read, where the old Mac's was private" out_has "~/code/envy: a copy of it is already there and differs"
+  chmod 600 "$H/code/envy/.env"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 nor one with the old Mac's work but not its hooks" out_has "~/code/envy: a copy of it is already there with the old Mac's work, but not with the old Mac's hooks, so it was left alone"
+  check "G8 which is left as it is" absent "$H/code/envy/.git/hooks/pre-push"
+  run "" restore --plan --only repos
+  check "G8 the plan does not call such a copy restored either" out_has "a copy with the old Mac's work is already there"
+  cp -p "$OLDH/code/envy/.git/hooks/pre-push" "$H/code/envy/.git/hooks/"
+  run "$PASS1\n" restore --yes --only repos
+  check "G8 with them, a copy cloned by hand matches the old Mac" out_has "~/code/envy: already restored: it matches the old Mac"
 
   # --- G9: undo keeps a repository that holds one it keeps ---------------------
   sandbox g9; seed_home
