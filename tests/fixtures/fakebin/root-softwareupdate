@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stands in for "sudo softwareupdate -i LABEL": installs the fake Command Line Tools.
+echo "root-softwareupdate $*" >> "${FAKE_LOG:-/dev/null}"
+[ "${FAKE_CLT_INSTALL_FAILS:-0}" = 1 ] && exit 1
+mkdir -p "${MIGRATE_TEST_SYSTEM_ROOT:?}/Library/Developer/CommandLineTools"

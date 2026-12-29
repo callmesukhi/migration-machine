@@ -1,0 +1,23 @@
+#!/bin/bash
+# Fake pkgutil --check-signature: a fake package is "signed" by the team the real
+# one would be, unless FAKE_PKG_TEAM says otherwise.
+echo "pkgutil $*" >> "${FAKE_LOG:-/dev/null}"
+[ "$1" = "--check-signature" ] || exit 1
+case "$(cat "$2" 2>/dev/null)" in
+  FAKEPKG:macports)    team="${FAKE_PKG_TEAM:-QTA3A3B7F3}"; who="Joshua Root" ;;
+  FAKEPKG:swiftdialog) team="${FAKE_PKG_TEAM:-PWA5E9TQ59}"; who="Commonwealth Scientific and Industrial Research Organisation" ;;
+  *) echo "Status: no signature"; exit 1 ;;
+esac
+cat <<OUT
+Package "$(basename "$2")":
+   Status: signed by a developer certificate issued by Apple for distribution
+   Notarization: trusted by the Apple notary service
+   Signed with a trusted timestamp on: 2025-01-01 00:00:00 +0000
+   Certificate Chain:
+    1. Developer ID Installer: $who ($team)
+       Expires: 2030-01-01 00:00:00 +0000
+    2. Developer ID Certification Authority
+       Expires: 2031-09-17 00:00:00 +0000
+    3. Apple Root CA
+       Expires: 2035-02-09 21:40:36 +0000
+OUT

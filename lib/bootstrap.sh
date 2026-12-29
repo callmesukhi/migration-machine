@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # bootstrap.sh - bare-Mac entrypoint (invoked as `migrate bootstrap`).
-# Ensures the Xcode Command Line Tools (git + python3) exist, then provisions.
-# All arguments pass through to provision.
+# Provisions, making sure Apple's Command Line Tools (git, python3) are installed
+# first. All arguments pass through to provision.
 #
 set -o pipefail
 
@@ -13,28 +13,8 @@ while [ -h "$SOURCE" ]; do
 done
 LIB_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 
-echo "==> Ensuring Xcode Command Line Tools (git, python3) ..."
-if /usr/bin/xcode-select -p >/dev/null 2>&1; then
-  echo "    Already installed."
-else
-  touch /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
-  label="$(softwareupdate -l 2>/dev/null \
-    | grep -E 'Label: Command Line Tools' \
-    | sed -e 's/^.*Label: //' \
-    | sort -V | tail -n1)"
-  if [ -n "$label" ]; then
-    echo "    Installing: $label"
-    sudo softwareupdate -i "$label" --verbose || true
-  else
-    echo "    Falling back to the GUI installer prompt; complete it, then re-run."
-    xcode-select --install 2>/dev/null || true
-  fi
-  rm -f /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
-  if ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
-    echo "ERROR: Command Line Tools not present yet. Finish the install and re-run." >&2
-    exit 1
-  fi
-fi
-
-echo "==> Handing off to provision ..."
+# provision lists every admin step first and asks for your password once; this adds
+# the Command Line Tools to that list even when the manifest skips them, and
+# provision stops if they are still missing afterwards.
+export MIGRATE_ADMIN_ALSO="command-line-tools"
 exec /bin/bash "$LIB_DIR/provision.sh" "$@"

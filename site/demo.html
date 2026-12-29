@@ -178,7 +178,7 @@
     { id: "dotfiles", title: "Dotfiles", logs: ["Cloning git@github.com:you/dotfiles.git into ~/dotfiles", "Running ./install.sh"] },
     { id: "macos-defaults", title: "macOS system settings", logs: ["Importing defaults: com.apple.dock, com.apple.finder, NSGlobalDomain"] },
     { id: "restore-config", title: "App preferences & config", logs: ["Restoring app preferences (12 plists)", "Restored ~/.config (nvim, starship.toml, gh)"] },
-    { id: "touchid-sudo", title: "TouchID for sudo", logs: ["pam_tid enabled in /etc/pam.d/sudo_local"] }
+    { id: "touchid-sudo", title: "Touch ID for sudo", logs: ["pam_tid enabled in /etc/pam.d/sudo_local"] }
   ];
   var N = STEPS.length, runId = 0, SIM = 40;
   var pad = function (n) { return (n < 10 ? "0" : "") + n; };

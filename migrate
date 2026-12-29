@@ -17,8 +17,11 @@
 #   restore      Restore captured config, keys and repositories.
 #                Start with: restore --plan                                 (NEW Mac)
 #   doctor       Check the new Mac against what was captured: pass/warn/fail. (NEW Mac)
-#   undo         Roll back a restore run (files, preferences, repositories).
-#   bootstrap    Ensure Xcode CLT, then provision                           (bare NEW Mac)
+#   undo         Roll back a restore or admin run (files, preferences,
+#                repositories, system files).
+#   admin        The steps that need your password, listed first, one password,
+#                forgotten at the end. Start with: admin (asks nothing)     (NEW Mac)
+#   bootstrap    Provision, installing Xcode CLT first if needed      (bare NEW Mac)
 #   wizard       Guided GUI setup with swiftDialog                          (either Mac)
 #   version      Print the version
 #   help         Show this help
@@ -74,6 +77,7 @@ case "$cmd" in
   restore)   exec /bin/bash "$MIGRATE_ROOT/lib/restore.sh"   "$@" ;;
   doctor)    exec /bin/bash "$MIGRATE_ROOT/lib/doctor.sh"    "$@" ;;
   undo)      exec /bin/bash "$MIGRATE_ROOT/lib/undo.sh"      "$@" ;;
+  admin)     exec /bin/bash "$MIGRATE_ROOT/lib/admin.sh"     "$@" ;;
   provision) exec /bin/bash "$MIGRATE_ROOT/lib/provision.sh" "$@" ;;
   bootstrap) exec /bin/bash "$MIGRATE_ROOT/lib/bootstrap.sh" "$@" ;;
   wizard)    exec /bin/bash "$MIGRATE_ROOT/lib/wizard.sh"    "$@" ;;

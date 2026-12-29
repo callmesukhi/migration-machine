@@ -1,0 +1,15 @@
+#!/bin/bash
+# Fake MacPorts "port", copied into the test system folder by root-installer.
+# Installed ports are kept in a list next to it.
+db="$(dirname "$0")/../var/installed.txt"
+mkdir -p "$(dirname "$db")"; touch "$db"
+echo "port $*" >> "${FAKE_LOG:-/dev/null}"
+case "$*" in
+  "-q installed") awk '{ print "  " $1 " @1.0_0 (active)" }' "$db" ;;
+  "-v selfupdate") echo "MacPorts base is already the latest version" ;;
+  "-N install "*)
+    shift 2
+    case " ${FAKE_PORT_FAILS:-} " in *" $1 "*) echo "Error: $1 failed" >&2; exit 1 ;; esac
+    echo "$1" >> "$db" ;;
+  *) exit 1 ;;
+esac

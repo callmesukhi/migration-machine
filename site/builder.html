@@ -98,7 +98,7 @@
   <header class="head">
     <p class="eyebrow">Manifest builder</p>
     <h1>Write the packing list.<br>See exactly what it will do.</h1>
-    <p class="lede">Runs entirely in your browser. You get the JSON the engine reads, plus how many steps need sudo or the network.</p>
+    <p class="lede">Runs entirely in your browser. You get the JSON the engine reads, plus how many steps need your password or the network.</p>
   </header>
 
   <div class="studio">
@@ -124,7 +124,7 @@
         <h2>Blast radius</h2>
         <div class="blast">
           <div><b id="b-steps">0</b><span>steps</span></div>
-          <div><b id="b-sudo">0</b><span>need sudo</span></div>
+          <div><b id="b-sudo">0</b><span>need password</span></div>
           <div><b id="b-net">0</b><span>use network</span></div>
           <div><b id="b-time">0m</b><span>est. time</span></div>
         </div>
@@ -156,14 +156,15 @@
 <script>
 (function () {
   var CATALOG = [
-    { id: "xcode-clt", title: "Xcode Command Line Tools", sub: "git and python3, which every later step relies on.", run: "steps/xcode-clt.sh", val: "/usr/bin/xcode-select -p >/dev/null 2>&1", req: true, tags: ["sudo", "net"], t: 240 },
-    { id: "package-manager", title: "Package manager", sub: "Installs Homebrew or MacPorts if it is missing.", run: "steps/package-manager.sh", val: null, req: true, tags: ["sudo", "net"], t: 90 },
+    { id: "xcode-clt", title: "Xcode Command Line Tools", sub: "git and python3, which every later step relies on.", run: "steps/xcode-clt.sh", val: '/bin/bash "$MIGRATE_ROOT/steps/xcode-clt.sh" --check', req: true, tags: ["sudo", "net"], t: 240 },
+    { id: "package-manager", title: "Package manager", sub: "Installs Homebrew or MacPorts if it is missing.", run: "steps/package-manager.sh", val: '/bin/bash "$MIGRATE_ROOT/steps/package-manager.sh" --check', req: true, tags: ["sudo", "net"], t: 90 },
     { id: "secrets", title: "SSH & GPG keys", sub: "Mounts the encrypted bundle; asks for the passphrase once.", run: "steps/secrets.sh", val: '/bin/bash "$MIGRATE_ROOT/steps/secrets.sh" --check', req: false, tags: ["pw"], t: 15 },
     { id: "packages", title: "Packages & apps", sub: "brew bundle from your captured Brewfile.", run: "steps/packages.sh", val: "", req: false, tags: ["net"], t: 600 },
     { id: "dotfiles", title: "Dotfiles", sub: "Clones your repo and runs its installer.", run: "steps/dotfiles.sh", val: "test -e $HOME/.config/dotfiles", req: false, tags: ["net"], t: 20 },
     { id: "macos-defaults", title: "macOS system settings", sub: "Re-applies captured defaults (Dock, Finder, keyboard).", run: "steps/macos-defaults.sh", val: "", req: false, tags: [], t: 10 },
     { id: "restore-config", title: "App preferences & config", sub: "Imports plists, editor settings and ~/.config.", run: "steps/restore-config.sh", val: "", req: false, tags: [], t: 30 },
-    { id: "touchid-sudo", title: "TouchID for sudo", sub: "Adds pam_tid to /etc/pam.d/sudo_local.", run: "steps/touchid-sudo.sh", val: "grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null", req: false, tags: ["sudo"], t: 5 },
+    { id: "touchid-sudo", title: "Touch ID for sudo", sub: "Adds pam_tid to /etc/pam.d/sudo_local, backed up first.", run: "steps/touchid-sudo.sh", val: '/bin/bash "$MIGRATE_ROOT/steps/touchid-sudo.sh" --check', req: false, tags: ["sudo"], t: 5 },
+    { id: "hosts", title: "/etc/hosts entries", sub: "The old Mac's own host names, checked and backed up first.", run: "steps/hosts.sh", val: '/bin/bash "$MIGRATE_ROOT/steps/hosts.sh" --check', req: false, tags: ["sudo"], t: 5 },
     { id: "toolchains", title: "Language toolchains", sub: "Reinstalls node, python and ruby versions and global tools.", run: "steps/toolchains.sh", val: "", req: false, tags: ["net"], t: 120 }
   ];
   var state = { pm: "brew", name: "local-mymac", repo: "git@github.com:you/dotfiles.git", pkg: "", data: "~/Sync/migration",
@@ -171,15 +172,15 @@
   CATALOG.forEach(function (s) { state.on[s.id] = true; });
   var byId = {}; CATALOG.forEach(function (s) { byId[s.id] = s; });
   var $ = function (id) { return document.getElementById(id); };
-  var TAGNAME = { sudo: "sudo", net: "network", pw: "passphrase" };
+  var TAGNAME = { sudo: "password", net: "network", pw: "passphrase" };
   var LINT_ICON = { warn: "warning", good: "check", info: "info" };
   var CARET = '<svg class="i%C" aria-hidden="true"><use href="icons.svg#caret-down"/></svg>';
 
   function pmTitle() { return state.pm === "brew" ? "Homebrew" : "MacPorts"; }
-  function pmVal() {
-    return state.pm === "brew"
-      ? "command -v brew >/dev/null 2>&1 || [ -x /opt/homebrew/bin/brew ] || [ -x /usr/local/bin/brew ]"
-      : "[ -x /opt/local/bin/port ]";
+  // MacPorts installs ports as root, so with MacPorts the packages step needs the password too.
+  function tagsOf(id) {
+    var t = byId[id].tags;
+    return id === "packages" && state.pm === "port" ? ["sudo"].concat(t) : t;
   }
   function effective() {
     return state.order.filter(function (id) {
@@ -197,7 +198,7 @@
       var title = id === "package-manager" ? pmTitle() : s.title;
       var row = document.createElement("div");
       row.className = "step" + (on ? "" : " off");
-      var tags = (s.req ? '<span class="tag req">required</span>' : "") + s.tags.map(function (t) { return '<span class="tag ' + t + '">' + TAGNAME[t] + "</span>"; }).join("");
+      var tags = (s.req ? '<span class="tag req">required</span>' : "") + tagsOf(id).map(function (t) { return '<span class="tag ' + t + '">' + TAGNAME[t] + "</span>"; }).join("");
       row.innerHTML =
         '<button class="sw" role="switch" aria-checked="' + on + '" aria-label="Include ' + title + '"' + (s.req ? " disabled" : "") + ' data-id="' + id + '"></button>' +
         '<div><div class="st-title">' + title + '</div><div class="st-sub">' + s.sub + '</div>' +
@@ -218,7 +219,7 @@
       config: cfg,
       steps: effective().map(function (id) {
         var s = byId[id];
-        return { id: id, title: id === "package-manager" ? pmTitle() : s.title, subtitle: s.sub, run: s.run, validation: id === "package-manager" ? pmVal() : (s.val || ""), required: s.req };
+        return { id: id, title: id === "package-manager" ? pmTitle() : s.title, subtitle: s.sub, run: s.run, validation: s.val || "", required: s.req };
       })
     };
   }
@@ -262,16 +263,15 @@
     $("count").textContent = ids.length + " of " + CATALOG.length + " active";
 
     var sudo = 0, net = 0, secs = 0;
-    ids.forEach(function (id) { var s = byId[id]; if (s.tags.indexOf("sudo") > -1) sudo++; if (s.tags.indexOf("net") > -1) net++; secs += s.t; });
+    ids.forEach(function (id) { var t = tagsOf(id); if (t.indexOf("sudo") > -1) sudo++; if (t.indexOf("net") > -1) net++; secs += byId[id].t; });
     $("b-steps").textContent = ids.length; $("b-sudo").textContent = sudo; $("b-net").textContent = net;
     $("b-time").textContent = (secs >= 3600 ? (secs / 3600).toFixed(1) + "h" : Math.max(1, Math.round(secs / 60)) + "m");
 
     var L = [];
     if (state.on.dotfiles && !state.repo.trim()) L.push(["warn", "Dotfiles is on but no repo is set.", "The step is dropped from the manifest, same as the guided wizard."]);
-    if (state.pm === "port" && !state.pkg.trim()) L.push(["warn", "MacPorts needs an installer URL.", "On a fresh Mac the package-manager step stops without <code>macportsPkgUrl</code>."]);
+    if (state.pm === "port" && !state.pkg.trim()) L.push(["warn", "MacPorts needs an installer URL.", "Without <code>macportsPkgUrl</code>, provision on a fresh Mac stops before any step and changes nothing."]);
     if (ids.indexOf("secrets") > -1) L.push(["info", "Run from Terminal, not a pure GUI launch.", "Secrets restore prompts for the bundle passphrase; the GUI never collects it."]);
-    if (sudo) L.push(["info", sudo + " step" + (sudo > 1 ? "s" : "") + " will ask for sudo.", "Enable TouchID-for-sudo early to approve them with a fingerprint."]);
-    if (ids.indexOf("touchid-sudo") > -1 && ids.indexOf("package-manager") > ids.indexOf("touchid-sudo")) L.push(["warn", "TouchID for sudo runs before the package manager.", "Harmless, but you lose the fingerprint prompt for the earlier sudo steps."]);
+    if (sudo) L.push(["info", sudo + " step" + (sudo > 1 ? "s need" : " needs") + " your password.", "They run first, together: you see what each will change, type your password once, and it is forgotten when they finish. <code>--no-admin</code> skips them."]);
     L.push(["good", "Always dry-run first.", "<code>--dry-run</code> prints what would run and changes nothing."]);
     $("lint").innerHTML = L.map(function (x) { return '<li class="' + x[0] + '"><svg class="i ic" aria-hidden="true"><use href="icons.svg#' + LINT_ICON[x[0]] + '"/></svg><span><b>' + x[1] + "</b> " + x[2] + "</span></li>"; }).join("");
   }

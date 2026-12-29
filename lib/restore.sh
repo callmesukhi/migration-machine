@@ -434,9 +434,10 @@ phase_brew() {
 
   confirm "Install Homebrew (if missing) and everything in the Brewfile ($entries entries)?" || { log "Skipped."; return 0; }
   if ! has_cmd brew; then
-    log "  Installing Homebrew (official installer)..."
-    if ! NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; then
-      fail "Homebrew could not be installed. Install it from https://brew.sh and run: migrate restore --only brew"
+    # Homebrew's installer needs your password: admin.sh lists it, asks once, and
+    # forgets the password again when it is done.
+    if ! /bin/bash "$LIB_DIR/admin.sh" --step homebrew; then
+      fail "Homebrew could not be installed. Run: migrate admin homebrew, then: migrate restore --only brew"
       return 1
     fi
     brew_env

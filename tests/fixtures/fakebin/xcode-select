@@ -1,0 +1,7 @@
+#!/bin/bash
+# Fake xcode-select: never opens Apple's window.
+echo "xcode-select $*" >> "${FAKE_LOG:-/dev/null}"
+case "$1" in
+  -p) d="${MIGRATE_TEST_SYSTEM_ROOT:-/nonexistent}/Library/Developer/CommandLineTools"; [ -d "$d" ] && { echo "$d"; exit 0; }; exit 2 ;;
+  *) exit 0 ;;
+esac

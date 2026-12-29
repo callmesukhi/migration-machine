@@ -6,9 +6,38 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Your password, once. The steps that need admin rights (Command Line Tools,
+  Homebrew or MacPorts and its ports, Touch ID for sudo, `/etc/hosts` entries)
+  now run first, together, through one file, `lib/admin.sh`, the only part of
+  the tool that runs anything as root. You see what each will change, then type
+  your password one time. It is forgotten when they finish (`sudo -k`), even on
+  failure or Ctrl-C, so the rest of the run, your dotfiles installer and
+  Brewfile included, never runs with admin rights. Nothing saves the password.
+- `migrate admin` lists those steps and which are done, `migrate admin --plan`
+  shows what would run as root, and `migrate admin STEP...` runs them on their
+  own. `provision --no-admin` skips them.
+- The old Mac's own `/etc/hosts` entries move too. Capture writes them to
+  `manifest/hosts.txt` (the macOS defaults are left out), a new optional `hosts`
+  step adds them in a marked block, and `doctor` reports any still missing.
+- System files the admin steps change (`/etc/hosts`, `/etc/pam.d`) are backed
+  up first, and `migrate undo` puts them back. A file changed again since is
+  kept unless you pass `--force`.
+
 ### Changed
 - The one-line installer and the Homebrew formula install v0.3.0, so a fresh
   install carries your git repositories when you move to a new Mac.
+- The MacPorts and swiftDialog installers are downloaded and checked before you
+  are asked for the password, and run only if Apple confirms who signed them
+  (the MacPorts project, swiftDialog's developer) and that they are notarized.
+  The guided setup used to install swiftDialog with `sudo installer` without
+  checking who signed the package.
+- A `provision` with a required step that cannot be done (for example MacPorts
+  with no `macportsPkgUrl`) now stops before changing anything, and `--dry-run`
+  says so and exits 3.
+- The shipped manifests check the Command Line Tools, the package manager and
+  Touch ID for sudo with each step's own `--check`, and the manifest builder
+  writes the same.
 
 ## [0.3.0] - 2026-12-29
 

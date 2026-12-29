@@ -53,8 +53,9 @@ What is tested, on every push and pull request, on Linux and on real macOS (Appl
 - `tests/run.sh`: the engine's control flow (manifest parsing, validation skip/confirm, dry-run, `--only`, optional vs. required failure, abort), the manifest safety checks (step scripts can't escape the install folder, bad config keys are rejected, manifests from outside the install or data folder need `--trust`), the installer's checksum verification, and that the `osascript` JSON parser used on a bare Mac gives the same result as the `python3` one.
 - `link/` (`go test -race ./...`): the transfer helper behind `migrate send` and `receive`. Pairing codes, a middleman relaying the pairing, tampered and replayed records, a dropped connection resuming where it stopped, a file changed mid-send, and the receiver refusing anything that does not match the capture.
 - `tests/lifecycle.sh`: the whole data path in throwaway home folders. Capture, restore, `verify`, `audit`, `doctor` and `undo`, including the failure cases (Homebrew dropping a flag, a wrong passphrase, a tampered or half-synced data folder, Ctrl-C at the passphrase prompt, a file edited after restore, and two "Macs" sending a capture to each other over localhost, with right and wrong codes). On macOS it uses the real `hdiutil` to encrypt, mount and open the secrets bundle. Homebrew, `defaults`, `code`, `pyenv` and `crontab` are fakes, so the suite can never touch your real Mac's packages or preferences.
+- The admin steps (the ones that need your password) run in the same suite against a fake system folder, with a fake `sudo` that refuses any file outside the sandbox: one password per batch and forgotten afterwards, an installer package with the wrong signer refused before the password is asked, backups of `/etc/hosts` and `/etc/pam.d`, and `migrate undo` putting them back byte for byte. `tests/run.sh` also fails if any file other than `lib/admin.sh` calls `sudo`.
 
-What is NOT yet verified: a real package install, the Xcode CLT install, MacPorts, the `pam_tid` sudo edit and the swiftDialog UI have not been exercised end to end. `tests/e2e-macos.sh` runs capture, verify, restore, doctor and undo with the real Homebrew and `defaults` on macOS CI runners (`.github/workflows/e2e.yml`); it is new, so treat a green run as a first data point, not a guarantee. Always run `migrate restore --plan` or `--dry-run` first, and treat your first real run as a rehearsal on a spare Mac or VM.
+What is NOT yet verified: a real package install, the Xcode CLT install, MacPorts, the `pam_tid` sudo edit, the `/etc/hosts` edit and the swiftDialog UI have not been exercised end to end with a real `sudo`. `tests/e2e-macos.sh` runs capture, verify, restore, doctor and undo with the real Homebrew and `defaults` on macOS CI runners (`.github/workflows/e2e.yml`); it is new, so treat a green run as a first data point, not a guarantee. Always run `migrate restore --plan` or `--dry-run` first, and treat your first real run as a rehearsal on a spare Mac or VM.
 
 Tested on (verified end to end):
 
@@ -73,7 +74,8 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 - **Restores** without destroying anything: `--plan` shows every file it would add or change, an overwritten file is backed up on the new Mac first, and identical files are left alone.
 - **Checks the result** with `doctor` instead of trusting that "it finished" means "it works".
 - **Undoes** a restore from its journal (`migrate undo`).
-- Provisions a fresh Mac: Xcode Command Line Tools, a package manager (Homebrew or MacPorts), your packages, your dotfiles repo, macOS settings, captured app config, and TouchID-for-sudo; each step runs only if it is not already satisfied, with progress in swiftDialog when a GUI session exists and a clean CLI list otherwise.
+- Provisions a fresh Mac: Xcode Command Line Tools, a package manager (Homebrew or MacPorts), your packages, your dotfiles repo, macOS settings, captured app config, Touch ID for sudo and the old Mac's own `/etc/hosts` entries; each step runs only if it is not already satisfied, with progress in swiftDialog when a GUI session exists and a clean CLI list otherwise.
+- **Asks for your password once, and forgets it.** The steps that need admin rights run first, together: they are listed, installer packages are checked, then you type your password one time. When they finish the password is forgotten (`sudo -k`). A system file is backed up before it changes, and `migrate undo` puts it back.
 
 ## A safe migration, start to finish
 
@@ -175,12 +177,16 @@ migrate [--data DIR] restore [--yes]          restore captured config (backs up 
 migrate [--data DIR] restore --only PHASE     one phase: brew dotfiles config editors apps macos
                                               browser fonts extras toolchains secrets repos
 migrate [--data DIR] doctor [--online]        NEW Mac: compare this machine with the capture
-migrate undo [--list|--dry-run|--all|--force] roll a restore back from its journal
+migrate undo [--list|--dry-run|--all|--force] roll a restore or admin run back from its journal
 migrate [--data DIR] provision -m MANIFEST    provision from a manifest (NEW Mac)
 migrate [--data DIR] provision --list         list available manifests
 migrate [--data DIR] provision -m M --dry-run preview, change nothing
 migrate [--data DIR] provision -m M --only ID run a single step
+migrate [--data DIR] provision -m M --no-admin skip the steps that need your password
 migrate [--data DIR] bootstrap -m MANIFEST    ensure Xcode CLT, then provision
+migrate [--data DIR] admin                    the steps that need your password, and which are done
+migrate [--data DIR] admin --plan STEP...     what would run as root; changes nothing, asks nothing
+migrate [--data DIR] admin STEP...            do them: one password, forgotten at the end
 MIGRATE_UI=cli|gui|auto                       force the progress UI (default auto)
 ```
 
@@ -199,14 +205,19 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 - `migrate send` encrypts everything it sends, and only to the Mac whose code you typed. Someone on the same network cannot read the data or swap it, and a Mac that did not pair cannot join. The new Mac re-checks every file against the old Mac's fingerprint before it keeps anything. Details and limits: [docs/TRANSFER.md](docs/TRANSFER.md).
 - Repository work travels only inside the encrypted bundle, `.git/config` included, so a token in a remote URL stays encrypted. The plaintext list of repositories (`manifest/repos.tsv`) shows each remote without a user name or password.
 - If you host the bundle anywhere fetchable, treat that URL as sensitive and expire it after use.
-- Run from a Terminal: secrets restore prompts for the passphrase and several steps use `sudo`. The GUI shows progress but does not collect the passphrase.
+- Run from a Terminal: secrets restore prompts for the passphrase and the admin steps ask for your password. The GUI shows progress but collects neither.
+- Only one file, `lib/admin.sh`, runs anything as root, and only from a fixed list (Command Line Tools, Homebrew, MacPorts and its ports, Touch ID for sudo, `/etc/hosts` entries, swiftDialog). A manifest or the data folder cannot add to that list: the data folder only supplies values, and each one is checked (a port name, a host name, an IP address) before use.
+- Your password is asked once per run, after the list of what it is for, and forgotten when those steps end, even on failure or Ctrl-C. Nothing saves it and no background service keeps it. `provision` also makes `sudo` forget a password it remembered from before, so the rest of the run (dotfiles installer, Brewfile, manifest checks) never runs with admin rights.
+- The MacPorts and swiftDialog installers are downloaded and checked before you are asked for the password: they run only if Apple confirms who signed them (the MacPorts project, swiftDialog's developer) and that they are notarized. Homebrew comes from its official installer over HTTPS.
+- Known exceptions: Homebrew's installer and MacPorts' `port` call `sudo` themselves, using the password from that same batch. `brew bundle` may ask for your password on its own for a cask that installs a `.pkg`; that prompt is Homebrew's.
 - A new capture replaces `payload/` and `manifest/` as a whole, so a file from an earlier capture is never sent or restored by mistake.
 
 ## What it does not do
 
 - Re-grant app permissions (Full Disk Access, Accessibility, Screen Recording), app sign-ins, license keys and Keychain. See [docs/RUNBOOK.md](docs/RUNBOOK.md) for the manual checklist.
 - Move your data (Documents, Photos) or databases and Docker volumes. Repositories move, but not their git-ignored build output and caches (`node_modules`, `.venv`, `dist`: rebuild them), the uncommitted changes inside linked worktrees and submodules (or a submodule's unpushed commits), bare repositories, or the Git LFS file contents their remote already has (`git lfs pull` fetches them again; contents only the old Mac has do travel). `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
-- Undo what it installed through other tools: `migrate undo` reverses files and preferences, but not Homebrew packages, editor extensions or language versions.
+- Undo what it installed: `migrate undo` reverses files, preferences and the system files the admin steps changed (`/etc/hosts`, `/etc/pam.d`), but not Homebrew packages, editor extensions, language versions, or the Command Line Tools, Homebrew, MacPorts and swiftDialog themselves.
+- Grant Full Disk Access or other privacy permissions. Apple allows only you to do that, in System Settings.
 
 ## Credit
 
