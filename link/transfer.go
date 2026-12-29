@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -311,7 +312,8 @@ type stage struct {
 	dir      string
 	root     *os.Root
 	fp       string
-	verified map[string]string // path -> sha256 of files checked by this process
+	verified map[string]string    // path -> sha256 of files checked by this process
+	prefix   map[string]hash.Hash // path -> hash of the part already here, for parts being continued
 }
 
 type stageState struct {
@@ -348,7 +350,7 @@ func openStage(target string) (*stage, error) {
 	if err != nil {
 		return nil, refusef("cannot open %s: %v", dir, err)
 	}
-	s := &stage{target: target, dir: dir, root: root, verified: map[string]string{}}
+	s := &stage{target: target, dir: dir, root: root, verified: map[string]string{}, prefix: map[string]hash.Hash{}}
 	for _, d := range []string{"tree", "parts"} {
 		if err := root.MkdirAll(d, 0o700); err != nil {
 			return nil, refusef("cannot prepare %s: %v", dir, err)
@@ -391,6 +393,15 @@ func partName(p string) string {
 }
 
 func treePath(p string) string { return "tree/" + p }
+
+// hashPrefix hashes the first n bytes of a part that is being continued.
+var hashPrefix = func(r io.Reader, n int64) (hash.Hash, error) {
+	h := sha256.New()
+	if got, err := io.CopyN(h, r, n); err != nil || got != n {
+		return nil, fmt.Errorf("could not read the first %d bytes", n)
+	}
+	return h, nil
+}
 
 func (s *stage) hashFile(p string) (string, int64, error) {
 	f, err := s.root.Open(p)
@@ -448,8 +459,11 @@ func (s *stage) prune(entries []entry) error {
 	})
 }
 
-// prepare works out which files still have to come, and from which offset.
+// prepare works out which files still have to come, and from which offset. It also
+// rereads what is already here (kept files and the start of parts), because the old
+// Mac allows a long wait for this answer but only idleTimeout once it is sending.
 func (s *stage) prepare(entries []entry, fp string) ([]needItem, int64, error) {
+	clear(s.prefix)
 	if s.fp != fp {
 		// Parts of another capture cannot be continued.
 		if err := s.root.RemoveAll("parts"); err != nil {
@@ -492,14 +506,89 @@ func (s *stage) prepare(entries []entry, fp string) ([]needItem, int64, error) {
 		if fi, err := s.root.Lstat(pn); err == nil {
 			if fi.Mode().IsRegular() && fi.Size() <= e.Size {
 				off = fi.Size()
-			} else if err := s.root.RemoveAll(pn); err != nil {
-				return nil, 0, err
+			}
+			if off > 0 {
+				if h, err := s.hashPart(pn, off); err == nil {
+					s.prefix[e.Path] = h
+				} else {
+					off = 0
+				}
+			}
+			if off == 0 {
+				if err := s.root.RemoveAll(pn); err != nil {
+					return nil, 0, err
+				}
 			}
 		}
 		need = append(need, needItem{I: i, Off: off})
 		bytes += e.Size - off
 	}
 	return need, bytes, nil
+}
+
+func sameFile(a, b string) error {
+	return fatalf("%s and %s would be the same file on this Mac: its disk treats the two names as one (it does not tell upper and lower case apart). Rename one of them on the old Mac, then capture and send again", a, b)
+}
+
+// ignoresCase tells whether the disk under the staging folder treats names that
+// differ only in upper and lower case as one, as macOS does unless told otherwise.
+func (s *stage) ignoresCase() bool {
+	const probe = "case-probe"
+	_ = s.root.Remove(probe)
+	if err := s.root.WriteFile(probe, nil, 0o600); err != nil {
+		return false
+	}
+	defer s.root.Remove(probe)
+	_, err := s.root.Lstat(strings.ToUpper(probe))
+	return err == nil
+}
+
+// checkNames refuses, before anything is sent, a list holding two names that only
+// differ in case when this disk cannot keep them apart: a case-sensitive old Mac can
+// have both payload/Foo and payload/foo, and here one would replace the other.
+func (s *stage) checkNames(entries []entry) error {
+	if !s.ignoresCase() {
+		return nil
+	}
+	seen := make(map[string]string, len(entries))
+	for _, e := range entries {
+		k := strings.ToLower(e.Path)
+		if other, dup := seen[k]; dup {
+			return sameFile(other, e.Path)
+		}
+		seen[k] = e.Path
+	}
+	return nil
+}
+
+// checkDistinct makes sure no two listed names lead to the same file in tree/, for
+// any reason this disk may treat names as equal, before the folder is put in place.
+func (s *stage) checkDistinct(entries []entry) error {
+	seen := make(map[[2]uint64]int, len(entries))
+	for i, e := range entries {
+		fi, err := s.root.Lstat(treePath(e.Path))
+		if err != nil {
+			continue
+		}
+		id, ok := fileID(fi)
+		if !ok {
+			return nil
+		}
+		if j, dup := seen[id]; dup {
+			return sameFile(entries[j].Path, e.Path)
+		}
+		seen[id] = i
+	}
+	return nil
+}
+
+func (s *stage) hashPart(pn string, n int64) (hash.Hash, error) {
+	f, err := s.root.Open(pn)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return hashPrefix(f, n)
 }
 
 // receiveFile writes one file's data into its part, checks its SHA-256 and moves it
@@ -516,12 +605,18 @@ func (s *stage) receiveFile(ch *channel, e entry, off int64, prog *progress) err
 			f.Close()
 		}
 	}()
+	h := sha256.New()
+	if off > 0 {
+		if h = s.prefix[e.Path]; h == nil {
+			return fatalf("could not continue %s; run receive again", e.Path)
+		}
+		delete(s.prefix, e.Path)
+	}
 	if err := f.Truncate(off); err != nil {
 		return fatalf("could not write %s: %v", e.Path, err)
 	}
-	h := sha256.New()
-	if n, err := io.CopyN(h, f, off); err != nil || n != off {
-		return fatalf("could not continue %s; run receive again", e.Path)
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return fatalf("could not write %s: %v", e.Path, err)
 	}
 	left := e.Size - off
 	for {
@@ -556,6 +651,10 @@ func (s *stage) receiveFile(ch *channel, e entry, off int64, prog *progress) err
 			if err := s.root.MkdirAll(path.Dir(tp), 0o700); err != nil {
 				return fatalf("could not place %s: %v", e.Path, err)
 			}
+			// Nothing is at tp unless another listed name leads there too.
+			if _, err := s.root.Lstat(tp); err == nil {
+				return fatalf("%s would replace another file that arrived, because this Mac's disk treats the two names as one (it does not tell upper and lower case apart). Rename one of them on the old Mac, then capture and send again", e.Path)
+			}
 			if err := s.root.Rename(pn, tp); err != nil {
 				return fatalf("could not place %s: %v", e.Path, err)
 			}
@@ -582,10 +681,6 @@ func (s *stage) finish(entries []entry, fp string) error {
 			}
 			dirs = append(dirs, e)
 		case "f":
-			fi, err := s.root.Lstat(tp)
-			if err != nil || !fi.Mode().IsRegular() || fi.Size() != e.Size || s.verified[e.Path] != e.SHA256 {
-				return fatalf("%s is missing after the transfer; run it again", e.Path)
-			}
 			files = append(files, e)
 		case "l":
 			if fi, err := s.root.Lstat(tp); err == nil {
@@ -601,6 +696,15 @@ func (s *stage) finish(entries []entry, fp string) error {
 			if err := s.root.Symlink(e.Target, tp); err != nil {
 				return fatalf("could not create the link %s: %v", e.Path, err)
 			}
+		}
+	}
+	if err := s.checkDistinct(entries); err != nil {
+		return err
+	}
+	for _, e := range files {
+		fi, err := s.root.Lstat(treePath(e.Path))
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() != e.Size || s.verified[e.Path] != e.SHA256 {
+			return fatalf("%s is missing after the transfer; run it again", e.Path)
 		}
 	}
 	if sum, _, err := s.hashFile(treePath(sumsName)); err != nil || sum != fp {
@@ -838,6 +942,9 @@ func runReceive(ch *channel, s *stage, u *ui) (*resultMsg, error) {
 	}
 	if !isHex64(end.Fingerprint) {
 		return nil, fatalf("the old Mac sent a malformed fingerprint")
+	}
+	if err := s.checkNames(entries); err != nil {
+		return nil, err
 	}
 	files := 0
 	var total int64

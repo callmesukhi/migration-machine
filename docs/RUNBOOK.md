@@ -132,6 +132,7 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - `send` or `receive` says Go is needed: a `git clone` builds the helper on first use, which needs Go 1.25 or newer (`brew install go`). A release download already includes it.
 - The new Mac says it needs more free space: it checks before writing anything. Free some space and run both commands again.
 - `send` says a file changed after it was listed or while it was being sent: something wrote into the data folder during the transfer. Close whatever did and run `send` again.
+- `receive` says two names would be the same file on this Mac: the old Mac's disk is case-sensitive and holds two names that differ only in upper and lower case (`Foo` and `foo`), and the new Mac's disk keeps only one. Nothing was overwritten. Rename or remove one of them on the old Mac, then capture and send again.
 - `send` exits 3 and says the new Mac did not confirm: everything was sent, but the last message was lost. Look at the new Mac: if it says `Done` and went on to check the folder, the move worked. To be sure, run `./migrate verify --fingerprint <the fingerprint send printed>` there.
 - `defaults import` failed for an app: install the app first, then `./migrate restore --only apps`.
 - An app ignored its restored prefs: it was running during import and overwrote them on quit. Quit it and restore again.

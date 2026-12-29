@@ -6,14 +6,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -591,6 +594,214 @@ func TestReceiverRejectsDataThatDoesNotMatch(t *testing.T) {
 	}
 	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
 		t.Error("the data folder was created")
+	}
+}
+
+// fakeSender plays the old Mac against runReceive: it lists entries, sends whatever
+// is asked for (with the same timeouts as runSend) and waits for the result.
+func fakeSender(ca *channel, entries []entry, data map[string][]byte, fp string) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		done <- func() error {
+			ca.idle = idleTimeout
+			if err := ca.sendJSON(msgList, listMsg{Entries: entries}); err != nil {
+				return err
+			}
+			if err := ca.sendJSON(msgListEnd, listEnd{Fingerprint: fp, Entries: len(entries)}); err != nil {
+				return err
+			}
+			ca.idle = 30 * time.Minute
+			var need []needItem
+			for {
+				t, body, err := ca.recv()
+				if err != nil {
+					return err
+				}
+				if t == msgNeedEnd {
+					break
+				}
+				var nm needMsg
+				if t != msgNeed || json.Unmarshal(body, &nm) != nil {
+					return fmt.Errorf("unexpected %q", t)
+				}
+				need = append(need, nm.Need...)
+			}
+			ca.idle = idleTimeout
+			for _, n := range need {
+				if err := ca.sendJSON(msgFile, fileMsg{I: n.I, Off: n.Off}); err != nil {
+					return err
+				}
+				if err := ca.send(msgData, data[entries[n.I].Path][n.Off:]); err != nil {
+					return err
+				}
+				if err := ca.send(msgFileEnd, nil); err != nil {
+					return err
+				}
+			}
+			if err := ca.send(msgDone, nil); err != nil {
+				return err
+			}
+			return ca.expect(msgResult, nil)
+		}()
+	}()
+	return done
+}
+
+// smallFolder lists a minimal data folder holding files, and the fingerprint of it.
+func smallFolder(files map[string][]byte) ([]entry, map[string][]byte, string) {
+	sums := []byte("sums\n")
+	fpSum := sha256.Sum256(sums)
+	fp := hex.EncodeToString(fpSum[:])
+	data := map[string][]byte{sumsName: sums}
+	entries := []entry{{Path: "payload", Type: "d", Mode: 0o700}, {Path: "manifest", Type: "d", Mode: 0o700}}
+	names := make([]string, 0, len(files))
+	for p := range files {
+		names = append(names, p)
+	}
+	sort.Strings(names)
+	for _, p := range names {
+		sum := sha256.Sum256(files[p])
+		entries = append(entries, entry{Path: p, Type: "f", Mode: 0o600, Size: int64(len(files[p])), SHA256: hex.EncodeToString(sum[:])})
+		data[p] = files[p]
+	}
+	entries = append(entries, entry{Path: sumsName, Type: "f", Mode: 0o600, Size: int64(len(sums)), SHA256: fp})
+	return entries, data, fp
+}
+
+// Continuing a file first rereads the part that already arrived. That must happen
+// while the old Mac waits for the list of what is needed (it allows a long wait
+// there), not once it is sending, where it gives up after idleTimeout.
+func TestContinuingAFileDoesNotStallTheSender(t *testing.T) {
+	savedIdle, savedHash := idleTimeout, hashPrefix
+	idleTimeout = 300 * time.Millisecond
+	hashPrefix = func(r io.Reader, n int64) (hash.Hash, error) {
+		time.Sleep(time.Second) // a big file on a slow disk
+		return savedHash(r, n)
+	}
+	t.Cleanup(func() { idleTimeout, hashPrefix = savedIdle, savedHash })
+
+	body := []byte("the half that arrived|and the half that did not\n")
+	entries, data, fp := smallFolder(map[string][]byte{"payload/f": body})
+	dst := filepath.Join(t.TempDir(), "migration-data")
+	st, err := openStage(dst)
+	must(t, err)
+	t.Cleanup(func() { unlock(incomingDir(dst)) })
+	st.fp = fp
+	must(t, st.writeState())
+	must(t, os.WriteFile(filepath.Join(incomingDir(dst), partName("payload/f")), body[:21], 0o600))
+
+	ca, cb := channels(t)
+	sent := fakeSender(ca, entries, data, fp)
+	if _, err := runReceive(cb, st, newUI(strings.NewReader(""), io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatalf("the old Mac gave up while the new Mac reread what it had: %v", err)
+	}
+	t.Cleanup(func() { unlock(dst) })
+	if got, err := os.ReadFile(filepath.Join(dst, "payload/f")); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("the continued file is wrong: %q %v", got, err)
+	}
+}
+
+// caseBlind reports whether dir's disk treats "a" and "A" as one name (macOS default).
+func caseBlind(t *testing.T, dir string) bool {
+	t.Helper()
+	must(t, os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600))
+	_, err := os.Lstat(filepath.Join(dir, "PROBE"))
+	must(t, os.Remove(filepath.Join(dir, "probe")))
+	return err == nil
+}
+
+// A case-sensitive old Mac can hold payload/Foo and payload/foo; a new Mac that does
+// not tell case apart would keep only one. That is refused before anything is sent.
+func TestReceiverRefusesNamesThisDiskTreatsAsOne(t *testing.T) {
+	tmp := t.TempDir()
+	if !caseBlind(t, tmp) {
+		t.Skip("this disk tells upper and lower case apart")
+	}
+	entries, data, fp := smallFolder(map[string][]byte{"payload/Foo": []byte("upper\n"), "payload/foo": []byte("lower\n")})
+	dst := filepath.Join(tmp, "migration-data")
+	st, err := openStage(dst)
+	must(t, err)
+	t.Cleanup(func() { unlock(incomingDir(dst)) })
+	ca, cb := channels(t)
+	fakeSender(ca, entries, data, fp)
+	_, err = runReceive(cb, st, newUI(strings.NewReader(""), io.Discard))
+	if err == nil || !isFatal(err) || !strings.Contains(err.Error(), "payload/Foo and payload/foo would be the same file") {
+		t.Fatalf("names that collide here were not refused: %v", err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the data folder was put in place")
+	}
+	if ents, _ := os.ReadDir(filepath.Join(incomingDir(dst), "parts")); len(ents) != 0 {
+		t.Error("something was received before the names were checked")
+	}
+}
+
+// Whatever the reason two listed names end up as one file here, the folder is not
+// put in place with one of them missing.
+func TestFinishRefusesTwoNamesForOneFile(t *testing.T) {
+	tmp := t.TempDir()
+	if !caseBlind(t, tmp) {
+		t.Skip("this disk tells upper and lower case apart")
+	}
+	entries, data, fp := smallFolder(map[string][]byte{"payload/Foo": []byte("upper\n"), "payload/foo": []byte("lower\n")})
+	dst := filepath.Join(tmp, "migration-data")
+	st, err := openStage(dst)
+	must(t, err)
+	t.Cleanup(func() { unlock(incomingDir(dst)) })
+	tree := filepath.Join(incomingDir(dst), "tree")
+	must(t, os.MkdirAll(filepath.Join(tree, "payload"), 0o700))
+	must(t, os.WriteFile(filepath.Join(tree, "payload/foo"), data["payload/foo"], 0o600))
+	must(t, os.WriteFile(filepath.Join(tree, sumsName), data[sumsName], 0o600))
+	for _, e := range entries {
+		if e.Type == "f" {
+			st.verified[e.Path] = e.SHA256
+		}
+	}
+	err = st.finish(entries, fp)
+	if err == nil || !strings.Contains(err.Error(), "would be the same file") {
+		t.Fatalf("two names for one file were accepted: %v", err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the data folder was put in place")
+	}
+}
+
+// A file never replaces another that already arrived under a name this disk treats
+// as the same.
+func TestReceiveFileDoesNotReplaceAnotherName(t *testing.T) {
+	tmp := t.TempDir()
+	if !caseBlind(t, tmp) {
+		t.Skip("this disk tells upper and lower case apart")
+	}
+	entries, data, _ := smallFolder(map[string][]byte{"payload/Foo": []byte("upper\n"), "payload/foo": []byte("lower\n")})
+	dst := filepath.Join(tmp, "migration-data")
+	st, err := openStage(dst)
+	must(t, err)
+	t.Cleanup(func() { unlock(incomingDir(dst)) })
+	first := filepath.Join(incomingDir(dst), "tree", "payload", "Foo")
+	must(t, os.MkdirAll(filepath.Dir(first), 0o700))
+	must(t, os.WriteFile(first, data["payload/Foo"], 0o600))
+	var foo entry
+	for _, e := range entries {
+		if e.Path == "payload/foo" {
+			foo = e
+		}
+	}
+	ca, cb := channels(t)
+	go func() {
+		_ = ca.send(msgData, data["payload/foo"])
+		_ = ca.send(msgFileEnd, nil)
+	}()
+	u := newUI(strings.NewReader(""), io.Discard)
+	err = st.receiveFile(cb, foo, 0, newProgress(u, "Received", 0))
+	if err == nil || !strings.Contains(err.Error(), "would replace another file") {
+		t.Fatalf("a file replaced another name: %v", err)
+	}
+	if b, _ := os.ReadFile(first); !bytes.Equal(b, data["payload/Foo"]) {
+		t.Errorf("the file that arrived first was replaced: %q", b)
 	}
 }
 
