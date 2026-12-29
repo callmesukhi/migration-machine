@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- The one-line installer and the Homebrew formula install v0.2.1 from its
+  release asset, which includes the prebuilt transfer helper (`bin/mm-link`),
+  so `migrate send` and `receive` work without Go.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed
