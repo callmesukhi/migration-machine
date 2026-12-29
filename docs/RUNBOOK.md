@@ -75,6 +75,8 @@ To know what a remote lacks, capture asks it what it has now (a fetch into a tem
 
 A repository in the middle of a merge, rebase, cherry-pick, revert or bisect is not carried: git keeps that in files a new clone does not have, so on the new Mac a merge would lose its second parent. Capture names it and says how to finish or stop it; do that, then run capture again.
 
+A repository whose git folder is kept apart (`git init --separate-git-dir`, so its `.git` is a file) is carried like any other, and comes back with that folder inside it, as `.git`. Linked worktrees and submodules are not carried on their own: a worktree's branches travel with the repository it belongs to, and `git submodule update --init` in the parent brings a submodule back from its own remote. Their uncommitted changes, and a submodule's unpushed commits, stay behind, and so does a bare repository: push them first.
+
 ## 2. On the NEW Mac
 
 1. Clone the repo. Check the folder is complete and is the capture you noted:

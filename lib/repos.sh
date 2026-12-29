@@ -13,8 +13,9 @@
 #     commit or are untracked, byte for byte, plus files git ignores that look like
 #     secrets (.env, *.pem, ...);
 #   - the repository's own .git/config, and what is in its .git/info and .git/hooks.
-# A repository with no remote travels whole. Reading a repository never changes it:
-# no lock is taken and the index is not refreshed.
+# A repository with no remote travels whole. One whose git folder is kept apart (its
+# .git is a file) is read from there and rebuilt with that folder inside it. Reading a
+# repository never changes it: no lock is taken and the index is not refreshed.
 #
 # The state of a repository (HEAD, its own refs, stashes, status, the changes to its
 # tracked files and the content of its untracked files) is summed up in one digest.
@@ -183,12 +184,12 @@ url_display() {
   printf '%s\n' "$1" | sed -E -e 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#' -e 's#^([^/:@]+):[^/@]*@([^:/]+:)#\1@\2#'
 }
 
-# _repo_in_progress DIR -> what git is in the middle of in DIR (and how to finish or stop
-# it), if anything. git keeps that in files a new clone does not have, so carrying the
-# rest would turn it into ordinary changes: a merge would lose its second parent, a
-# rebase the commits it has yet to apply.
+# _repo_in_progress GITDIR -> what git is in the middle of in the repository whose git
+# folder is GITDIR (and how to finish or stop it), if anything. git keeps that in files a
+# new clone does not have, so carrying the rest would turn it into ordinary changes: a
+# merge would lose its second parent, a rebase the commits it has yet to apply.
 _repo_in_progress() {
-  local g="$1/.git"
+  local g="$1"
   if [ -e "$g/rebase-apply/applying" ]; then
     echo "it is in the middle of a git am: finish it (git am --continue) or stop it (git am --abort)"
   elif [ -e "$g/rebase-merge" ] || [ -e "$g/rebase-apply" ]; then
@@ -282,15 +283,15 @@ _pgit() {
   GIT_OPTIONAL_LOCKS=0 git --git-dir="$p" -c gc.auto=0 -c maintenance.auto=false -c core.hooksPath=/dev/null "$@"
 }
 
-# _repo_probe_init DIR FORMAT PROBE -> PROBE: a new bare repository that reads DIR's
-# objects (through alternates) and has DIR's own refs, stash and HEAD. Nothing is
-# written to DIR.
+# _repo_probe_init DIR GITDIR FORMAT PROBE -> PROBE: a new bare repository that reads
+# DIR's objects (through alternates) and has DIR's own refs, stash and HEAD. GITDIR is
+# DIR's git folder. Nothing is written to DIR.
 _repo_probe_init() {
-  local d="$1" fmt="$2" p="$3" objs h
-  objs="$(cd "$d/.git/objects" 2>/dev/null && pwd -P)" || { echo "its .git/objects folder cannot be read" >&2; return 1; }
+  local d="$1" g="$2" fmt="$3" p="$4" objs h
+  objs="$(cd "$g/objects" 2>/dev/null && pwd -P)" || { echo "its .git/objects folder cannot be read" >&2; return 1; }
   git init -q --bare --object-format="${fmt:-sha1}" "$p" || return 1
   printf '%s\n' "$objs" > "$p/objects/info/alternates" || return 1
-  if [ -f "$d/.git/shallow" ]; then cp "$d/.git/shallow" "$p/shallow" || return 1; fi
+  if [ -f "$g/shallow" ]; then cp "$g/shallow" "$p/shallow" || return 1; fi
   { rgit "$d" for-each-ref --format='%(objectname)%09%(refname)' | _repo_own_refs
     rgit "$d" for-each-ref --format='%(objectname)%09%(refname)' refs/stash
   } | awk -F'\t' '{ print "create " $2 " " $1 }' | _pgit "$p" update-ref --stdin || return 1
@@ -317,33 +318,55 @@ _repo_probe_fetch() {
   )
 }
 
-# _repo_tar_git_dir DIR NAME OUT SCRATCH -> OUT/NAME.tar: the files and links in
-# DIR/.git/NAME at any depth (a hook's helpers, say), but not git's *.sample hooks.
+# _repo_tar_git_dir GITDIR NAME OUT SCRATCH -> OUT/NAME.tar: the files and links in
+# GITDIR/NAME at any depth (a hook's helpers, say), but not git's *.sample hooks.
 _repo_tar_git_dir() {
-  local d="$1" n="$2" out="$3" scratch="$4"
-  [ -d "$d/.git/$n" ] || return 0
-  ( cd "$d/.git/$n" && find . \( -type f -o -type l \) ! -name '*.sample' -print0 ) > "$scratch/gitdir" || return 1
+  local g="$1" n="$2" out="$3" scratch="$4"
+  [ -d "$g/$n" ] || return 0
+  ( cd "$g/$n" && find . \( -type f -o -type l \) ! -name '*.sample' -print0 ) > "$scratch/gitdir" || return 1
   [ -s "$scratch/gitdir" ] || return 0
-  COPYFILE_DISABLE=1 tar -c -f "$out/$n.tar" -C "$d/.git/$n" --no-recursion --null -T "$scratch/gitdir"
+  COPYFILE_DISABLE=1 tar -c -f "$out/$n.tar" -C "$g/$n" --no-recursion --null -T "$scratch/gitdir"
 }
 
 # repo_capture DIR OUT SCRATCH -> write into OUT what DIR has that its remote does not.
-# 0 done | 1 failed | 2 left out on purpose (a linked worktree or a submodule).
-# DIR is only read. SCRATCH is an empty private folder for temporary files.
+# 0 done | 1 failed | 2 left out on purpose (a linked worktree, a submodule, or a bare
+# repository its .git file points at). DIR is only read. SCRATCH is an empty private
+# folder for temporary files.
 # With CAPTURE_REPOS_FULL=1 the whole history travels, not only what the remote lacks.
 repo_capture() {
   local d="$1" out="$2" scratch="$3" fmt h remote url nc p f nf=0 ng=0 ni=0 nl=0 nr ns nt=0 reach=0 probe why=""
-  local pos=() cnt=() neg=() s
+  local pos=() cnt=() neg=() s gd="$1/.git" c
   REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""; REPO_SUMMARY=""; REPO_FROM=""; REPO_ONLY=0
   if [ -f "$d/.git" ]; then
-    REPO_MSG="its .git is a file, so it is a linked worktree or a submodule: its commits move with the repository it belongs to, its uncommitted changes do not"
-    return 2
+    # A .git file points at a git folder kept elsewhere. That folder belongs to another
+    # repository when this is a linked worktree or a submodule; otherwise it is this
+    # repository's own (git init --separate-git-dir), and it is read from there.
+    gd="$(rgit "$d" rev-parse --absolute-git-dir 2>/dev/null)" && [ -n "$gd" ] && gd="$(cd "$gd" && pwd -P)" \
+      && c="$(rgit "$d" rev-parse --git-common-dir 2>/dev/null)" && [ -n "$c" ] && c="$(cd "$d" && cd "$c" && pwd -P)" \
+      || { REPO_MSG="git cannot read it as a repository (its .git file points at a git folder git cannot open)"; return 1; }
+    if [ "$c" != "$gd" ]; then
+      if [ "$(git --git-dir="$c" config --bool core.bare 2>/dev/null)" = "true" ]; then
+        REPO_MSG="it is a linked worktree of a bare repository ($(tilde "$c")), which is not carried: push its branch, or copy it by hand"
+      else
+        REPO_MSG="it is a linked worktree of $(tilde "${c%/.git}"): its branches move with that repository, its uncommitted changes do not"
+      fi
+      return 2
+    fi
+    if [ -n "$(rgit "$d" rev-parse --show-superproject-working-tree 2>/dev/null)" ]; then
+      REPO_MSG="it is a submodule: 'git submodule update --init' in the repository it belongs to brings it back from its own remote; its unpushed commits and uncommitted changes do not travel"
+      return 2
+    fi
+    if [ "$(rgit "$d" rev-parse --is-bare-repository 2>/dev/null)" = "true" ]; then
+      REPO_MSG="its .git file points at a bare repository ($(tilde "$gd")), which is not carried: push its branches, or copy it by hand"
+      return 2
+    fi
+    _repo_note "its git folder is kept apart, at $(tilde "$gd"): on the new Mac it is put inside the repository, as .git"
   fi
   if [ "$(rgit "$d" rev-parse --is-bare-repository 2>/dev/null)" != "false" ]; then
     REPO_MSG="git cannot read it as a repository"
     return 1
   fi
-  if REPO_MSG="$(_repo_in_progress "$d")"; then return 1; fi
+  if REPO_MSG="$(_repo_in_progress "$gd")"; then return 1; fi
   REPO_MSG=""
   mkdir -p "$out" || { REPO_MSG="could not create a folder for it in the staging area"; return 1; }
 
@@ -378,7 +401,7 @@ repo_capture() {
   # fetched into a scratch repository that reads this one's objects, so only what is new
   # there is downloaded, and this repository is not changed.
   probe="$scratch/probe.git"
-  _repo_probe_init "$d" "$fmt" "$probe" 2>"$scratch/err" \
+  _repo_probe_init "$d" "$gd" "$fmt" "$probe" 2>"$scratch/err" \
     || { REPO_MSG="could not prepare its commits for the bundle: $(tail -n 1 "$scratch/err")"; return 1; }
   if [ -n "$remote" ] && [ "${CAPTURE_REPOS_FULL:-0}" != "1" ]; then
     if _repo_probe_fetch "$d" "$probe" "$url" 2>"$scratch/err"; then reach=1
@@ -403,8 +426,8 @@ repo_capture() {
   # Only a bundle with nothing subtracted can rebuild the repository without its remote,
   # and a shallow one needs to know where its history was cut off.
   [ "$reach" = "1" ] || : > "$out/whole"
-  if [ -f "$d/.git/shallow" ]; then
-    cp -p "$d/.git/shallow" "$out/shallow" 2>"$scratch/err" || { REPO_MSG="could not copy .git/shallow: $(tail -n 1 "$scratch/err")"; return 1; }
+  if [ -f "$gd/shallow" ]; then
+    cp -p "$gd/shallow" "$out/shallow" 2>"$scratch/err" || { REPO_MSG="could not copy .git/shallow: $(tail -n 1 "$scratch/err")"; return 1; }
   fi
 
   # What you are told: your commits that are on no branch or tag of the remote (all of
@@ -424,9 +447,9 @@ repo_capture() {
           have[$1] != $2 { n++ } END { print n + 0 }')"
   fi
 
-  cp -p "$d/.git/config" "$out/config" 2>"$scratch/err" || { REPO_MSG="could not copy .git/config: $(tail -n 1 "$scratch/err")"; return 1; }
+  cp -p "$gd/config" "$out/config" 2>"$scratch/err" || { REPO_MSG="could not copy .git/config: $(tail -n 1 "$scratch/err")"; return 1; }
   for p in info hooks; do
-    _repo_tar_git_dir "$d" "$p" "$out" "$scratch" 2>"$scratch/err" \
+    _repo_tar_git_dir "$gd" "$p" "$out" "$scratch" 2>"$scratch/err" \
       || { REPO_MSG="could not copy its .git/$p: $(tail -n 1 "$scratch/err")"; return 1; }
   done
 
@@ -474,16 +497,16 @@ repo_capture() {
   # Git LFS keeps file contents in .git/lfs/objects; commits hold only small pointers to
   # them, and the remote's LFS store has only what was pushed. So the contents that the
   # carried commits and stashes, and the staged files, point at travel too.
-  if [ -d "$d/.git/lfs/objects" ]; then
+  if [ -d "$gd/lfs/objects" ]; then
     { _pgit "$probe" rev-list --objects --filter=blob:limit=1024 "${pos[@]}" ${neg[@]+"${neg[@]}"} 2>/dev/null | cut -d' ' -f1
       rgit "$d" diff --cached --raw --no-abbrev --no-renames --ignore-submodules=all 2>/dev/null | awk '{ print $4 }'
     } | _repo_lfs_oids "$probe" | LC_ALL=C sort -u | while IFS= read -r p; do
       f="${p:0:2}/${p:2:2}/$p"
-      [ -f "$d/.git/lfs/objects/$f" ] && [ ! -L "$d/.git/lfs/objects/$f" ] && printf '%s\0' "$f"
+      [ -f "$gd/lfs/objects/$f" ] && [ ! -L "$gd/lfs/objects/$f" ] && printf '%s\0' "$f"
     done > "$scratch/lfs"
     if [ -s "$scratch/lfs" ]; then
       nl="$(tr -cd '\0' < "$scratch/lfs" | wc -c | tr -d ' ')"
-      COPYFILE_DISABLE=1 tar -c -f "$out/lfs.tar" -C "$d/.git/lfs/objects" --no-recursion --null -T "$scratch/lfs" 2>"$scratch/err" \
+      COPYFILE_DISABLE=1 tar -c -f "$out/lfs.tar" -C "$gd/lfs/objects" --no-recursion --null -T "$scratch/lfs" 2>"$scratch/err" \
         || { REPO_MSG="could not copy its Git LFS files: $(tail -n 1 "$scratch/err")"; return 1; }
     fi
   fi

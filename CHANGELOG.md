@@ -21,7 +21,10 @@ All notable changes to this project are documented here. The format is based on
   cannot be reached travels with its whole history. One in the middle of a
   merge, rebase, cherry-pick, revert or bisect is not carried: capture says how
   to finish or stop it first. The Git LFS file contents the carried commits and
-  staged files point at travel with them.
+  staged files point at travel with them. A repository whose git folder is kept
+  apart (`git init --separate-git-dir`) is carried too, and comes back with that
+  folder inside it. Linked worktrees and submodules are not carried on their own
+  (their uncommitted changes, and a submodule's unpushed commits, stay behind).
 - `restore` has a new last phase, `repos`: each repository is cloned again from
   its remote, gets that work back, and is checked against the old Mac's state.
   `--plan` shows what it will do, a re-run leaves restored repositories alone,

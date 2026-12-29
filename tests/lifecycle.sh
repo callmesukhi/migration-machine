@@ -2151,7 +2151,27 @@ if [ "$MAC" = 1 ]; then
   printf '#!/bin/sh\nexec "$(dirname "$0")/lib/check.sh"\n' > "$H/code/noted/.git/hooks/pre-commit"
   printf '#!/bin/sh\nexit 0\n' > "$H/code/noted/.git/hooks/lib/check.sh"
   chmod +x "$H/code/noted/.git/hooks/pre-commit" "$H/code/noted/.git/hooks/lib/check.sh"
+  # One whose git folder is kept apart (so its .git is a file), with no remote, an edit
+  # and a hook; a linked worktree; and a bare repository with a worktree of its own,
+  # both reached through .git files.
+  mkdir -p "$H/code/sepg" "$H/gitdirs"; gitq "$H/code/sepg" init --separate-git-dir="$H/gitdirs/sepg.git"
+  echo one > "$H/code/sepg/a.txt"; gitq "$H/code/sepg" add a.txt; gitq "$H/code/sepg" commit -m "only on this Mac"
+  echo edited >> "$H/code/sepg/a.txt"
+  printf '#!/bin/sh\nexit 0\n' > "$H/gitdirs/sepg.git/hooks/pre-commit"; chmod +x "$H/gitdirs/sepg.git/hooks/pre-commit"
+  check "G8 (its .git is a file)" test -f "$H/code/sepg/.git"
+  mkrepo wtmain pushed; gitq "$H/code/wtmain" worktree add -b side "$H/code/wtlink"
+  echo new > "$H/code/wtlink/new.txt"
+  mkdir -p "$H/code/bw"; git clone -q --bare "$SB/remote-wtmain.git" "$H/code/bw/.bare" >/dev/null 2>&1
+  printf 'gitdir: ./.bare\n' > "$H/code/bw/.git"; gitq "$H/code/bw" worktree add "$H/code/bw/w1" main
+  check "G8 (the bare repository has a worktree)" test -f "$H/code/bw/w1/.git"
   run "$GOODIN" capture
+  check "G8 one whose git folder is kept apart is carried" out_has "~/code/sepg: it has no remote, so its whole history is carried"
+  check "G8 and capture says where its git folder will be" out_has "sepg.git: on the new Mac it is put inside the repository, as .git"
+  check "G8 a linked worktree is not carried on its own" out_has "~/code/wtlink: not carried: it is a linked worktree of "
+  check "G8 and its uncommitted changes are named" out_has "~/code/wtlink has uncommitted changes that are not carried"
+  check "G8 a submodule is not carried on its own" out_has "~/code/super/mod: not carried: it is a submodule: "
+  check "G8 a .git file pointing at a bare repository is not carried" out_has "~/code/bw: not carried: its .git file points at a bare repository"
+  check "G8 nor a worktree of that bare repository" out_has "~/code/bw/w1: not carried: it is a linked worktree of a bare repository"
   check "G8 Git LFS contents the remote may lack are carried" out_has "1 changed or untracked file(s); with the contents of 2 Git LFS file(s) it points at"
   check "G8 all of them when there is no remote" out_has "~/code/lfsolo: it has no remote, so its whole history is carried; with the contents of 1 Git LFS file(s) it points at"
   check "G8 notes and other refs of its own count as work only here" out_has "~/code/noted: cloned again from $SB/remote-noted.git; carries 0 commit(s) on no remote, 0 stash(es), 0 changed or untracked file(s), 2 other ref(s) of its own (notes, say)"
@@ -2176,6 +2196,7 @@ if [ "$MAC" = 1 ]; then
   check "G8 one with a staged move of a submodule matches the old Mac" out_has "~/code/super: restored; it matches the old Mac"
   check "G8 so does one with local notes and a ref of its own" out_has "~/code/noted: restored; it matches the old Mac"
   check "G8 one with no commit yet is created without its unreachable remote" out_has "it has no commit yet, so it was created without its remote"
+  check "G8 one whose git folder was kept apart matches the old Mac" out_has "~/code/sepg: restored; it matches the old Mac"
   mv "$SB/remote-tagonly.away" "$SB/remote-tagonly.git"
   run "$PASS1\n" restore --yes --only repos
   check "G8 a retry once the remote is back restores it" rc_is 0
@@ -2205,6 +2226,9 @@ if [ "$MAC" = 1 ]; then
   check "G8 so is a ref of its own" test "$(git -C "$H/code/noted" rev-parse -q --verify refs/backup/before-rewrite)" = "$(git -C "$OLDH/code/noted" rev-parse HEAD)"
   check "G8 a hook's helper in a folder of its own is back" test -x "$H/code/noted/.git/hooks/lib/check.sh"
   check "G8 so the hook runs" sh -c 'cd "$1" && .git/hooks/pre-commit' _ "$H/code/noted"
+  check "G8 one whose git folder was kept apart is back, with its commit and edit" same_repo "$OLDH/code/sepg" "$H/code/sepg"
+  check "G8 with that folder inside it" test -d "$H/code/sepg/.git"
+  check "G8 and its hook" test -x "$H/code/sepg/.git/hooks/pre-commit"
   echo changed >> "$H/code/linky/z.txt"
   echo changed >> "$H/code/oddq/\"q\""; echo changed >> "$H/code/oddnl/x"$'\n'"y"; echo changed >> "$H/code/oddcr/c"$'\r'
   echo again >> "$H/code/unborn/s.txt"
