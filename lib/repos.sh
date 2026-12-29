@@ -7,15 +7,16 @@
 # A repository is not copied as a folder. The new Mac clones it again from its remote,
 # and only what the remote does not have travels, inside the encrypted bundle:
 #   - commits that are on no branch of that remote (a git bundle), and stashes;
-#   - every local branch and tag, and where HEAD points;
+#   - every ref of its own (branches, tags, notes, any other but what it knows of its
+#     remotes), and where HEAD points;
 #   - the staged changes (a patch), and the working files that differ from the last
 #     commit or are untracked, byte for byte, plus files git ignores that look like
 #     secrets (.env, *.pem, ...);
-#   - the repository's own .git/config, .git/info and hooks.
+#   - the repository's own .git/config, and what is in its .git/info and .git/hooks.
 # A repository with no remote travels whole. Reading a repository never changes it:
 # no lock is taken and the index is not refreshed.
 #
-# The state of a repository (HEAD, branches, tags, stashes, status, the changes to its
+# The state of a repository (HEAD, its own refs, stashes, status, the changes to its
 # tracked files and the content of its untracked files) is summed up in one digest.
 # Capture records it, restore checks the rebuilt repository against it, and undo
 # uses it to tell whether you changed the repository after it was restored.
@@ -102,12 +103,19 @@ repo_ignored_secrets() {
   done < <(rgit "$1" ls-files -z --others --ignored --exclude-standard 2>/dev/null)
 }
 
+# _repo_own_refs < "SHA<TAB>REF" lines -> those of the repository's own refs: branches,
+# tags, notes and any other, but not what it knows of its remotes (refs/remotes,
+# refs/prefetch) and not the stash (it travels as stashes).
+_repo_own_refs() {
+  awk -F'\t' '$2 !~ /^refs\/(remotes|prefetch)\// && $2 != "refs/stash"'
+}
+
 # repo_digest DIR -> one line that changes whenever the repository's state does.
 repo_digest() {
   local d="$1"
   {
     rgit "$d" symbolic-ref -q HEAD || rgit "$d" rev-parse -q --verify HEAD || echo '(no commit yet)'
-    rgit "$d" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags
+    rgit "$d" for-each-ref --format='%(objectname)%09%(refname)' | _repo_own_refs
     rgit "$d" stash list --format='%H %gs'
     rgit "$d" status --porcelain=v2 -z --untracked-files=all --ignore-submodules=all --no-renames \
       | tr '\0' '\n' | grep -v '^? .*/$'
@@ -275,7 +283,7 @@ _pgit() {
 }
 
 # _repo_probe_init DIR FORMAT PROBE -> PROBE: a new bare repository that reads DIR's
-# objects (through alternates) and has DIR's branches, tags, stash and HEAD. Nothing is
+# objects (through alternates) and has DIR's own refs, stash and HEAD. Nothing is
 # written to DIR.
 _repo_probe_init() {
   local d="$1" fmt="$2" p="$3" objs h
@@ -283,8 +291,9 @@ _repo_probe_init() {
   git init -q --bare --object-format="${fmt:-sha1}" "$p" || return 1
   printf '%s\n' "$objs" > "$p/objects/info/alternates" || return 1
   if [ -f "$d/.git/shallow" ]; then cp "$d/.git/shallow" "$p/shallow" || return 1; fi
-  rgit "$d" for-each-ref --format='create %(refname) %(objectname)' refs/heads refs/tags refs/stash \
-    | _pgit "$p" update-ref --stdin || return 1
+  { rgit "$d" for-each-ref --format='%(objectname)%09%(refname)' | _repo_own_refs
+    rgit "$d" for-each-ref --format='%(objectname)%09%(refname)' refs/stash
+  } | awk -F'\t' '{ print "create " $2 " " $1 }' | _pgit "$p" update-ref --stdin || return 1
   if h="$(rgit "$d" symbolic-ref -q HEAD)"; then _pgit "$p" symbolic-ref HEAD "$h"
   elif h="$(rgit "$d" rev-parse -q --verify HEAD)"; then _pgit "$p" update-ref --no-deref HEAD "$h"
   fi
@@ -308,12 +317,22 @@ _repo_probe_fetch() {
   )
 }
 
+# _repo_tar_git_dir DIR NAME OUT SCRATCH -> OUT/NAME.tar: the files and links in
+# DIR/.git/NAME at any depth (a hook's helpers, say), but not git's *.sample hooks.
+_repo_tar_git_dir() {
+  local d="$1" n="$2" out="$3" scratch="$4"
+  [ -d "$d/.git/$n" ] || return 0
+  ( cd "$d/.git/$n" && find . \( -type f -o -type l \) ! -name '*.sample' -print0 ) > "$scratch/gitdir" || return 1
+  [ -s "$scratch/gitdir" ] || return 0
+  COPYFILE_DISABLE=1 tar -c -f "$out/$n.tar" -C "$d/.git/$n" --no-recursion --null -T "$scratch/gitdir"
+}
+
 # repo_capture DIR OUT SCRATCH -> write into OUT what DIR has that its remote does not.
 # 0 done | 1 failed | 2 left out on purpose (a linked worktree or a submodule).
 # DIR is only read. SCRATCH is an empty private folder for temporary files.
 # With CAPTURE_REPOS_FULL=1 the whole history travels, not only what the remote lacks.
 repo_capture() {
-  local d="$1" out="$2" scratch="$3" fmt h remote url nc p f nf=0 ng=0 ni=0 nl=0 ns nt=0 reach=0 probe why=""
+  local d="$1" out="$2" scratch="$3" fmt h remote url nc p f nf=0 ng=0 ni=0 nl=0 nr ns nt=0 reach=0 probe why=""
   local pos=() cnt=() neg=() s
   REPO_MSG=""; REPO_NOTES=""; REPO_DIGEST=""; REPO_SUMMARY=""; REPO_FROM=""; REPO_ONLY=0
   if [ -f "$d/.git" ]; then
@@ -337,8 +356,11 @@ repo_capture() {
   else
     REPO_MSG="git cannot tell where its HEAD points"; return 1
   fi
-  rgit "$d" for-each-ref --format='%(objectname)%09%(refname)' refs/heads refs/tags > "$out/refs.tsv" 2>"$scratch/err" \
+  rgit "$d" for-each-ref --format='%(objectname)%09%(refname)' > "$scratch/refs" 2>"$scratch/err" \
     || { REPO_MSG="could not list its branches and tags: $(tail -n 1 "$scratch/err")"; return 1; }
+  _repo_own_refs < "$scratch/refs" > "$out/refs.tsv"
+  # Its refs other than branches and tags (notes, say) always travel.
+  nr="$(awk -F'\t' '$2 !~ /^refs\/(heads|tags)\//' "$out/refs.tsv" | grep -c .)"
   rgit "$d" stash list --format='%H%x09%gs' > "$out/stash.tsv" 2>"$scratch/err" \
     || { REPO_MSG="could not list its stashes: $(tail -n 1 "$scratch/err")"; return 1; }
   ns="$(grep -c . "$out/stash.tsv")"
@@ -363,12 +385,12 @@ repo_capture() {
     else why="$(_git_err "$scratch/err")"; fi
   fi
 
-  # Every commit a branch, a tag, HEAD or a stash needs, and every tag object, minus
+  # Every commit one of its own refs, HEAD or a stash needs, and every tag object, minus
   # what the remote has. refs/stash names the newest stash, so a bundle that holds only
   # stashes still has a ref; the older stashes are plain commits, carried as well.
-  pos=(--branches --tags)
-  rgit "$d" rev-parse -q --verify HEAD >/dev/null && pos+=(HEAD)
-  cnt=("${pos[@]}")
+  pos=('--exclude=refs/remote/*' --exclude=refs/stash --all)
+  cnt=(--branches --tags)
+  rgit "$d" rev-parse -q --verify HEAD >/dev/null && cnt+=(HEAD)
   if rgit "$d" rev-parse -q --verify refs/stash >/dev/null; then
     pos+=(refs/stash)
     while IFS="$TAB" read -r s _; do [ -n "$s" ] && pos+=("$s"); done < "$out/stash.tsv"
@@ -403,19 +425,10 @@ repo_capture() {
   fi
 
   cp -p "$d/.git/config" "$out/config" 2>"$scratch/err" || { REPO_MSG="could not copy .git/config: $(tail -n 1 "$scratch/err")"; return 1; }
-  if [ -d "$d/.git/info" ]; then
-    for p in "$d"/.git/info/*; do
-      [ -f "$p" ] && [ ! -L "$p" ] || continue
-      mkdir -p "$out/info" && cp -p "$p" "$out/info/" || { REPO_MSG="could not copy .git/info/$(basename "$p")"; return 1; }
-    done
-  fi
-  if [ -d "$d/.git/hooks" ]; then
-    for p in "$d"/.git/hooks/*; do
-      [ -f "$p" ] && [ ! -L "$p" ] || continue
-      case "$p" in *.sample) continue ;; esac
-      mkdir -p "$out/hooks" && cp -p "$p" "$out/hooks/" || { REPO_MSG="could not copy .git/hooks/$(basename "$p")"; return 1; }
-    done
-  fi
+  for p in info hooks; do
+    _repo_tar_git_dir "$d" "$p" "$out" "$scratch" 2>"$scratch/err" \
+      || { REPO_MSG="could not copy its .git/$p: $(tail -n 1 "$scratch/err")"; return 1; }
+  done
 
   # shellcheck disable=SC2086  # the options are words on purpose
   rgit "$d" diff --cached $REPO_DIFF_OPTS --ignore-submodules=dirty > "$out/staged.patch" 2>"$scratch/err" \
@@ -488,12 +501,13 @@ repo_capture() {
     REPO_MSG="its remote could not be asked what it has (${why:-no answer}), so its whole history is carried, with $ns stash(es) and $((nf + ng)) changed or untracked file(s)"
     [ "$ni" -gt 0 ] && REPO_MSG="$REPO_MSG, $ni git-ignored secret file(s)"
     REPO_ONLY=1
-  elif [ "$nc" -eq 0 ] && [ "$ns" -eq 0 ] && [ "$nt" -eq 0 ] && [ "$((nf + ng + ni + nl))" -eq 0 ]; then
+  elif [ "$nc" -eq 0 ] && [ "$ns" -eq 0 ] && [ "$nt" -eq 0 ] && [ "$((nf + ng + ni + nl + nr))" -eq 0 ]; then
     REPO_MSG="nothing exists only here: it is cloned again from $REPO_FROM"
   else
     REPO_ONLY=1
     REPO_MSG="cloned again from $REPO_FROM; carries $nc commit(s) on no remote, $ns stash(es), $((nf + ng)) changed or untracked file(s)"
     [ "$nt" -gt 0 ] && REPO_MSG="$REPO_MSG, $nt tag(s) the remote does not have"
+    [ "$nr" -gt 0 ] && REPO_MSG="$REPO_MSG, $nr other ref(s) of its own (notes, say)"
     [ "$ni" -gt 0 ] && REPO_MSG="$REPO_MSG, $ni git-ignored secret file(s)"
   fi
   [ -n "$remote" ] && [ "${CAPTURE_REPOS_FULL:-0}" = "1" ] && REPO_MSG="$REPO_MSG (its whole history is carried: CAPTURE_REPOS_FULL=1)"
@@ -630,6 +644,12 @@ _repo_unmerge() {
   done < "$3"
 }
 
+# _repo_no_history ITEM -> 0 when the repository captured in ITEM had no commit, ref or
+# stash: nothing of it is on its remote.
+_repo_no_history() {
+  [ ! -s "$1/refs.tsv" ] && [ ! -s "$1/stash.tsv" ] && [ ! -f "$1/objects.bundle" ] && grep -q '^ref ' "$1/head"
+}
+
 # _repo_build ITEM TMP SCRATCH -> the repository captured in ITEM, built in the empty
 # folder TMP. 0 identical to the old Mac | 3 not identical | 1 failed.
 _repo_build() {
@@ -654,6 +674,9 @@ _repo_build() {
          && { [ ! -f "$item/shallow" ] || cp "$item/shallow" "$tmp/.git/shallow"; } \
          && restore_git "$tmp" bundle verify "$item/objects.bundle" >/dev/null 2>&1; then
         _repo_note "it could not be cloned from $(url_display "$url") ($line), so it was rebuilt from the history carried for it. Run 'git fetch' in it once that remote can be reached."
+      elif _repo_no_history "$item" && git init -q --object-format="${fmt:-sha1}" "$tmp" 2>/dev/null; then
+        # With no commit, ref or stash, there is no history to get from the remote.
+        _repo_note "it could not be cloned from $(url_display "$url") ($line); it has no commit yet, so it was created without its remote. Run 'git fetch' in it once that remote can be reached."
       else
         REPO_MSG="$offline"
         return 1
@@ -682,18 +705,24 @@ _repo_build() {
 
   cp "$item/config" "$tmp/.git/config" 2>"$scratch/err" || { REPO_MSG="could not put back its .git/config"; return 1; }
   restore_git "$tmp" config --unset core.worktree 2>/dev/null
-  if [ -d "$item/info" ]; then mkdir -p "$tmp/.git/info" && cp -p "$item"/info/* "$tmp/.git/info/" 2>/dev/null; fi
-  if [ -d "$item/hooks" ]; then mkdir -p "$tmp/.git/hooks" && cp -p "$item"/hooks/* "$tmp/.git/hooks/" 2>/dev/null; fi
+  for line in info hooks; do
+    [ -f "$item/$line.tar" ] || continue
+    { mkdir -p "$tmp/.git/$line" && tar -x -p -f "$item/$line.tar" -C "$tmp/.git/$line"; } 2>"$scratch/err" \
+      || { REPO_MSG="could not put back its .git/$line: $(tail -n 1 "$scratch/err")"; return 1; }
+  done
 
-  # Branches and tags exactly as on the old Mac: the clone's own are dropped first, so a
-  # branch deleted there, or a tag never fetched there, does not appear here.
-  while IFS= read -r ref; do
+  # Its own refs exactly as on the old Mac: the clone's are dropped first, so a branch
+  # deleted there, or a tag never fetched there, does not appear here.
+  while IFS="$TAB" read -r _ ref; do
     [ -n "$ref" ] || continue
     awk -F'\t' -v r="$ref" '$2 == r { f = 1 } END { exit !f }' "$item/refs.tsv" || restore_git "$tmp" update-ref -d "$ref"
-  done < <(restore_git "$tmp" for-each-ref --format='%(refname)' refs/heads refs/tags)
+  done < <(restore_git "$tmp" for-each-ref --format='%(objectname)%09%(refname)' | _repo_own_refs)
   while IFS="$TAB" read -r sha ref; do
     [ -n "$ref" ] || continue
-    if ! restore_git "$tmp" cat-file -e "$sha" 2>/dev/null; then missing="$missing ${ref#refs/*/}"; continue; fi
+    if ! restore_git "$tmp" cat-file -e "$sha" 2>/dev/null; then
+      case "$ref" in refs/heads/*|refs/tags/*) missing="$missing ${ref#refs/*/}" ;; *) missing="$missing $ref" ;; esac
+      continue
+    fi
     restore_git "$tmp" update-ref "$ref" "$sha" 2>"$scratch/err" || { REPO_MSG="could not set $ref: $(tail -n 1 "$scratch/err")"; return 1; }
   done < "$item/refs.tsv"
   if [ -n "$missing" ] && [ -n "$offline" ]; then

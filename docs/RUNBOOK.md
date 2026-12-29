@@ -64,10 +64,10 @@ Extra files: list one path per line (`~/...`, or an absolute path inside your ho
 
 Your code: capture looks for git repositories in `~/code`, `~/src`, `~/dev`, `~/projects`, `~/work`, `~/Developer`, `~/repos`, `~/git`, `~/GitHub`, `~/workspace` and `~/Documents/GitHub`. When none of those exist it searches your whole home folder, except hidden folders (those repositories belong to tools, like editor plugins). List other folders, one per line, in `~/Sync/migration/repo-roots.txt`. On the new Mac each repository is cloned again from the remote its branch tracks (else `origin`), so only what that remote lacks travels, in the encrypted bundle:
 
-- commits on no remote, branches, tags and stashes, with the Git LFS file contents they (and your staged files) point at;
+- commits on no remote, branches, tags, notes (and any other ref of its own, but not remote-tracking ones) and stashes, with the Git LFS file contents they (and your staged files) point at;
 - staged and unstaged changes (a submodule moved to another commit, once staged, too), deleted files and untracked files, with their permissions;
 - git-ignored files that look like secrets (`.env`, keys), but not other git-ignored files such as build output, `node_modules` or caches;
-- `.git/config`, hooks and `.git/info`.
+- `.git/config`, and what is in `.git/hooks` (helper files in folders of their own too, but not git's `*.sample` hooks) and `.git/info`.
 
 Git LFS files come back as small pointer files: install git-lfs and run `git lfs pull` in the repository to get their contents (the ones that traveled are already in it, the rest come from the remote).
 
@@ -155,7 +155,7 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - VS Code extensions did not install: enable the `code` CLI in VS Code (Shell Command: Install 'code' command in PATH), then `./migrate restore --only editors`.
 - `doctor` says node, python or ruby versions are still to install: install nvm, pyenv or rbenv (`brew install nvm`), then `./migrate restore --only toolchains`. Versions that are already installed are skipped.
 - `audit` says it could not search everywhere (exit 1): a code folder, or one inside it, could not be read, so a repository there was not checked. Fix the permissions it names, or give your terminal Full Disk Access (System Settings > Privacy & Security), and run audit again before you wipe the Mac. A `--root` that is not a folder is reported the same way.
-- `restore` could not clone a repository: the new Mac could not reach its remote, or is not signed in to it. Check the network, run `ssh -T git@github.com` (or `gh auth login` for HTTPS remotes), then `./migrate restore --only repos`. Repositories already restored are left as they are, and a failed one leaves nothing half-built behind. A repository whose whole history was carried is rebuilt from it instead; run `git fetch` in it once the remote can be reached.
+- `restore` could not clone a repository: the new Mac could not reach its remote, or is not signed in to it. Check the network, run `ssh -T git@github.com` (or `gh auth login` for HTTPS remotes), then `./migrate restore --only repos`. Repositories already restored are left as they are, and a failed one leaves nothing half-built behind. A repository whose whole history was carried is rebuilt from it instead, and one with no commit yet is created without its remote; run `git fetch` in it once the remote can be reached.
 - `restore` says a remote no longer has commits that the carried work builds on: that remote's history was rewritten (a force push) after the capture. On the old Mac, run `CAPTURE_REPOS_FULL=1 ./migrate capture`, which carries whole histories, and copy or send the folder again.
 - `capture` says a repository could not be captured because it is in the middle of a merge (or a rebase, cherry-pick, revert or bisect): finish it or stop it with the command capture names, then run capture again.
 - `doctor` says a repository was restored, but not exactly as on the old Mac: restore warned about it when it rebuilt it, and named what differed. Compare it with the old Mac; the work capture carried for it is in the encrypted bundle.

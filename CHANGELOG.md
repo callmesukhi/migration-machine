@@ -10,13 +10,14 @@ All notable changes to this project are documented here. The format is based on
 - Your code moves with you. Capture finds the git repositories in your code
   folders (`~/code`, `~/src`, `~/Developer` and similar, plus any folder listed
   in `repo-roots.txt` in the data folder) and carries what only this Mac has:
-  commits on no remote, branches, tags, stashes, staged and unstaged changes,
-  untracked files, git-ignored secret files such as `.env`, `.git/config`,
-  hooks and `.git/info`. It travels in the encrypted bundle; the plaintext
-  `manifest/repos.tsv` lists each repository, with its remote shown without
-  credentials. To know what a remote lacks, capture asks it what it has now (a
-  fetch into a temporary folder, leaving your repositories unchanged), so a
-  branch merged and deleted there still travels. A repository whose remote
+  commits on no remote, branches, tags, notes and other refs of its own,
+  stashes, staged and unstaged changes, untracked files, git-ignored secret
+  files such as `.env`, `.git/config`, and what is in `.git/hooks` (helper
+  files included) and `.git/info`. It travels in the encrypted bundle; the
+  plaintext `manifest/repos.tsv` lists each repository, with its remote shown
+  without credentials. To know what a remote lacks, capture asks it what it has
+  now (a fetch into a temporary folder, leaving your repositories unchanged),
+  so a branch merged and deleted there still travels. A repository whose remote
   cannot be reached travels with its whole history. One in the middle of a
   merge, rebase, cherry-pick, revert or bisect is not carried: capture says how
   to finish or stop it first. The Git LFS file contents the carried commits and
@@ -25,7 +26,8 @@ All notable changes to this project are documented here. The format is based on
   its remote, gets that work back, and is checked against the old Mac's state.
   `--plan` shows what it will do, a re-run leaves restored repositories alone,
   and a failure leaves nothing half-built. A repository carried with its whole
-  history is rebuilt from it when its remote cannot be reached.
+  history is rebuilt from it when its remote cannot be reached, and one with no
+  commit yet is created without it.
 - `undo` moves a restored repository aside to the run's `undone-repos/` folder
   (it never deletes one), and keeps one you changed unless you add `--force`.
   `doctor` checks the repositories are there and unchanged, and warns about one

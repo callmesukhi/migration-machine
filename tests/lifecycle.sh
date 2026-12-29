@@ -2138,9 +2138,23 @@ if [ "$MAC" = 1 ]; then
   # A repository with no commit yet: a staged file, edited since.
   mkdir -p "$H/code/unborn"; gitq "$H/code/unborn" init
   echo staged > "$H/code/unborn/s.txt"; gitq "$H/code/unborn" add s.txt; echo edited >> "$H/code/unborn/s.txt"
+  # One with no commit yet whose remote cannot be reached.
+  mkdir -p "$H/code/unbornr"; gitq "$H/code/unbornr" init; gitq "$H/code/unbornr" remote add origin "$SB/remote-never.git"
+  echo staged > "$H/code/unbornr/s.txt"; gitq "$H/code/unbornr" add s.txt; echo new > "$H/code/unbornr/u.txt"
+  # Everything pushed but a note and a ref of its own beside its branches and tags, and a
+  # hook that runs a helper kept in a folder of its own.
+  mkrepo noted pushed
+  gitq "$H/code/noted" notes add -m "reviewed on the old Mac" HEAD
+  gitq "$H/code/noted" update-ref refs/backup/before-rewrite HEAD
+  mkdir -p "$H/code/noted/.git/hooks/lib"
+  printf '#!/bin/sh\nexec "$(dirname "$0")/lib/check.sh"\n' > "$H/code/noted/.git/hooks/pre-commit"
+  printf '#!/bin/sh\nexit 0\n' > "$H/code/noted/.git/hooks/lib/check.sh"
+  chmod +x "$H/code/noted/.git/hooks/pre-commit" "$H/code/noted/.git/hooks/lib/check.sh"
   run "$GOODIN" capture
   check "G8 Git LFS contents the remote may lack are carried" out_has "1 changed or untracked file(s); with the contents of 2 Git LFS file(s) it points at"
   check "G8 all of them when there is no remote" out_has "~/code/lfsolo: it has no remote, so its whole history is carried; with the contents of 1 Git LFS file(s) it points at"
+  check "G8 notes and other refs of its own count as work only here" out_has "~/code/noted: cloned again from $SB/remote-noted.git; carries 0 commit(s) on no remote, 0 stash(es), 0 changed or untracked file(s), 2 other ref(s) of its own (notes, say)"
+  check "G8 one with no commit yet whose remote cannot be asked is captured" out_has "~/code/unbornr: its remote could not be asked what it has"
   check "G8 its own ssh command reaches the remote" out_has "~/code/sshy: nothing exists only here: it is cloned again from ssh://fake.invalid"
   check "G8 a relative remote is asked from the repository" out_has "~/code/rel: nothing exists only here: it is cloned again from ../../../remote-rel.git"
   check "G8 capture finishes" test "$RC" -ne 1
@@ -2159,6 +2173,8 @@ if [ "$MAC" = 1 ]; then
   check "G8 and says to sign in and retry" out_has "could not clone it from $SB/remote-tagonly.git"
   check "G8 not that its remote lost commits" out_lacks "no longer has"
   check "G8 one with a staged move of a submodule matches the old Mac" out_has "~/code/super: restored; it matches the old Mac"
+  check "G8 so does one with local notes and a ref of its own" out_has "~/code/noted: restored; it matches the old Mac"
+  check "G8 one with no commit yet is created without its unreachable remote" out_has "it has no commit yet, so it was created without its remote"
   mv "$SB/remote-tagonly.away" "$SB/remote-tagonly.git"
   run "$PASS1\n" restore --yes --only repos
   check "G8 a retry once the remote is back restores it" rc_is 0
@@ -2182,6 +2198,12 @@ if [ "$MAC" = 1 ]; then
   check "G8 and that of a repository with no remote" file_has "$(lfsobj "$H/code/lfsolo" "content of a repository with no remote")" "content of a repository with no remote"
   check "G8 but not what the remote's LFS store has" absent "$(lfsobj "$H/code/lfsy" "content the LFS store has")"
   check "G8 a repository with no commit yet is restored" same_repo "$OLDH/code/unborn" "$H/code/unborn"
+  check "G8 so is one whose remote cannot be reached" same_repo "$OLDH/code/unbornr" "$H/code/unbornr"
+  check "G8 with that remote" test "$(git -C "$H/code/unbornr" remote get-url origin 2>&1)" = "$SB/remote-never.git"
+  check "G8 local notes are back" test "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$H/code/noted" notes show HEAD 2>&1)" = "reviewed on the old Mac"
+  check "G8 so is a ref of its own" test "$(git -C "$H/code/noted" rev-parse -q --verify refs/backup/before-rewrite)" = "$(git -C "$OLDH/code/noted" rev-parse HEAD)"
+  check "G8 a hook's helper in a folder of its own is back" test -x "$H/code/noted/.git/hooks/lib/check.sh"
+  check "G8 so the hook runs" sh -c 'cd "$1" && .git/hooks/pre-commit' _ "$H/code/noted"
   echo changed >> "$H/code/linky/z.txt"
   echo changed >> "$H/code/oddq/\"q\""; echo changed >> "$H/code/oddnl/x"$'\n'"y"; echo changed >> "$H/code/oddcr/c"$'\r'
   echo again >> "$H/code/unborn/s.txt"
