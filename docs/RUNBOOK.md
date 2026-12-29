@@ -2,6 +2,35 @@
 
 The end-to-end procedure, plus the parts no script can do for you. Read the manual checklist before you start; it is the difference between a smooth first day and a week of "why is this broken".
 
+## The short way: send over your network
+
+Use this when both Macs are awake and on the same Wi-Fi, or joined by a Thunderbolt or USB-C cable. It replaces carrying a folder; everything else in this runbook still applies.
+
+1. On the old Mac, do steps 1 and 2 of section 1 (Full Disk Access, then `audit` until it is quiet).
+2. On the **new** Mac, start listening:
+
+   ```bash
+   git clone https://github.com/callmesukhi/migration-machine.git
+   cd migration-machine
+   ./migrate receive
+   ```
+
+   It says `Waiting for the old Mac`, and prints the address to use if the old Mac cannot find it.
+3. On the **old** Mac, send:
+
+   ```bash
+   ./migrate send
+   ```
+
+   This runs the capture (set the secrets passphrase when asked, section 1 step 4), checks it, then looks for the new Mac. If more than one Mac is waiting, it asks which one.
+4. Pair. Each Mac shows `On the new Mac, type this code:  123 456` (or `old Mac`). Type the code from the other screen into each Mac. If the codes do not match after three tries, nothing is sent: stop both and start again. A mismatch you did not cause means some other device answered.
+5. The data folder moves, encrypted. The new Mac checks every file against the old Mac's fingerprint, then runs `verify` and shows `restore --plan`. Nothing on the new Mac changes yet.
+6. Continue with section 2, step 3. The data is in `~/migration-data`, the default, so you can leave out `--data`.
+
+If the connection drops (a lid closed, Wi-Fi changed), both Macs wait up to 5 minutes and continue where they stopped. If that is not enough, run `migrate receive` and `migrate send` again: what already arrived is kept and is not sent twice. While a transfer runs, neither Mac goes to sleep.
+
+How it works and what it protects against: [TRANSFER.md](TRANSFER.md).
+
 ## 1. On the OLD Mac
 
 1. Give your terminal Full Disk Access (System Settings > Privacy & Security > Full Disk Access). Some files (Safari bookmarks, protected folders) are unreadable otherwise and will silently skip.
@@ -14,7 +43,7 @@ The end-to-end procedure, plus the parts no script can do for you. Read the manu
    ```
 
    Commit and push (or `git bundle`) what it lists, move the secret-looking files it names into your password manager or into `secrets-extra-paths.txt` (see below), and run it again until it is quiet. Exit code 0 means nothing is at risk; 3 means there are findings.
-3. Capture into a **fresh** data folder (an old one keeps files from earlier captures):
+3. Capture. Each capture replaces `payload/` and `manifest/` as a whole, so the folder always matches this Mac as it is now:
 
    ```bash
    ./migrate --data ~/Sync/migration capture
@@ -96,6 +125,14 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - A file you expected is missing from capture: check `manifest/capture-report.txt` and the capture log for a `WARN`. Usual causes are Full Disk Access not granted (grant it and re-run), or the file looked like a credential and was withheld (it is in the encrypted bundle, or named in the report).
 - Capture says the Brewfile came from a fallback: Homebrew refused `brew bundle dump` (it did once with `--describe`), so capture built the list from `brew leaves` and `brew list --cask` and exits 3 so you notice. If even that fails the report says `package list NOT captured` and capture exits 1.
 - `restore`, `verify` or `doctor` says the capture could not build the encrypted secrets bundle: the keys and credential files capture found are not in the data folder, and restoring cannot bring them back. On the old Mac, run capture again and fix what `manifest/capture-report.txt` reports (often a passphrase that was not confirmed, or hdiutil failing), then copy the data folder again. A bundle an earlier capture left in the folder is not used: capture moves it to `~/.migration-machine-state/earlier-bundles/` on the old Mac.
+- `send` cannot find the new Mac: check `receive` is still running and says `Waiting for the old Mac`, and that both Macs are on the same network. Guest and office Wi-Fi often block Macs from seeing each other; join them with a Thunderbolt or USB-C cable instead (System Settings > Network shows a Thunderbolt Bridge). Then type the address the new Mac printed: `./migrate send --to 192.168.1.20:51234`. On a network where you do not want the new Mac announced at all, use `./migrate receive --no-bonjour` and always pass `--to`.
+- macOS asks whether `mm-link` may accept incoming connections: allow it on the new Mac. It listens only while `receive` runs.
+- The codes do not match: each Mac shows its own code; type the code from the **other** Mac's screen. After three wrong tries nothing is sent. If you typed them right, another device answered: stop both and run them again.
+- `receive` says the data folder already exists: it never writes into a folder that already holds something. Move it away, or choose another with `--data`. A `<folder>.incoming` next to it is an earlier, unfinished transfer; running `receive` for the same folder continues it.
+- `send` or `receive` says Go is needed: a `git clone` builds the helper on first use, which needs Go 1.25 or newer (`brew install go`). A release download already includes it.
+- The new Mac says it needs more free space: it checks before writing anything. Free some space and run both commands again.
+- `send` says a file changed after it was listed or while it was being sent: something wrote into the data folder during the transfer. Close whatever did and run `send` again.
+- `send` exits 3 and says the new Mac did not confirm: everything was sent, but the last message was lost. Look at the new Mac: if it says `Done` and went on to check the folder, the move worked. To be sure, run `./migrate verify --fingerprint <the fingerprint send printed>` there.
 - `defaults import` failed for an app: install the app first, then `./migrate restore --only apps`.
 - An app ignored its restored prefs: it was running during import and overwrote them on quit. Quit it and restore again.
 - MacPorts step stops: set `config.macportsPkgUrl` to the `.pkg` for your macOS version.

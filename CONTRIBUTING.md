@@ -10,6 +10,18 @@ Thanks for considering a contribution. This project values small, readable, well
 - Stream meaningful output so the user (and the log) can see what happened.
 - Never commit captured data or secrets. The `.gitignore` covers the data dirs and `local-*.json` manifests.
 
+## The transfer helper (`link/`)
+
+`migrate send` and `receive` run `mm-link`, a small Go program in `link/`. Its rules:
+
+- Standard library only. No `go get`, no `go.sum`; a new dependency needs a very good reason.
+- `go.mod` sets the oldest Go it builds with. `lib/link.sh` builds with `GOTOOLCHAIN=local`, so it never downloads a toolchain behind the user's back.
+- Messages are for people: say what happened and what to do next, in plain words.
+- Nothing is written outside `<data folder>.incoming/` until every file is checked, and every path from the other Mac is untrusted input.
+- The protocol is described in [docs/TRANSFER.md](docs/TRANSFER.md). Change that page with the code, and bump `protocolVersion` in `main.go` for any change an older helper would misread.
+
+`lib/link.sh` rebuilds `bin/mm-link` when the helper's source changes (it compares `bin/mm-link.src` with a hash of `go.mod` and the non-test `.go` files), so editing `link/*.go` and running `./migrate receive` uses your change.
+
 ## Adding a step
 
 1. Write `steps/<name>.sh`. It receives `MIGRATE_ROOT`, `MIGRATION_DATA`, `KIT_DIR`, `STEP_ID`, and all `CFG_*`. See [docs/MANIFEST.md](docs/MANIFEST.md) for the contract.
@@ -34,7 +46,14 @@ shellcheck --severity=warning -x migrate lib/*.sh steps/*.sh tests/*.sh \
 # the engine: control flow, manifest safety, installer checksum
 bash tests/run.sh
 
-# capture -> restore -> verify -> audit -> doctor -> undo, in throwaway homes (about 5 minutes on a Mac)
+# the transfer helper (in link/): formatting, vet, and the tests under the race detector
+(cd link && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...)
+
+# ...and its Bonjour discovery on a real Mac (briefly announces a test service on your network)
+(cd link && MM_LINK_TEST_BONJOUR=1 go test -run Bonjour -v ./...)
+
+# capture -> restore -> verify -> audit -> doctor -> undo in throwaway homes, and
+# send -> receive between two of them over localhost (10 to 20 minutes on a Mac)
 bash tests/lifecycle.sh
 
 # a dry run changes nothing and exercises the engine
@@ -60,6 +79,7 @@ Rules for new tests:
 - A test that edits a captured data folder must call `reseal` afterwards, or verification refuses the folder (which is what the integrity tests rely on).
 - Tests that need `hdiutil` run only on macOS and are skipped elsewhere.
 - Do not background a test with a plain `( ... &)` and rely on Ctrl-C: non-interactive background jobs ignore SIGINT. The Ctrl-C test resets it in a `preexec_fn`.
+- Send and receive tests run both Macs through `tests/fixtures/pair.py`, which starts `receive`, then `send`, and types the codes each side shows. They listen on `127.0.0.1` only (`MIGRATE_LINK_BIND`), so the macOS firewall never asks. They are skipped when Go is not installed.
 
 `tests/e2e-macos.sh` is the opposite: it uses the real Homebrew, `defaults` and `hdiutil` to catch what the fakes cannot (a flag Homebrew removes, a changed `defaults` behaviour). It refuses to start unless `CI=true` or `MIGRATE_E2E_REAL=1`, because it changes the current user's real preferences. It runs in `.github/workflows/e2e.yml` on macOS runners; run it yourself only on a throwaway Mac or account.
 
@@ -71,14 +91,18 @@ Every command uses the same four: `0` everything worked, `1` something that matt
 
 ## Cutting a release
 
-The one-line installer pins a release and verifies its sha256, so a release needs two extra steps after the tag exists:
-
-1. Tag the release (e.g. `v0.1.1`) and bump `VERSION` in `migrate`, `CHANGELOG.md`, and the Homebrew formula as before.
-2. Compute the tarball hash and update **both** `PINNED_REF` and `PINNED_SHA256` at the top of `site/install.sh`:
+1. Bump `VERSION` in `migrate` (for example to `0.2.0`), move the `[Unreleased]` notes in `CHANGELOG.md` under the new version, and merge that.
+2. Tag it and push the tag:
    ```bash
-   curl -fsSL https://github.com/callmesukhi/migration-machine/archive/v0.1.1.tar.gz | shasum -a 256
+   git tag v0.2.0 && git push origin v0.2.0
+   ```
+   `.github/workflows/release.yml` then checks the tag matches `VERSION`, runs the helper's tests, builds `mm-link` for Apple silicon and Intel as one universal binary, and publishes `migration-machine-v0.2.0.tar.gz` (the scripts plus `bin/mm-link`), its `.sha256`, and a build provenance attestation as a GitHub release.
+3. Point the one-line installer at it. At the top of `site/install.sh`, update **all three** of `PINNED_REF`, `PINNED_URL` (the release asset, so users get the prebuilt helper and do not need Go) and `PINNED_SHA256` (from the `.sha256` asset):
+   ```bash
+   curl -fsSL https://github.com/callmesukhi/migration-machine/releases/download/v0.2.0/migration-machine-v0.2.0.tar.gz.sha256
    ```
    The installer is served from the site, so it takes effect when the site is deployed. Until then, users keep getting the previous verified release.
+4. Point the Homebrew formula (`packaging/homebrew/migration-machine.rb`) at the same asset and sha256, and copy it into the tap (see `packaging/homebrew/README.md`).
 
 ## Commit and PR
 

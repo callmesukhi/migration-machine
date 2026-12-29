@@ -1733,6 +1733,123 @@ run "" restore --yes --only toolchains
 XENV=()
 check "T2 the next restore finds the node it installed" out_has "node v20.1.0 is already installed"
 
+printf '\n== send and receive ==\n'
+
+# The old and the new Mac each get a throwaway home. `receive` listens on 127.0.0.1
+# only (MIGRATE_LINK_BIND), so nothing is offered to the network, and it runs from a
+# copy of the install, so building the helper on first use leaves the repo alone.
+GO_BIN="$(command -v go 2>/dev/null || true)"
+if [ -z "$GO_BIN" ] || ! command -v python3 >/dev/null 2>&1; then
+  skip "X1-X7 send and receive need Go and python3"
+else
+  LROOT="$T/install"; LGO="$T/gobin"; GOC="$("$GO_BIN" env GOCACHE)"
+  mkdir -p "$LROOT" "$LGO"; ln -s "$GO_BIN" "$LGO/go"
+  cp -R "$REPO/migrate" "$REPO/lib" "$REPO/link" "$REPO/steps" "$REPO/manifests" "$LROOT/"
+
+  # side NAME [PATH]: write $SB/NAME.sh, which runs the copied migrate as this sandbox.
+  side() {
+    local kv
+    { printf '#!%s\nexec env -i' "$BASH"
+      for kv in HOME="$H" TMPDIR="$TM" LC_ALL=C SHELL=/bin/zsh \
+          PATH="${2:-$FAKEBIN:$T/bin:$LGO:/usr/bin:/bin:/usr/sbin:/sbin}" GOCACHE="$GOC" \
+          MIGRATION_DATA="$D" MIGRATE_STATE_DIR="$S" MIGRATE_BREW_PATHS= MIGRATE_UI=cli \
+          FAKE_PREFS="$P" FAKE_LOG="$FL" FAKE_CODE_STATE="$CS" MIGRATE_LINK_BIND=127.0.0.1 \
+          ${XENV[@]+"${XENV[@]}"}; do
+        printf ' %q' "$kv"
+      done
+      printf ' %q %q "$@"\n' "$BASH" "$LROOT/migrate"
+    } > "$SB/$1.sh"
+    chmod +x "$SB/$1.sh"
+  }
+  lrun() { local s="$1"; shift; OUT="$("$s" "$@" 2>&1 < /dev/null)"; RC=$?; }
+  has() { printf '%s\n' "$1" | grep -qF -- "$2"; }
+  # pair CODES OLD-ARGS...: the new Mac runs receive, the old Mac OLD-ARGS, and the
+  # codes are typed as CODES says (tests/fixtures/pair.py).
+  pair() {
+    local codes="$1" po="$NEWSB/pair"; shift
+    rm -rf "$po"; mkdir -p "$po"
+    python3 "$REPO/tests/fixtures/pair.py" "$codes" "$po" "$NEWSB/new.sh" "$OLDSB/old.sh" "$@"; PRC=$?
+    NOUT="$(cat "$po/new.out")"; NRC="$(cat "$po/new.rc")"
+    OOUT="$(cat "$po/old.out")"; ORC="$(cat "$po/old.rc")"
+  }
+  # tree_of DIR: what a transfer must reproduce (paths, modes, contents, links).
+  tree_of() {
+    (cd "$1" && find payload manifest secrets SHA256SUMS 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+      if [ -L "$f" ]; then printf '%s link %s\n' "$f" "$(readlink "$f")"
+      elif [ -d "$f" ]; then printf '%s %s\n' "$f" "$(ls -ld "$f" | cut -c1-10)"
+      else printf '%s %s %s\n' "$f" "$(ls -ld "$f" | cut -c1-10)" "$(cksum < "$f")"; fi
+    done)
+  }
+
+  # --- X1: capture on the old Mac, send, receive, check, plan -------------------
+  sandbox l1; seed_home; XENV=(CAPTURE_SECRETS=0); OLDSB="$SB"; OD="$D"; side old; XENV=()
+  sandbox l1new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"; side new
+  pair right send
+  check "X1 neither Mac hung" test "$PRC" = 0
+  check "X1 send captures first" has "$OOUT" "Step 1 of 3: capture this Mac"
+  check "X1 send finishes (exit 0)" test "$ORC" = 0
+  check "X1 the old Mac is not told to copy the folder by hand" bash -c '! printf "%s" "$1" | grep -qF "move or sync"' _ "$OOUT"
+  check "X1 or to restore there" bash -c '! printf "%s" "$1" | grep -qF "Next: migrate restore"' _ "$OOUT"
+  check "X1 receive finishes (exit 0)" test "$NRC" = 0
+  check "X1 the new Mac has the old Mac's folder, file for file, with modes" \
+    bash -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$(tree_of "$OD")" "$(tree_of "$ND")"
+  check "X1 the new Mac checks it against the fingerprint that came with it" has "$NOUT" "fingerprint matches the capture you noted"
+  check "X1 the new Mac shows the restore plan" has "$NOUT" "PLAN ONLY"
+  check "X1 and the command to run next" has "$NOUT" "migrate --data $ND restore"
+  check "X1 nothing is restored by receive" absent "$NEWSB/home/.zshrc"
+  check "X1 the received folder is private" mode_is "$ND" drwx------
+  check "X1 no staging folder is left" absent "$ND.incoming"
+  check "X1 the helper is built on first use" bash -c '[ -x "$1/bin/mm-link" ] && [ -s "$1/bin/mm-link.src" ]' _ "$LROOT"
+  check "X1 and only once" bash -c '[ "$(printf "%s\n%s\n" "$1" "$2" | grep -c "Building the transfer helper")" = 1 ]' _ "$NOUT" "$OOUT"
+
+  # --- X2: a wrong code sends nothing ------------------------------------------
+  sandbox l2new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"; side new
+  pair wrong send --skip-capture
+  check "X2 neither Mac hung" test "$PRC" = 0
+  check "X2 a wrong code stops the old Mac (exit 1)" test "$ORC" = 1
+  check "X2 and the new Mac (exit 1)" test "$NRC" = 1
+  check "X2 the new Mac is told why" has "$NOUT" "did not match"
+  check "X2 nothing is written on the new Mac" bash -c '! [ -e "$1" ] && ! [ -e "$1.incoming" ]' _ "$ND"
+
+  # --- X3: receive never fills a folder that is already there -------------------
+  sandbox l3; echo keep > "$D/keep"; side new
+  lrun "$SB/new.sh" receive --no-bonjour --wait 5s
+  check "X3 receive refuses an existing data folder (exit 2)" rc_is 2
+  check "X3 and says why" out_has "already exists"
+  check "X3 and leaves it alone" file_has "$D/keep" keep
+
+  # --- X4/X5: an unfinished capture is not sent; a changed helper is rebuilt -----
+  touch "$OD/.capture-in-progress"
+  lrun "$OLDSB/old.sh" send --skip-capture --to 127.0.0.1:9
+  check "X4 send refuses an unfinished capture (exit 1)" rc_is 1
+  check "X4 and says nothing was sent" out_has "nothing was sent"
+  check "X4 an up-to-date helper is not rebuilt" out_lacks "Building the transfer helper"
+  rm -f "$OD/.capture-in-progress"
+  printf '\n// changed\n' >> "$LROOT/link/main.go"
+  lrun "$OLDSB/old.sh" send --skip-capture --to 127.0.0.1:9
+  check "X5 a helper built from older source is rebuilt" out_has "Building the transfer helper"
+  check "X5 an unreachable new Mac is reported (exit 1)" rc_is 1
+  check "X5 with what to check" out_has "could not connect to the new Mac"
+
+  # --- X6: no helper and no Go: say what to install ------------------------------
+  rm -rf "${LROOT:?}/bin"
+  sandbox l6; side nogo "$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  if PATH="$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" command -v go >/dev/null 2>&1; then
+    skip "X6 Go is in a system folder here"
+  else
+    lrun "$SB/nogo.sh" receive --no-bonjour --wait 5s
+    check "X6 without Go or a built helper, receive fails (exit 1)" rc_is 1
+    check "X6 and says how to get Go" out_has "brew install go"
+  fi
+
+  # --- X7: bad options are refused before anything happens -----------------------
+  lrun "$SB/nogo.sh" receive --wait banana
+  check "X7 a bad --wait is refused (exit 2)" rc_is 2
+  lrun "$SB/nogo.sh" send --to
+  check "X7 --to without an address is refused (exit 2)" rc_is 2
+  check "X7 and nothing is captured" absent "$D/payload"
+fi
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do

@@ -1,0 +1,65 @@
+name: release
+
+# On a version tag (v0.2.0), build the transfer helper for Apple silicon and Intel,
+# package it with the scripts, and publish a GitHub release with a sha256 and a
+# build provenance attestation. See CONTRIBUTING.md, "Cutting a release".
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache: false
+      - name: Check the version in migrate matches the tag
+        run: |
+          v="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' migrate)"
+          [ "v$v" = "$TAG" ] || { echo "migrate says VERSION=$v but the tag is $TAG"; exit 1; }
+      - name: Test the helper
+        working-directory: link
+        run: go vet ./... && go test -race -count=1 ./...
+      - name: Build a universal helper
+        run: |
+          mkdir -p dist/bin
+          for arch in arm64 amd64; do
+            (cd link && CGO_ENABLED=0 GOOS=darwin GOARCH=$arch GOTOOLCHAIN=local \
+              go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "../dist/mm-link-$arch" .)
+          done
+          lipo -create -output dist/bin/mm-link dist/mm-link-arm64 dist/mm-link-amd64
+          lipo -info dist/bin/mm-link
+          dist/bin/mm-link version
+          # The stamp tells `migrate send/receive` the helper matches the shipped source.
+          /bin/bash lib/link.sh stamp > dist/bin/mm-link.src
+      - name: Package
+        run: |
+          name="migration-machine-$TAG"
+          mkdir -p stage
+          git archive --prefix="$name/" HEAD | tar -x -C stage
+          cp -R dist/bin "stage/$name/bin"
+          COPYFILE_DISABLE=1 tar -C stage -czf "dist/$name.tar.gz" "$name"
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" && cat "$name.tar.gz.sha256")
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/migration-machine-*.tar.gz
+            dist/bin/mm-link
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes \
+            "dist/migration-machine-$TAG.tar.gz" "dist/migration-machine-$TAG.tar.gz.sha256"

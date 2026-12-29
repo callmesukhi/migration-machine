@@ -33,14 +33,21 @@ The formula pins a stable release via `url` + `sha256` (currently `v0.1.0`).
 brew install --HEAD callmesukhi/tap/migration-machine
 ```
 
-To cut a new version, tag it, hash the tarball, bump the formula, and copy it
-into the tap repo:
+To cut a new version, tag it (the release workflow publishes the release
+asset), point the formula at that asset, and copy it into the tap repo. From
+v0.2.0 on, use the release asset rather than the source archive: it includes
+the prebuilt transfer helper (`bin/mm-link`), so `brew install` needs no Go.
 
 ```bash
 git tag vX.Y.Z && git push origin vX.Y.Z
-curl -fsSL https://github.com/callmesukhi/migration-machine/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 256
-# update `url` and `sha256` in migration-machine.rb, then copy it into homebrew-tap/Formula/
+# once the release workflow has finished:
+curl -fsSL https://github.com/callmesukhi/migration-machine/releases/download/vX.Y.Z/migration-machine-vX.Y.Z.tar.gz.sha256
+# set `url` to .../releases/download/vX.Y.Z/migration-machine-vX.Y.Z.tar.gz and `sha256`
+# to that hash in migration-machine.rb, then copy it into homebrew-tap/Formula/
 ```
+
+`brew install --HEAD` builds the helper from source, so it pulls in Go as a
+build dependency.
 
 ## Notes
 

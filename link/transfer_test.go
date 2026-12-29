@@ -1,0 +1,591 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func randomData(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+// makeData builds a small data folder like `migrate capture` would.
+func makeData(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "migration-data")
+	files := map[string][]byte{
+		"payload/a.txt":                   []byte("first file\n"),
+		"payload/big.bin":                 randomData(1536 << 10),
+		"payload/empty":                   nil,
+		"payload/home/.zshrc":             []byte("export EDITOR=vim\n"),
+		"payload/home/.config/git/config": []byte("[user]\n\tname = Ada\n"),
+		"payload/ro/inside":               []byte("in a read-only folder\n"),
+		"payload/.DS_Store":               []byte("finder litter, not sent"),
+		"manifest/brew.txt":               []byte("jq\nripgrep\n"),
+		"secrets/secrets.dmg":             randomData(300 << 10),
+		"SHA256SUMS":                      []byte("not checked by mm-link, only hashed\n"),
+	}
+	for p, b := range files {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(t, os.Chmod(filepath.Join(dir, "payload/home/.zshrc"), 0o644))
+	must(t, os.Chmod(filepath.Join(dir, "payload/a.txt"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(dir, "payload/empty-dir"), 0o750))
+	must(t, os.Symlink(".config/vim/vimrc", filepath.Join(dir, "payload/home/.vimrc")))
+	must(t, os.Symlink("/etc/hosts", filepath.Join(dir, "payload/home/abs-link")))
+	old := time.Date(2021, 3, 4, 5, 6, 7, 891011000, time.UTC)
+	must(t, os.Chtimes(filepath.Join(dir, "payload/home/.zshrc"), old, old))
+	must(t, os.Chmod(filepath.Join(dir, "payload/ro"), 0o500))
+	t.Cleanup(func() { unlock(dir) })
+	return dir
+}
+
+func unlock(dir string) {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// snapshot describes every entry under dir that a transfer must reproduce.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if rel == "." || d.Name() == ".DS_Store" {
+			return nil
+		}
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, _ := os.Readlink(p)
+			out[rel] = "link " + target
+		case info.IsDir():
+			out[rel] = fmt.Sprintf("dir %o", info.Mode().Perm())
+		default:
+			b, _ := os.ReadFile(p)
+			sum := sha256.Sum256(b)
+			out[rel] = fmt.Sprintf("file %o %d %s %d", info.Mode().Perm(), len(b), hex.EncodeToString(sum[:8]), info.ModTime().UnixNano())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func sameTree(t *testing.T, src, dst string) {
+	t.Helper()
+	a, b := snapshot(t, src), snapshot(t, dst)
+	for k, v := range a {
+		if b[k] != v {
+			t.Errorf("%s: sent %q, received %q", k, v, b[k])
+		}
+	}
+	for k, v := range b {
+		if _, ok := a[k]; !ok {
+			t.Errorf("%s arrived but was not sent (%q)", k, v)
+		}
+	}
+}
+
+// watch collects one side's output and reports the code it shows.
+type watch struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	code chan string
+	sent bool
+}
+
+var codeLine = regexp.MustCompile(`type this code:\s+(\d{3} \d{3})`)
+
+func newWatch() *watch { return &watch{code: make(chan string, 1)} }
+
+func (w *watch) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	if !w.sent {
+		if m := codeLine.FindStringSubmatch(w.buf.String()); m != nil {
+			w.sent = true
+			w.code <- m[1]
+		}
+	}
+	return len(p), nil
+}
+
+func (w *watch) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+type outcome struct {
+	recvErr, sendErr error
+	recvOut, sendOut string
+}
+
+type plan struct {
+	recv      func(*recvOpts)
+	send      func(*sendOpts)
+	typeCodes func(recvCode, sendCode string, toReceiver, toSender io.Writer)
+}
+
+// transfer runs receive and send against each other on this machine, typing the
+// codes the way two people would.
+func transfer(t *testing.T, src, dst string, pl plan) outcome {
+	t.Helper()
+	portFile := filepath.Join(t.TempDir(), "port")
+	rin, rinW := io.Pipe()
+	sin, sinW := io.Pipe()
+	defer rinW.Close()
+	defer sinW.Close()
+	rw, sw := newWatch(), newWatch()
+	ro := recvOpts{dir: dst, name: "New Mac", bind: "127.0.0.1", noBonjour: true, wait: 20 * time.Second, reconnect: 10 * time.Second, portFile: portFile}
+	if pl.recv != nil {
+		pl.recv(&ro)
+	}
+	var res outcome
+	rdone, sdone := make(chan struct{}), make(chan struct{})
+	go func() {
+		res.recvErr = doReceive(ro, newUI(rin, rw), io.Discard)
+		close(rdone)
+	}()
+	port := ""
+	for i := 0; i < 500 && port == ""; i++ {
+		if b, err := os.ReadFile(portFile); err == nil {
+			port = strings.TrimSpace(string(b))
+		} else {
+			select {
+			case <-rdone:
+				res.recvOut = rw.String()
+				return res
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	if port == "" {
+		t.Fatal("the receiver never listened")
+	}
+	so := sendOpts{dir: src, to: "127.0.0.1:" + port, name: "Old Mac", wait: 5 * time.Second, reconnect: 10 * time.Second}
+	if pl.send != nil {
+		pl.send(&so)
+	}
+	go func() {
+		res.sendErr = doSend(so, newUI(sin, sw))
+		close(sdone)
+	}()
+	go func() {
+		var rc, sc string
+		for rc == "" || sc == "" {
+			select {
+			case rc = <-rw.code:
+			case sc = <-sw.code:
+			case <-rdone:
+				return
+			case <-sdone:
+				return
+			}
+		}
+		if pl.typeCodes != nil {
+			pl.typeCodes(rc, sc, rinW, sinW)
+			return
+		}
+		fmt.Fprintln(rinW, sc)
+		fmt.Fprintln(sinW, rc)
+	}()
+	for _, d := range []chan struct{}{rdone, sdone} {
+		select {
+		case <-d:
+		case <-time.After(90 * time.Second):
+			t.Fatalf("transfer hung.\nreceiver:\n%s\nsender:\n%s", rw.String(), sw.String())
+		}
+	}
+	res.recvOut, res.sendOut = rw.String(), sw.String()
+	return res
+}
+
+func (r outcome) dump() string {
+	return fmt.Sprintf("receiver (%v):\n%s\nsender (%v):\n%s", r.recvErr, r.recvOut, r.sendErr, r.sendOut)
+}
+
+func TestTransferEndToEnd(t *testing.T) {
+	src := makeData(t)
+	dst := filepath.Join(t.TempDir(), "new-home", "migration-data")
+	fpOut := filepath.Join(t.TempDir(), "fp")
+	ob, err := scanFolder(src)
+	must(t, err)
+	ob.root.Close()
+
+	r := transfer(t, src, dst, plan{
+		recv: func(o *recvOpts) { o.fpOut = fpOut },
+		send: func(o *sendOpts) { o.fingerprint = ob.fingerprint[:12] },
+	})
+	if r.recvErr != nil || r.sendErr != nil {
+		t.Fatal(r.dump())
+	}
+	t.Cleanup(func() { unlock(dst) })
+	sameTree(t, src, dst)
+	if fi, err := os.Stat(dst); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the data folder should be private (0700): %v %v", fi.Mode().Perm(), err)
+	}
+	if _, err := os.Lstat(incomingDir(dst)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the staging folder was left behind: %v", err)
+	}
+	if b, _ := os.ReadFile(fpOut); strings.TrimSpace(string(b)) != ob.fingerprint {
+		t.Errorf("fingerprint written as %q, want %q", b, ob.fingerprint)
+	}
+	for _, want := range []string{"Paired with Old Mac", "Done: received 9 file(s)"} {
+		if !strings.Contains(r.recvOut, want) {
+			t.Errorf("receiver output lacks %q:\n%s", want, r.recvOut)
+		}
+	}
+	if !strings.Contains(r.sendOut, "Done: the new Mac has all 9 file(s)") {
+		t.Errorf("sender output lacks the result:\n%s", r.sendOut)
+	}
+}
+
+func TestWrongCodeSendsNothing(t *testing.T) {
+	src := makeData(t)
+	dst := filepath.Join(t.TempDir(), "migration-data")
+	r := transfer(t, src, dst, plan{
+		typeCodes: func(rc, sc string, toReceiver, toSender io.Writer) {
+			wrong := fmt.Sprintf("%03d %s", (atoi(rc[:3])+1)%1000, rc[4:])
+			for i := 0; i < maxCodeTries; i++ {
+				fmt.Fprintln(toSender, wrong)
+			}
+		},
+	})
+	if r.sendErr == nil || r.recvErr == nil {
+		t.Fatalf("a wrong code did not stop both sides.\n%s", r.dump())
+	}
+	if !strings.Contains(r.recvErr.Error(), "did not match") {
+		t.Errorf("the new Mac was not told why: %v", r.recvErr)
+	}
+	for _, p := range []string{dst, incomingDir(dst)} {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s was created although pairing failed", p)
+		}
+	}
+	if strings.Count(r.sendOut, "That is not the code") != maxCodeTries-1 {
+		t.Errorf("expected %d retries:\n%s", maxCodeTries-1, r.sendOut)
+	}
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, c := range s {
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+func TestExistingTargetIsRefused(t *testing.T) {
+	dst := filepath.Join(t.TempDir(), "migration-data")
+	must(t, os.MkdirAll(dst, 0o700))
+	must(t, os.WriteFile(filepath.Join(dst, "keep"), []byte("x"), 0o600))
+	err := doReceive(recvOpts{dir: dst, noBonjour: true, bind: "127.0.0.1", wait: time.Second}, newUI(strings.NewReader(""), io.Discard), io.Discard)
+	if err == nil || exitCode(err) != 2 || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("an existing data folder was not refused: %v", err)
+	}
+
+	// An empty folder is fine to fill.
+	empty := filepath.Join(t.TempDir(), "empty")
+	must(t, os.Mkdir(empty, 0o700))
+	if _, err := checkTarget(empty); err != nil {
+		t.Fatalf("an empty folder was refused: %v", err)
+	}
+}
+
+func TestScanRefusesIncompleteFolders(t *testing.T) {
+	cases := map[string]func(dir string){
+		"capture did not finish": func(dir string) {
+			must(t, os.WriteFile(filepath.Join(dir, ".capture-in-progress"), nil, 0o600))
+		},
+		"no SHA256SUMS": func(dir string) {
+			must(t, os.Remove(filepath.Join(dir, "SHA256SUMS")))
+		},
+		"no manifest folder": func(dir string) {
+			must(t, os.RemoveAll(filepath.Join(dir, "manifest")))
+		},
+		"a named pipe": func(dir string) {
+			must(t, syscall.Mkfifo(filepath.Join(dir, "payload/pipe"), 0o600))
+		},
+	}
+	for name, breakIt := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := makeData(t)
+			breakIt(dir)
+			if _, err := scanFolder(dir); err == nil || exitCode(err) != 2 {
+				t.Fatalf("not refused: %v", err)
+			}
+		})
+	}
+	dir := makeData(t)
+	must(t, os.RemoveAll(filepath.Join(dir, "secrets")))
+	if _, err := scanFolder(dir); err != nil {
+		t.Fatalf("a data folder without secrets/ was refused: %v", err)
+	}
+}
+
+func TestScanMatchesIntegrityRules(t *testing.T) {
+	dir := makeData(t)
+	must(t, os.WriteFile(filepath.Join(dir, "secrets/secrets.dmg.new"), []byte("half"), 0o600))
+	ob, err := scanFolder(dir)
+	must(t, err)
+	defer ob.root.Close()
+	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	h := sha256.Sum256(sums)
+	if ob.fingerprint != hex.EncodeToString(h[:]) {
+		t.Fatal("the fingerprint is not the SHA-256 of SHA256SUMS")
+	}
+	for _, e := range ob.entries {
+		if strings.HasSuffix(e.Path, ".DS_Store") || e.Path == "secrets/secrets.dmg.new" {
+			t.Errorf("%s should not be sent", e.Path)
+		}
+	}
+	if err := validateEntries(ob.entries); err != nil {
+		t.Fatalf("a real data folder does not validate: %v", err)
+	}
+}
+
+func TestValidateRejectsUnsafeLists(t *testing.T) {
+	h := strings.Repeat("a", 64)
+	base := func() []entry {
+		return []entry{
+			{Path: "payload", Type: "d", Mode: 0o700},
+			{Path: "manifest", Type: "d", Mode: 0o700},
+			{Path: sumsName, Type: "f", Mode: 0o600, SHA256: h},
+		}
+	}
+	if err := validateEntries(base()); err != nil {
+		t.Fatalf("a minimal list was refused: %v", err)
+	}
+	bad := map[string][]entry{
+		"parent dir":       {{Path: "payload/../x", Type: "f", SHA256: h}},
+		"absolute":         {{Path: "/etc/passwd", Type: "f", SHA256: h}},
+		"dot":              {{Path: "payload/./x", Type: "f", SHA256: h}},
+		"double slash":     {{Path: "payload//x", Type: "f", SHA256: h}},
+		"newline":          {{Path: "payload/a\nb", Type: "f", SHA256: h}},
+		"unknown top":      {{Path: "evil", Type: "f", SHA256: h}},
+		"top file":         {{Path: "payload2", Type: "d"}},
+		"no parent":        {{Path: "payload/a/b", Type: "f", SHA256: h}},
+		"inside a link":    {{Path: "payload/l", Type: "l", Target: "/tmp"}, {Path: "payload/l/x", Type: "f", SHA256: h}},
+		"inside a file":    {{Path: "payload/f", Type: "f", SHA256: h}, {Path: "payload/f/x", Type: "f", SHA256: h}},
+		"duplicate":        {{Path: "payload/f", Type: "f", SHA256: h}, {Path: "payload/f", Type: "d"}},
+		"setuid":           {{Path: "payload/f", Type: "f", Mode: 0o4755, SHA256: h}},
+		"bad hash":         {{Path: "payload/f", Type: "f", SHA256: "xyz"}},
+		"upper hash":       {{Path: "payload/f", Type: "f", SHA256: strings.Repeat("A", 64)}},
+		"negative size":    {{Path: "payload/f", Type: "f", Size: -1, SHA256: h}},
+		"empty link":       {{Path: "payload/l", Type: "l"}},
+		"unknown type":     {{Path: "payload/s", Type: "s"}},
+		"file with target": {{Path: "payload/f", Type: "f", SHA256: h, Target: "x"}},
+	}
+	for name, extra := range bad {
+		if err := validateEntries(append(base(), extra...)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := validateEntries(base()[:2]); err == nil {
+		t.Error("a list without SHA256SUMS was accepted")
+	}
+}
+
+// flaky breaks a connection after n bytes have been written to it.
+type flaky struct {
+	net.Conn
+	left atomic.Int64
+}
+
+func (f *flaky) Write(p []byte) (int, error) {
+	if f.left.Add(-int64(len(p))) < 0 {
+		f.Conn.Close()
+		return 0, errors.New("simulated network drop")
+	}
+	return f.Conn.Write(p)
+}
+
+func breakFirstConnection(t *testing.T, after int64, thenFail bool) {
+	t.Helper()
+	calls := 0
+	saved, savedPause := dialer, reconnectPause
+	reconnectPause = 50 * time.Millisecond
+	dialer = func(ctx context.Context, addrs []string) (net.Conn, error) {
+		calls++
+		if calls > 1 && thenFail {
+			return nil, errors.New("simulated: the new Mac is unreachable")
+		}
+		c, err := dialFirst(ctx, addrs)
+		if err != nil || calls > 1 {
+			return c, err
+		}
+		f := &flaky{Conn: c}
+		f.left.Store(after)
+		return f, nil
+	}
+	t.Cleanup(func() { dialer, reconnectPause = saved, savedPause })
+}
+
+func TestReconnectsAfterADrop(t *testing.T) {
+	src := makeData(t)
+	dst := filepath.Join(t.TempDir(), "migration-data")
+	breakFirstConnection(t, 700<<10, false)
+	r := transfer(t, src, dst, plan{})
+	if r.recvErr != nil || r.sendErr != nil {
+		t.Fatal(r.dump())
+	}
+	t.Cleanup(func() { unlock(dst) })
+	sameTree(t, src, dst)
+	if !strings.Contains(r.sendOut, "Reconnected.") || !strings.Contains(r.recvOut, "The old Mac reconnected.") {
+		t.Fatalf("no reconnect happened:\n%s", r.dump())
+	}
+	if !strings.Contains(r.recvOut, "Continuing:") {
+		t.Errorf("the second connection resent everything:\n%s", r.recvOut)
+	}
+}
+
+func TestNextRunContinuesWhereTheLastStopped(t *testing.T) {
+	src := makeData(t)
+	dst := filepath.Join(t.TempDir(), "migration-data")
+	breakFirstConnection(t, 700<<10, true)
+	r := transfer(t, src, dst, plan{
+		recv: func(o *recvOpts) { o.reconnect = 300 * time.Millisecond },
+		send: func(o *sendOpts) { o.reconnect = 300 * time.Millisecond },
+	})
+	if r.recvErr == nil || r.sendErr == nil {
+		t.Fatalf("the broken run did not fail:\n%s", r.dump())
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("a half-received data folder was put in place")
+	}
+	t.Cleanup(func() { unlock(incomingDir(dst)) })
+
+	// Spoil a file that already arrived: it must be noticed and sent again.
+	spoilt := filepath.Join(incomingDir(dst), "tree", "payload", "a.txt")
+	b, err := os.ReadFile(spoilt)
+	if err != nil {
+		t.Fatalf("the first run kept nothing: %v\n%s", err, r.dump())
+	}
+	b[0] ^= 0xff
+	must(t, os.WriteFile(spoilt, b, 0o600))
+
+	dialer = dialFirst
+	r = transfer(t, src, dst, plan{})
+	if r.recvErr != nil || r.sendErr != nil {
+		t.Fatal(r.dump())
+	}
+	t.Cleanup(func() { unlock(dst) })
+	sameTree(t, src, dst)
+	if !strings.Contains(r.recvOut, "Continuing:") {
+		t.Errorf("the second run started over:\n%s", r.recvOut)
+	}
+}
+
+// A sender whose bytes do not match what it listed is caught, and nothing is kept.
+func TestReceiverRejectsDataThatDoesNotMatch(t *testing.T) {
+	ca, cb := channels(t)
+	dst := filepath.Join(t.TempDir(), "migration-data")
+	st, err := openStage(dst)
+	must(t, err)
+	t.Cleanup(func() { unlock(incomingDir(dst)) })
+	listed := []byte("what was listed\n")
+	sent := []byte("something else!\n")
+	sum := sha256.Sum256(listed)
+	sums := sha256.Sum256([]byte("sums"))
+	fp := hex.EncodeToString(sums[:])
+	entries := []entry{
+		{Path: "payload", Type: "d", Mode: 0o700},
+		{Path: "payload/f", Type: "f", Mode: 0o600, Size: int64(len(listed)), SHA256: hex.EncodeToString(sum[:])},
+		{Path: "manifest", Type: "d", Mode: 0o700},
+		{Path: sumsName, Type: "f", Mode: 0o600, Size: 4, SHA256: fp},
+	}
+	go func() {
+		_ = ca.sendJSON(msgList, listMsg{Entries: entries})
+		_ = ca.sendJSON(msgListEnd, listEnd{Fingerprint: fp, Entries: len(entries)})
+		_ = ca.expect(msgNeed, nil)
+		_ = ca.expect(msgNeedEnd, nil)
+		_ = ca.sendJSON(msgFile, fileMsg{I: 1})
+		_ = ca.send(msgData, sent)
+		_ = ca.send(msgFileEnd, nil)
+	}()
+	_, err = runReceive(cb, st, newUI(strings.NewReader(""), io.Discard))
+	if err == nil || !strings.Contains(err.Error(), "arrived different") {
+		t.Fatalf("mismatching data was accepted: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(incomingDir(dst), partName("payload/f"))); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the bad part was kept")
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the data folder was created")
+	}
+}
+
+func TestSenderNoticesAChangedFile(t *testing.T) {
+	dir := makeData(t)
+	ob, err := scanFolder(dir)
+	must(t, err)
+	defer ob.root.Close()
+	must(t, os.WriteFile(filepath.Join(dir, "payload/a.txt"), []byte("changed after listing, longer\n"), 0o600))
+	ca, _ := channels(t)
+	idx := -1
+	for i, e := range ob.entries {
+		if e.Path == "payload/a.txt" {
+			idx = i
+		}
+	}
+	u := newUI(strings.NewReader(""), io.Discard)
+	err = sendFile(ca, ob, needItem{I: idx}, newProgress(u, "Sent", 0))
+	if err == nil || !isFatal(err) || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("a changed file was sent: %v", err)
+	}
+}
+
+func TestHumanBytes(t *testing.T) {
+	for n, want := range map[int64]string{0: "0 bytes", 999: "999 bytes", 1500: "1.5 KB", 2_500_000: "2.5 MB", 3_000_000_000: "3.0 GB"} {
+		if got := humanBytes(n); got != want {
+			t.Errorf("humanBytes(%d) = %q, want %q", n, got, want)
+		}
+	}
+}

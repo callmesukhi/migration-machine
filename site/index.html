@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>migration-machine: move your Mac setup, no Migration Assistant</title>
-<meta name="description" content="Capture your Mac config, carry one folder, and provision a new Mac from a manifest you control. Manifest-driven, modular, encrypted secrets, no Migration Assistant or Time Machine.">
+<meta name="description" content="Capture your Mac config, send it straight to the new Mac over your network, and provision it from a manifest you control. Manifest-driven, modular, encrypted secrets, no Migration Assistant or Time Machine.">
 <meta property="og:title" content="migration-machine">
 <meta property="og:description" content="Move your whole Mac setup to a new machine without Migration Assistant or Time Machine.">
 <meta property="og:type" content="website">
@@ -167,7 +167,7 @@
   <h1><span class="ln">Your whole Mac,</span><span class="ln">in <span class="h-mark">one folder.</span></span></h1>
   <div class="h-hero-grid">
     <div>
-      <p class="lede">Capture your setup, carry one folder, and provision the new Mac from a manifest you can read.</p>
+      <p class="lede">Capture your setup, send it straight to the new Mac, and provision it from a manifest you can read.</p>
       <div class="cmd"><span class="pr">$</span><code><span class="nw">curl -fsSL https://migration-machine.callmesukhi.com/install.sh</span> <span class="nw">| bash</span></code><button class="copy" type="button" data-copy="curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash">copy</button></div>
       <a class="lnk" href="builder">Build your manifest <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
     </div>
@@ -195,19 +195,20 @@
     </div>
   </div></div>
   <div class="act"><div class="wrap act-in">
-    <h2>Carry</h2>
+    <h2>Send</h2>
     <div class="act-body">
-      <p>One folder. Cloud sync, a USB stick, whatever you trust.</p>
-      <p>Secrets are already encrypted before they travel: SSH and GPG live in an AES-256 disk image, and its safety is your passphrase. Capture ends with a fingerprint of the folder. Write it down, and on the new Mac check the folder against it.</p>
+      <p>One folder, straight to the new Mac over your Wi-Fi or a cable. Each Mac shows a code; type it into the other, and only those two Macs can talk.</p>
+      <p>The folder travels encrypted and picks up where it stopped if the connection drops. The new Mac checks every file against the old Mac's fingerprint before it keeps any. No network in common? A USB stick or cloud folder still works.</p>
       <ul class="tree">
-        <li class="root">~/Sync/migration/</li>
+        <li class="root">~/migration-data/</li>
         <li><span>payload/</span><span>dotfiles, ~/.config, app prefs</span></li>
         <li><span>manifest/</span><span>Brewfile, defaults, editor lists</span></li>
         <li><span>secrets/</span><span>secrets.dmg, AES-256 encrypted</span></li>
-        <li><span>SHA256SUMS</span><span>every file, checked before restore</span></li>
-        <li><span>logs/</span><span>capture and provision logs</span></li>
+        <li><span>SHA256SUMS</span><span>every file, checked on arrival</span></li>
+        <li><span>logs/</span><span>stays on the old Mac</span></li>
       </ul>
-      <div class="h-cli">migrate verify --fingerprint ID</div>
+      <div class="h-cli">migrate receive</div>
+      <div class="h-cli">migrate send</div>
     </div>
   </div></div>
   <div class="act"><div class="wrap act-in">
@@ -393,6 +394,19 @@ trust where it came from, run again with --trust.</pre></div>
           <p class="cap">Real output. The command exits with status 2 and runs nothing.</p>
         </article>
         <article class="h-proof rv">
+          <h3>It only talks to the Mac you paired.</h3>
+          <p>Each Mac shows a code that only the two of them can compute. Type the wrong one three times and the transfer stops before a single file leaves the old Mac.</p>
+          <div class="sheet"><pre><span class="t-p">$</span> migrate send
+  On the new Mac, type this code:  741 217
+  Type the code the new Mac shows: 111 111
+  That is not the code the new Mac shows. Check its screen and try again.
+  Type the code the new Mac shows: 111 111
+  That is not the code the new Mac shows. Check its screen and try again.
+  Type the code the new Mac shows: 111 111
+<span class="t-bad">ERROR:</span> the codes did not match, so nothing was sent. If you typed them right, another device may have answered: stop both Macs and run them again</pre></div>
+          <p class="cap">Real output of the transfer helper, trimmed to the pairing. The new Mac stopped too.</p>
+        </article>
+        <article class="h-proof rv">
           <h3>Run on real Macs in CI.</h3>
           <p>Every change runs on Apple silicon and Intel with the system bash 3.2, including a dry run of both shipped manifests.</p>
           <ul class="h-ci">
@@ -408,7 +422,7 @@ trust where it came from, run again with --trust.</pre></div>
 <section class="h-status" aria-labelledby="status-h">
   <div class="wrap h-sec">
     <h2 id="status-h">Tested on: nobody yet. Be the first line.</h2>
-    <p class="lede">The engine, the manifest parser, the installer, and the whole capture, verify, restore, doctor and undo path are tested in CI on real macOS. That suite uses the real <code>hdiutil</code> for the encrypted bundle, with stand-ins for Homebrew and <code>defaults</code> so it can never touch a real Mac; a separate job runs the real ones on CI runners. A full package install, the Xcode tools install, <code>pam_tid</code> and the swiftDialog window are not yet verified end to end. We'd rather show that than hide it.</p>
+    <p class="lede">The engine, the manifest parser, the installer, the transfer between two Macs, and the whole capture, verify, restore, doctor and undo path are tested in CI on real macOS. That suite uses the real <code>hdiutil</code> for the encrypted bundle, with stand-ins for Homebrew and <code>defaults</code> so it can never touch a real Mac; a separate job runs the real ones on CI runners. A full package install, the Xcode tools install, <code>pam_tid</code> and the swiftDialog window are not yet verified end to end. We'd rather show that than hide it.</p>
     <div class="h-status-grid">
       <div class="rv">
         <table class="h-log">
