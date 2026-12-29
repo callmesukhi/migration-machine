@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Manifest builder: migration-machine</title>
 <meta name="description" content="Build a migration-machine manifest in your browser: pick steps, choose Homebrew or MacPorts, and get the JSON plus the exact commands to dry-run it. Nothing leaves your machine.">
+<link rel="canonical" href="https://migration-machine.callmesukhi.com/builder">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -83,8 +84,8 @@
 <body>
 <a class="skiplink" href="#main">Skip to content</a>
 <nav class="nav" aria-label="Main"><div class="nav-in">
-  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
-  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html" aria-current="page">Builder</a><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
+  <a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="./">Home</a><a href="builder" aria-current="page">Builder</a><a href="docs">Docs</a><a href="manifest">Manifest</a><a href="demo">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
   <div class="nav-right">
     <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
     <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
@@ -157,12 +158,13 @@
   var CATALOG = [
     { id: "xcode-clt", title: "Xcode Command Line Tools", sub: "git and python3, which every later step relies on.", run: "steps/xcode-clt.sh", val: "/usr/bin/xcode-select -p >/dev/null 2>&1", req: true, tags: ["sudo", "net"], t: 240 },
     { id: "package-manager", title: "Package manager", sub: "Installs Homebrew or MacPorts if it is missing.", run: "steps/package-manager.sh", val: null, req: true, tags: ["sudo", "net"], t: 90 },
-    { id: "secrets", title: "SSH & GPG keys", sub: "Mounts the encrypted bundle; asks for the passphrase once.", run: "steps/secrets.sh", val: "ls $HOME/.ssh/id_* >/dev/null 2>&1", req: false, tags: ["pw"], t: 15 },
+    { id: "secrets", title: "SSH & GPG keys", sub: "Mounts the encrypted bundle; asks for the passphrase once.", run: "steps/secrets.sh", val: '/bin/bash "$MIGRATE_ROOT/steps/secrets.sh" --check', req: false, tags: ["pw"], t: 15 },
     { id: "packages", title: "Packages & apps", sub: "brew bundle from your captured Brewfile.", run: "steps/packages.sh", val: "", req: false, tags: ["net"], t: 600 },
     { id: "dotfiles", title: "Dotfiles", sub: "Clones your repo and runs its installer.", run: "steps/dotfiles.sh", val: "test -e $HOME/.config/dotfiles", req: false, tags: ["net"], t: 20 },
     { id: "macos-defaults", title: "macOS system settings", sub: "Re-applies captured defaults (Dock, Finder, keyboard).", run: "steps/macos-defaults.sh", val: "", req: false, tags: [], t: 10 },
     { id: "restore-config", title: "App preferences & config", sub: "Imports plists, editor settings and ~/.config.", run: "steps/restore-config.sh", val: "", req: false, tags: [], t: 30 },
-    { id: "touchid-sudo", title: "TouchID for sudo", sub: "Adds pam_tid to /etc/pam.d/sudo_local.", run: "steps/touchid-sudo.sh", val: "grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null", req: false, tags: ["sudo"], t: 5 }
+    { id: "touchid-sudo", title: "TouchID for sudo", sub: "Adds pam_tid to /etc/pam.d/sudo_local.", run: "steps/touchid-sudo.sh", val: "grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null", req: false, tags: ["sudo"], t: 5 },
+    { id: "toolchains", title: "Language toolchains", sub: "Reinstalls node, python and ruby versions and global tools.", run: "steps/toolchains.sh", val: "", req: false, tags: ["net"], t: 120 }
   ];
   var state = { pm: "brew", name: "local-mymac", repo: "git@github.com:you/dotfiles.git", pkg: "", data: "~/Sync/migration",
     order: CATALOG.map(function (s) { return s.id; }), on: {} };
@@ -302,7 +304,7 @@
 })();
 </script>
 
-<footer><div class="wrap foot"><div><a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>Everything on this page runs in your browser. MIT licensed. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
+<footer><div class="wrap foot"><div><a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>Everything on this page runs in your browser. MIT licensed. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="docs">Docs</a><a href="manifest">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
 <script src="app.js"></script>
 </body>
 </html>

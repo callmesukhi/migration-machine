@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Docs: migration-machine</title>
 <meta name="description" content="Install, commands, quick start, the safety model, and the manual checklist for migration-machine.">
+<link rel="canonical" href="https://migration-machine.callmesukhi.com/docs">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -14,8 +15,8 @@
 <body>
 <a class="skiplink" href="#main">Skip to content</a>
 <nav class="nav" aria-label="Main"><div class="nav-in">
-  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
-  <div class="nav-links" id="nav-links"><a href="index.html">Home</a><a href="builder.html">Builder</a><a href="docs.html" aria-current="page">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
+  <a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="./">Home</a><a href="builder">Builder</a><a href="docs" aria-current="page">Docs</a><a href="manifest">Manifest</a><a href="demo">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
   <div class="nav-right">
     <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
     <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
@@ -28,14 +29,14 @@
   <aside class="sidebar" aria-label="Documentation">
     <section><h4>Start</h4><a href="#wizard">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a></section>
     <section><h4>Runbook</h4><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a></section>
-    <section><h4>Reference</h4><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a><a href="manifest.html">Manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
+    <section><h4>Reference</h4><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a><a href="manifest">Manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
   </aside>
 
   <article id="main">
     <span class="eyebrow">Docs</span>
     <h1>Migrate, end to end.</h1>
-    <p class="intro">Run <code>capture</code> on the old Mac, carry the data folder over, then <code>provision</code> on the new one. Always dry-run first, and read the manual checklist before you start: it's the difference between a smooth first day and a week of "why is this broken".</p>
-    <div class="doc-meta"><span class="chip">plain bash · macOS</span><span class="chip">updated for <b>v0.1.0</b></span></div>
+    <p class="intro">Run <code>audit</code> and <code>capture</code> on the old Mac, carry the data folder over, <code>verify</code> it, then restore or <code>provision</code> on the new one and run <code>doctor</code>. Look before you apply (<code>--plan</code> and <code>--dry-run</code> change nothing), and read the manual checklist before you start: it's the difference between a smooth first day and a week of "why is this broken".</p>
+    <div class="doc-meta"><span class="chip">plain bash · macOS</span><span class="chip">covers <b>main</b>, not yet released</span></div>
 
     <h2 id="wizard">Guided setup</h2>
     <p>The fastest path: one command, then a clickable setup. No <code>git clone</code>, no flags.</p>
@@ -63,15 +64,30 @@ migrate wizard</pre></div>
     <h2 id="old-mac">On the old Mac</h2>
     <ol>
       <li>Give your terminal <b>Full Disk Access</b> (System Settings → Privacy &amp; Security). Without it, some files are unreadable and silently skipped.</li>
-      <li>Capture into your data folder:</li>
+      <li><b>Audit first.</b> This only reads. It lists work that exists only on this Mac and that a capture cannot save: uncommitted changes, commits that are on no remote (including ones only a detached HEAD or a local tag keeps), repositories with no remote, stashes, secret-looking files that git ignores (names only), apps in no Brewfile, launch agents, crontab and Docker volumes. Fix what it lists and run it until it is quiet.</li>
     </ol>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate audit">copy</button></div>
+<pre>./migrate audit        # add --root ~/clients for code outside the usual folders</pre></div>
+    <ol start="3"><li>Capture into a <b>fresh</b> data folder (a folder from an earlier capture keeps its old files):</li></ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration capture">copy</button></div>
 <pre>./migrate --data ~/Sync/migration capture</pre></div>
     <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b>Store the passphrase in a password manager.</b> You're asked to set one for the encrypted secrets bundle. Lose it and the bundle is unrecoverable.</div></div>
-    <ol start="3"><li>Skim <code>~/Sync/migration/logs/capture-*.log</code> for a <code>WARN</code> about anything skipped.</li><li>Let your transport (cloud sync, drive) finish copying the folder.</li></ol>
+    <ol start="4"><li><b>Write down the fingerprint</b> capture prints at the end (<code>Fingerprint: 3fa9c2d1e07b44aa</code>). It is how you will know on the new Mac that the folder is the one you made.</li><li>Read the end of the output. Capture names every credential file it kept out of the plaintext, and exits 3 if anything needs a decision. The full report is <code>manifest/capture-report.txt</code>.</li><li>Prove it, including that your passphrase really opens the bundle:</li></ol>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration verify --secrets">copy</button></div>
+<pre>./migrate --data ~/Sync/migration verify --secrets</pre></div>
+    <ol start="7"><li>Let your transport (cloud sync, drive) finish copying the folder.</li></ol>
 
     <h2 id="new-mac">On the new Mac</h2>
-    <p>Pick the manifest that matches your package manager, copy it, point it at your dotfiles repo, then dry-run. Prefer clicking? The <a href="builder.html">manifest builder</a> writes the file for you.</p>
+    <p>Check the folder is complete and is the capture you noted. <code>verify</code> refuses one that is still syncing, has files missing or changed, or has a different fingerprint:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration verify --fingerprint 3fa9c2d1e07b44aa">copy</button></div>
+<pre>./migrate --data ~/Sync/migration verify --fingerprint 3fa9c2d1e07b44aa</pre></div>
+    <p>Then look before you leap. <code>--plan</code> lists every file it would add (<code>NEW</code>) or change (<code>CHG</code>) and every preference domain it would import, and changes nothing. Add <code>--diff</code> for text changes (anything that looks like a credential is hidden):</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration restore --plan --diff">copy</button></div>
+<pre>./migrate --data ~/Sync/migration restore --plan --diff</pre></div>
+    <p>Restore. Whatever it replaces is copied to <code>~/.migration-machine-state/restores/</code> on this Mac first (kept apart from the install folder, so updating the tool never deletes it), and the run can be undone:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration restore">copy</button></div>
+<pre>./migrate --data ~/Sync/migration restore</pre></div>
+    <p>Prefer a manifest (packages, your dotfiles repo, macOS settings, TouchID for sudo)? Pick the one that matches your package manager, copy it and point it at your dotfiles repo. The <a href="builder">manifest builder</a> writes the file for you.</p>
     <div class="cb" data-tabs>
       <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-t="brew">Homebrew</button><button role="tab" aria-selected="false" data-t="port">MacPorts</button></div>
       <div class="tabpanel" data-p="brew"><pre>cp manifests/example-homebrew.json manifests/local-mymac.json
@@ -86,6 +102,10 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration bootstrap -m local-mymac">copy</button></div>
 <pre>./migrate --data ~/Sync/migration bootstrap -m local-mymac</pre></div>
     <div class="note tip"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg></span><div>Run from a <b>Terminal</b>, not a pure GUI launch. Secrets restore prompts for the passphrase and several steps use <code>sudo</code>; those prompts need a terminal.</div></div>
+    <p><b>Check the result</b> instead of assuming it. <code>doctor</code> compares this Mac with the capture: packages, dotfiles, toolchains, your shell, and the permissions on your keys. It exits 0 when everything matches, 3 when it works but needs a look, and 1 when something is wrong (a private key other users can read, for example):</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate doctor --online">copy</button></div>
+<pre>./migrate doctor --online     # --online also tests your GitHub SSH login</pre></div>
+    <p><b>Changed your mind?</b> <code>migrate undo</code> rolls the newest restore back from its journal: files it added are removed, files it replaced get their original back, and preferences are put back. A file you edited after the restore, its content or its permissions, is kept (add <code>--force</code> to replace it; your version is saved first). It does not uninstall Homebrew packages, editor extensions or language versions the restore installed.</p>
 
     <h2 id="checklist">Manual checklist</h2>
     <p>No script does these, by design. Budget an hour. Your progress is saved in this browser.</p>
@@ -103,16 +123,22 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
     <h2 id="commands">Commands</h2>
     <div class="tbl"><table class="ref">
       <tr><th>Command</th><th>What it does</th></tr>
-      <tr><td><code>migrate capture</code></td><td>Export this Mac's config into the data folder (run on the OLD Mac).</td></tr>
+      <tr><td><code>migrate audit</code></td><td>Find what a capture would miss: unpushed git work, secret-looking files, hand-installed apps. Read-only (OLD Mac).</td></tr>
+      <tr><td><code>migrate capture</code></td><td>Export this Mac's config into the data folder (run on the OLD Mac). Prints a fingerprint of the result.</td></tr>
+      <tr><td><code>migrate verify [--secrets] [--fingerprint ID]</code></td><td>Check the data folder is complete and unchanged, and optionally that it is the capture you noted. <code>--secrets</code> also opens the bundle with your passphrase.</td></tr>
       <tr><td><code>migrate provision -m M</code></td><td>Provision a fresh Mac from manifest <code>M</code> (run on the NEW Mac).</td></tr>
       <tr><td><code>migrate provision --list</code></td><td>List available manifests.</td></tr>
       <tr><td><code>migrate provision -m M --dry-run</code></td><td>Preview every step. Changes nothing.</td></tr>
       <tr><td><code>migrate provision -m M --only ID</code></td><td>Run a single step by id.</td></tr>
       <tr><td><code>migrate provision -m FILE --trust</code></td><td>Use a manifest from outside the install or data folder. Read it first.</td></tr>
-      <tr><td><code>migrate restore --only PHASE</code></td><td>Restore captured config only (no provisioning).</td></tr>
+      <tr><td><code>migrate restore --plan [--diff]</code></td><td>Show every file it would add or change. Changes nothing.</td></tr>
+      <tr><td><code>migrate restore [--yes]</code></td><td>Restore captured config (no provisioning). Backs up whatever it replaces.</td></tr>
+      <tr><td><code>migrate restore --only PHASE</code></td><td>One phase: brew, dotfiles, config, editors, apps, macos, browser, fonts, extras, toolchains, secrets.</td></tr>
+      <tr><td><code>migrate doctor [--online]</code></td><td>Compare this Mac with the capture: pass, warn or fail per area (NEW Mac).</td></tr>
+      <tr><td><code>migrate undo [--list|--dry-run|--all|--force]</code></td><td>Roll a restore back from its journal.</td></tr>
       <tr><td><code>migrate bootstrap -m M</code></td><td>Ensure Xcode CLT, then provision (bare Mac).</td></tr>
     </table></div>
-    <p class="muted">A global <code>--data DIR</code> goes before the command. <code>MIGRATE_UI=cli|gui|auto</code> forces the progress UI.</p>
+    <p class="muted">A global <code>--data DIR</code> goes before the command. <code>MIGRATE_UI=cli|gui|auto</code> forces the progress UI. Every command exits <code>0</code> (everything worked), <code>1</code> (something that matters failed), <code>2</code> (bad usage, or an unsafe input was refused) or <code>3</code> (finished, with warnings or findings to read).</p>
 
     <h2 id="safety">Safety</h2>
     <p>A migration tool touches your keys and your shell, so these checks are on by default.</p>
@@ -127,12 +153,21 @@ MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash i
       <li>A step's <code>run</code> must be a script inside the install: no absolute paths, no <code>..</code>, no symlink that leads outside. Every step is checked before any step runs.</li>
       <li>Config keys must be plain names (letters, digits, underscores), and a newline in a value can't add an extra environment variable.</li>
     </ul>
-    <p><b>Secrets</b> live in an AES-256 encrypted disk image. Its safety is your passphrase.</p>
-    <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b>Not yet verified on real hardware:</b> the engine, manifest parsing and installer are tested in CI on macOS, but the commands that change your system (Homebrew, <code>hdiutil</code>, <code>defaults</code>, <code>pam_tid</code>) haven't been exercised end to end. Treat your first run as a rehearsal on a spare Mac or VM.</div></div>
+    <p><b>Secrets</b> live in an AES-256 encrypted disk image. Its safety is your passphrase, which is never written to disk or put on a command line. Capture also scans what it copies and keeps any file that holds a token, key or password out of the plaintext folder.</p>
+    <p><b>The data folder is checked before it is used.</b> Capture writes <code>SHA256SUMS</code>; restore and provision refuse a folder that is incomplete or changed since capture. This catches corruption, a half-finished sync and later edits. It is <i>not</i> authentication: someone who can change the folder can change the sums too, so note the fingerprint capture prints and pass it to <code>--fingerprint</code> on the new Mac.</p>
+    <p><b>Restore never overwrites silently.</b> A file it replaces is backed up on the new Mac (not in the data folder, which may sync to the cloud), identical files are left alone, and <code>migrate undo</code> can reverse the run.</p>
+    <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b>Not yet verified end to end:</b> the capture, verify, restore, doctor and undo path is tested in CI on macOS with the real <code>hdiutil</code> and stand-ins for Homebrew and <code>defaults</code>, and a separate job runs the real ones. A full package install, the Xcode tools install, <code>pam_tid</code> and the swiftDialog window have not been exercised on real hardware. Treat your first run as a rehearsal on a spare Mac or VM, and start with <code>restore --plan</code>.</div></div>
 
     <h2 id="troubleshooting">Troubleshooting</h2>
-    <details><summary>A file I expected is missing from capture</summary><p>Check the capture log for a <code>WARN</code>. The usual cause is Full Disk Access not granted. Grant it and re-run.</p></details>
-    <details><summary>An app ignored its restored preferences</summary><p>It was running during import and overwrote them on quit. Quit it, then run <code>--only restore-config</code>.</p></details>
+    <details><summary>A file I expected is missing from capture</summary><p>Check <code>manifest/capture-report.txt</code> and the capture log for a <code>WARN</code>. Usual causes: Full Disk Access not granted (grant it and re-run), or the file looked like a credential and was kept out of the plaintext (it is in the encrypted bundle, or named in the report).</p></details>
+    <details><summary>restore says the data folder is incomplete or changed</summary><p>The sync has not finished, or something was edited after capture. Wait for the sync, run <code>migrate verify</code> to see which files differ, and copy the folder again. Re-capture if the old Mac's folder is itself wrong. <code>--skip-verify</code> exists, but it removes the protection.</p></details>
+    <details><summary>The capture could not build the encrypted secrets bundle</summary><p>The keys and credential files capture found are not in the data folder, and restoring cannot bring them back, so <code>restore</code>, <code>verify</code> and <code>doctor</code> report it as a failure. On the old Mac, run capture again and fix what <code>manifest/capture-report.txt</code> reports, then copy the data folder again. A bundle an earlier capture left in the folder is not used: capture moves it to <code>~/.migration-machine-state/earlier-bundles/</code>.</p></details>
+    <details><summary>Every command exits 3</summary><p>3 means it finished with warnings or findings, not that it failed. Read the <code>WARN:</code> lines. Only <code>0</code> means nothing needs a look.</p></details>
+    <details><summary>doctor says toolchain versions are still to install</summary><p>Install nvm, pyenv or rbenv (<code>brew install nvm</code>), then run <code>./migrate restore --only toolchains</code>. Versions that are already installed are skipped.</p></details>
+    <details><summary>audit could not search everywhere</summary><p>A code folder, or one inside it, could not be read, so a repository there was not checked, and audit exits 1 instead of saying nothing is at risk. Fix the permissions it names, or give your terminal Full Disk Access (System Settings, Privacy &amp; Security), then run audit again before you wipe the Mac. A <code>--root</code> that is not a folder is reported the same way.</p></details>
+    <details><summary>undo kept a file</summary><p>It no longer matches what the restore wrote (its content or its permissions), so you edited it (or a later restore changed it). Look at it. <code>./migrate undo --force RUN_ID</code> replaces it and saves your version in that run's <code>undo-overwritten/</code> folder. Files the first undo already put back are left as they are, with any change you made since.</p></details>
+    <details><summary>undo kept a preference domain</summary><p>A later restore imported it too, so putting this run's older backup back would throw that run's settings away. Undo the later run first (<code>./migrate undo --all</code> goes newest first), or <code>--force</code> replaces it after exporting the current settings to <code>undo-overwritten/.defaults/</code>.</p></details>
+    <details><summary>An app ignored its restored preferences</summary><p>It was running during import and overwrote them on quit. Quit it, then run <code>./migrate restore --only apps</code>.</p></details>
     <details><summary>The MacPorts step stops</summary><p>MacPorts has no one-line installer. Set <code>config.macportsPkgUrl</code> to the <code>.pkg</code> for your macOS version.</p></details>
     <details><summary>VS Code extensions did not install</summary><p>Enable the <code>code</code> CLI in VS Code (<i>Shell Command: Install 'code' command in PATH</i>), then re-run the step.</p></details>
     <details><summary>“Refusing to use a manifest from outside this install”</summary><p>The manifest isn't in the install or your data folder. Read it, then either move it into your data folder or add <code>--trust</code>.</p></details>
@@ -143,7 +178,7 @@ MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash i
   <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#wizard" class="on">Guided setup</a><a href="#install">Install</a><a href="#data">Tool vs data</a><a href="#old-mac">On the old Mac</a><a href="#new-mac">On the new Mac</a><a href="#checklist">Manual checklist</a><a href="#commands">Commands</a><a href="#safety">Safety</a><a href="#troubleshooting">Troubleshooting</a></aside>
 </div>
 
-<footer><div class="wrap foot"><div><a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="index.html">Home</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
+<footer><div class="wrap foot"><div><a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="./">Home</a><a href="manifest">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>
 <script src="app.js"></script>
 </body>
 </html>

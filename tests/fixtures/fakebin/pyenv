@@ -1,0 +1,9 @@
+#!/bin/bash
+# Fake pyenv for the lifecycle tests. `versions --bare` prints $FAKE_PYENV_VERSIONS
+# (one version per line); `install` only records the call.
+echo "pyenv $*" >> "${FAKE_LOG:-/dev/null}"
+case "$1" in
+  versions) [ -n "${FAKE_PYENV_VERSIONS:-}" ] && printf '%b\n' "$FAKE_PYENV_VERSIONS"; exit 0 ;;
+  install)  exit 0 ;;
+esac
+exit 0

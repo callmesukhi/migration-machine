@@ -12,12 +12,18 @@
 #   bash provision.sh -m homebrew --only dotfiles     # run a single step
 #   bash provision.sh -m ~/Downloads/friend.json --trust   # manifest from elsewhere
 #   bash provision.sh --list                          # list available manifests
+#   bash provision.sh -m homebrew --fingerprint 3fa9c2d1   # require the capture you noted
+#   bash provision.sh -m homebrew --skip-verify       # do not check the data folder (not advised)
 #   MIGRATE_UI=cli bash provision.sh -m homebrew      # force CLI UI
 #
 # A manifest can run commands on your Mac (each step's script and each
 # validation check). Manifests inside this install or your data folder are
 # used as-is; one from anywhere else is refused unless you pass --trust, so
 # read it first.
+#
+# Exit codes: 0 everything worked | 1 a required step failed | 2 bad usage or an
+# unsafe manifest was refused | 3 finished, but an optional step failed or a step
+# reported warnings. A step script exits 0 (ok), 3 (ok with warnings) or other (failed).
 #
 set -o pipefail
 
@@ -47,6 +53,8 @@ export MIGRATE_LOG="$BASE/logs/provision-$STAMP.log"
 . "$LIB_DIR/core.sh"
 # shellcheck disable=SC1091
 . "$LIB_DIR/ui.sh"
+# shellcheck disable=SC1091
+. "$LIB_DIR/integrity.sh"
 
 export KIT_DIR BASE PAYLOAD MIGRATE_ROOT MIGRATION_DATA
 
@@ -57,6 +65,8 @@ MANIFEST=""
 ONLY=""
 DRY_RUN=0
 TRUST="${MIGRATE_TRUST:-0}"
+SKIP_VERIFY=0
+FINGERPRINT=""
 
 list_manifests() {
   echo "Available manifests in $KIT_DIR/manifests:"
@@ -81,6 +91,8 @@ while [ $# -gt 0 ]; do
     --only)        shift; ONLY="$1" ;;
     --dry-run)     DRY_RUN=1 ;;
     --trust)       TRUST=1 ;;
+    --skip-verify) SKIP_VERIFY=1 ;;
+    --fingerprint) shift; FINGERPRINT="${1:-}" ;;
     --ui)          shift; export MIGRATE_UI="$1" ;;
     --list)        list_manifests; exit 0 ;;
     -h|--help)     grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -166,6 +178,46 @@ if [ "$bad" -ne 0 ]; then
 fi
 
 # ----------------------------------------------------------------------------
+# The data folder must be complete and unchanged before any step uses it. This
+# runs once here; steps run `migrate restore`, which would repeat the check, so
+# MIGRATE_VERIFIED tells them it has already been done.
+# ----------------------------------------------------------------------------
+say_warn() { echo "WARNING: $*" >&2; warn "$*"; }
+verify_fail() {
+  echo "$1" >&2
+  err "data folder check failed: $1"
+  echo "Nothing was run." >&2
+  exit 1
+}
+# An explicit --fingerprint is a promise about which capture this is. It has to hold
+# even when the folder is empty, mistyped or not synced yet, so it is checked before
+# (and independently of) the folder-presence test below.
+if [ -n "$FINGERPRINT" ] && ! integrity_fp_match "$BASE" "$FINGERPRINT"; then
+  if [ ! -f "$BASE/$INTEGRITY_NAME" ]; then
+    verify_fail "There is no capture with a $INTEGRITY_NAME in $BASE to match the fingerprint '$FINGERPRINT' (empty, mistyped, or not synced yet)."
+  fi
+  verify_fail "The data folder's fingerprint does not match '$FINGERPRINT'. It is not the capture you noted."
+fi
+if [ -d "$PAYLOAD" ] || [ -d "$BASE/manifest" ]; then
+  if [ "$SKIP_VERIFY" = "1" ]; then
+    say_warn "the data folder was NOT checked against SHA256SUMS (--skip-verify)"
+  elif integrity_incomplete "$BASE"; then
+    verify_fail "A capture into $BASE never finished (.capture-in-progress is present). Run capture again on the old Mac."
+  else
+    verify_rc=0
+    integrity_check "$BASE" || verify_rc=$?
+    case "$verify_rc" in
+      0) info "data folder verified: all $INT_N files match SHA256SUMS" ;;
+      2) say_warn "no SHA256SUMS in $BASE (captured by an older version): the data folder cannot be proven complete" ;;
+      *)
+        printf '%s' "$INT_REPORT" >&2
+        verify_fail "The data folder does not match SHA256SUMS ($INT_MISSING missing, $INT_CHANGED changed, $INT_EXTRA not in the list). Wait for any sync to finish and copy it again, then run: migrate verify. To go ahead anyway: --skip-verify" ;;
+    esac
+  fi
+  export MIGRATE_VERIFIED=1
+fi
+
+# ----------------------------------------------------------------------------
 # Run
 # ----------------------------------------------------------------------------
 ui_init "${S_TITLE[@]}"
@@ -173,6 +225,8 @@ ui_init "${S_TITLE[@]}"
 
 fails=0
 failed_list=""
+warns=0
+warned_list=""
 ran=0
 skipped=0
 
@@ -183,7 +237,7 @@ abort() {
 }
 
 print_summary() {
-  info "Summary: ran=$ran skipped=$skipped failed=$fails [$failed_list ]"
+  info "Summary: ran=$ran skipped=$skipped warned=$warns failed=$fails [$failed_list ]"
 }
 
 i=0
@@ -218,13 +272,18 @@ while [ "$i" -lt "$n" ]; do
   info "step $id: running $run"
   STEP_ID="$id" /bin/bash "$KIT_DIR/$run" 2>&1 | tee -a "$MIGRATE_LOG"
   step_rc=${PIPESTATUS[0]}
-  if [ "$step_rc" -eq 0 ]; then
+  # A step exits 0 (ok), 3 (ok, with warnings to review) or anything else (failed).
+  if [ "$step_rc" -eq 0 ] || [ "$step_rc" -eq 3 ]; then
     ran=$((ran + 1))
     if [ -n "$val" ] && ! validate "$val"; then
       ui_step_end "$idx" warn "Ran, but did not validate"
       warn "step $id ran but validation still fails"
       failed_list="$failed_list $id"; fails=$((fails + 1))
       [ "$req" = "1" ] && abort "$title"
+    elif [ "$step_rc" -eq 3 ]; then
+      ui_step_end "$idx" warn "Done, with warnings"
+      warn "step $id finished with warnings"
+      warned_list="$warned_list $id"; warns=$((warns + 1))
     else
       ui_step_end "$idx" success "Done"
     fi
@@ -240,10 +299,13 @@ while [ "$i" -lt "$n" ]; do
   fi
 done
 
-if [ "$fails" -eq 0 ]; then
+# Exit 0 only when every step really worked; 3 when it finished but something
+# needs your attention (an optional step failed, or a step reported warnings).
+if [ "$fails" -eq 0 ] && [ "$warns" -eq 0 ]; then
   ui_finish "All done. Open a fresh terminal, then finish the manual checklist in the README."
-else
-  ui_finish "Finished with $fails issue(s):$failed_list . See log: $MIGRATE_LOG"
+  print_summary
+  exit 0
 fi
+ui_finish "Finished with $((fails + warns)) item(s) to review:$failed_list$warned_list . See log: $MIGRATE_LOG"
 print_summary
-exit 0
+exit 3

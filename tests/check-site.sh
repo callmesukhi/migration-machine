@@ -5,6 +5,9 @@
 # that each page is parseable by Python's HTMLParser. Does NOT check HTML
 # well-formedness, nor assets referenced via CSS url(), @import, or srcset.
 # External URLs, anchors, and mailto: links are skipped.
+# Links resolve the way GitHub Pages serves them: "docs" is docs.html and "./"
+# is index.html. A link written as "docs.html" or "index.html" is refused,
+# because that name then stays in the visitor's address bar.
 # Runs in CI on PRs that touch site/, and is runnable locally.
 #
 set -u
@@ -64,7 +67,18 @@ for name in html_files:
         real = os.path.realpath(resolved)
         if real != site_root and not real.startswith(site_root + os.sep):
             problems.append("%s: link escapes site/ -> %s" % (name, ref))
-        elif not os.path.exists(real):
+        elif target.endswith(".html"):
+            base = os.path.basename(target)[:-len(".html")]
+            clean = (target[:-len("index.html")] or "./") if base == "index" else target[:-len(".html")]
+            problems.append("%s: link to %s; write %s (the .html would show in the address bar)" % (name, ref, clean))
+        elif os.path.isdir(real):
+            if not os.path.isfile(os.path.join(real, "index.html")):
+                problems.append("%s: link to a folder with no index.html -> %s" % (name, ref))
+        elif os.path.exists(real):
+            pass
+        elif not target.endswith("/") and os.path.isfile(real + ".html"):
+            pass                                 # clean URL: Pages serves docs.html at /docs
+        else:
             problems.append("%s: broken link/asset -> %s" % (name, ref))
 
 if problems:

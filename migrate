@@ -4,14 +4,22 @@
 #
 #   migrate [--data DIR] <command> [options]
 #
-# Commands:
-#   capture      Export this Mac's config into the data directory   (run on OLD Mac)
-#   provision    Provision a fresh Mac from a manifest + data        (run on NEW Mac)
-#   restore      Restore captured config only (no provisioning)
-#   bootstrap    Ensure Xcode CLT, then provision                    (bare NEW Mac)
-#   wizard       Guided GUI setup with swiftDialog                    (run on either)
+# Commands (in the order you use them):
+#   audit        Find what a plain capture would miss: unpushed git work,
+#                local-only branches, apps outside Homebrew, launch agents.  (OLD Mac)
+#   capture      Export this Mac's config into the data directory.          (OLD Mac)
+#   verify       Check the data directory is complete and untampered.
+#   provision    Provision a fresh Mac from a manifest + data.              (NEW Mac)
+#   restore      Restore captured config only. Start with: restore --plan   (NEW Mac)
+#   doctor       Check the new Mac against what was captured: pass/warn/fail. (NEW Mac)
+#   undo         Roll back a restore run (files, preferences) from its journal.
+#   bootstrap    Ensure Xcode CLT, then provision                           (bare NEW Mac)
+#   wizard       Guided GUI setup with swiftDialog                          (either Mac)
 #   version      Print the version
 #   help         Show this help
+#
+# Exit codes: 0 all good | 1 something failed | 2 bad usage or unsafe input refused
+#             | 3 finished with warnings or findings to review
 #
 # The data directory holds your captured payload/secrets and is kept SEPARATE
 # from this tool so you can carry it between machines (e.g. a cloud-synced
@@ -19,13 +27,17 @@
 # Default: ~/migration-data
 #
 # Examples:
+#   migrate audit                                  # old Mac: what would a capture miss?
 #   migrate --data ~/Sync/migration capture
+#   migrate --data ~/Sync/migration verify
+#   migrate --data ~/Sync/migration restore --plan # new Mac: look before you leap
 #   migrate --data ~/Sync/migration provision --manifest example-homebrew --dry-run
-#   migrate provision --list
+#   migrate doctor ; migrate undo --list
 #
 set -o pipefail
 
 VERSION="0.1.0"
+export MIGRATE_VERSION="$VERSION"
 
 SOURCE="${BASH_SOURCE[0]}"
 while [ -h "$SOURCE" ]; do
@@ -35,7 +47,7 @@ done
 MIGRATE_ROOT="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 export MIGRATE_ROOT
 
-usage() { sed -n '2,30p' "$SOURCE" | sed 's/^#\{0,1\} \{0,1\}//'; }
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$SOURCE"; }
 
 # Global --data may appear before the command.
 while [ "${1:-}" = "--data" ]; do
@@ -48,8 +60,12 @@ cmd="${1:-help}"
 [ $# -gt 0 ] && shift
 
 case "$cmd" in
+  audit)     exec /bin/bash "$MIGRATE_ROOT/lib/audit.sh"     "$@" ;;
   capture)   exec /bin/bash "$MIGRATE_ROOT/lib/capture.sh"   "$@" ;;
+  verify)    exec /bin/bash "$MIGRATE_ROOT/lib/verify.sh"    "$@" ;;
   restore)   exec /bin/bash "$MIGRATE_ROOT/lib/restore.sh"   "$@" ;;
+  doctor)    exec /bin/bash "$MIGRATE_ROOT/lib/doctor.sh"    "$@" ;;
+  undo)      exec /bin/bash "$MIGRATE_ROOT/lib/undo.sh"      "$@" ;;
   provision) exec /bin/bash "$MIGRATE_ROOT/lib/provision.sh" "$@" ;;
   bootstrap) exec /bin/bash "$MIGRATE_ROOT/lib/bootstrap.sh" "$@" ;;
   wizard)    exec /bin/bash "$MIGRATE_ROOT/lib/wizard.sh"    "$@" ;;

@@ -313,6 +313,7 @@ screen_provision_opts() {
     --checkbox "Dotfiles" \
     --checkbox "macOS system settings" \
     --checkbox "App preferences and config" \
+    --checkbox "Language toolchains" \
     --checkbox "TouchID for sudo" \
     --button1text "Preview the plan" --button2text "Cancel" \
     --moveable --ontop --width 760
@@ -388,6 +389,7 @@ while :; do
   is_true "$(json_get "Dotfiles")"                   && { add_step "dotfiles"; dotfiles_picked=1; }
   is_true "$(json_get "macOS system settings")"      && add_step "macos-defaults"
   is_true "$(json_get "App preferences and config")" && add_step "restore-config"
+  is_true "$(json_get "Language toolchains")"        && add_step "toolchains"
   is_true "$(json_get "TouchID for sudo")"           && add_step "touchid-sudo"
 
   # Dotfiles selected but no repo => the step would be silently dropped. Tell the

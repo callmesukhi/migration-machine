@@ -152,8 +152,8 @@
 <a class="skiplink" href="#main">Skip to content</a>
 
 <nav class="nav" aria-label="Main"><div class="nav-in">
-  <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
-  <div class="nav-links" id="nav-links"><a href="index.html" aria-current="page">Home</a><a href="builder.html">Builder</a><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="demo.html">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
+  <a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+  <div class="nav-links" id="nav-links"><a href="./" aria-current="page">Home</a><a href="builder">Builder</a><a href="docs">Docs</a><a href="manifest">Manifest</a><a href="demo">Demo</a><a class="m-only" href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></div>
   <div class="nav-right">
     <button class="kbar" type="button" data-open-search aria-haspopup="dialog" aria-label="Search the site"><svg class="i" aria-hidden="true"><use href="icons.svg#magnifying-glass"/></svg><span class="lbl">Search docs &amp; steps</span><kbd>⌘K</kbd></button>
     <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch between light and dark theme"><svg class="i" aria-hidden="true"><use href="icons.svg#circle-half"/></svg></button>
@@ -169,7 +169,7 @@
     <div>
       <p class="lede">Capture your setup, carry one folder, and provision the new Mac from a manifest you can read.</p>
       <div class="cmd"><span class="pr">$</span><code><span class="nw">curl -fsSL https://migration-machine.callmesukhi.com/install.sh</span> <span class="nw">| bash</span></code><button class="copy" type="button" data-copy="curl -fsSL https://migration-machine.callmesukhi.com/install.sh | bash">copy</button></div>
-      <a class="lnk" href="builder.html">Build your manifest <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
+      <a class="lnk" href="builder">Build your manifest <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
     </div>
     <figure class="h-term">
       <div class="sheet"><pre aria-label="Output of migrate provision with --dry-run on the example manifest"><span class="tl" style="--i:0"><span class="t-p">$</span> migrate --data /tmp/migration provision \</span><span class="tl" style="--i:1">    -m manifests/example-homebrew.json --dry-run --ui cli</span><span class="tl" style="--i:3">Migration Machine  (8 steps)</span><span class="tl" style="--i:3"><span class="t-c">Log: /tmp/migration/logs/provision-20261227-194543.log</span></span><span class="tl" style="--i:4"> </span><span class="tl" style="--i:5">[1/8] Xcode Command Line Tools</span><span class="tl" style="--i:6">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:7">[2/8] Homebrew</span><span class="tl" style="--i:8">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:9">[3/8] SSH &amp; GPG keys</span><span class="tl" style="--i:10">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:11">[4/8] Packages &amp; apps</span><span class="tl" style="--i:12">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:13">[5/8] Dotfiles</span><span class="tl" style="--i:14">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:15">[6/8] macOS system settings</span><span class="tl" style="--i:16">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:17">[7/8] App preferences &amp; config</span><span class="tl" style="--i:18">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:19">[8/8] TouchID for sudo</span><span class="tl" style="--i:20">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:21"> </span><span class="tl" style="--i:22">All done. Open a fresh terminal, then finish the manual checklist in the README.</span></pre></div>
@@ -180,9 +180,17 @@
 
 <section class="h-acts" aria-label="How it works">
   <div class="act"><div class="wrap act-in">
+    <h2>Audit</h2>
+    <div class="act-body">
+      <p>On the old Mac, before you wipe it: uncommitted changes, commits you never pushed, repositories with no remote, secret-looking files that git ignores, apps no Brewfile knows about. It only reads, and it never prints a file's contents.</p>
+      <div class="h-cli">migrate audit</div>
+    </div>
+  </div></div>
+  <div class="act"><div class="wrap act-in">
     <h2>Capture</h2>
     <div class="act-body">
-      <p>On the old Mac: dotfiles, <code>~/.config</code>, a Brewfile, editor settings, app preferences, macOS defaults, bookmarks.</p>
+      <p>Dotfiles, <code>~/.config</code>, a Brewfile, editor settings, language toolchains, app preferences, macOS defaults, bookmarks.</p>
+      <p>Anything that looks like a token or a key is kept out of the plaintext and goes into the encrypted bundle. If a step fails, the exit code says so.</p>
       <div class="h-cli">migrate capture</div>
     </div>
   </div></div>
@@ -190,14 +198,16 @@
     <h2>Carry</h2>
     <div class="act-body">
       <p>One folder. Cloud sync, a USB stick, whatever you trust.</p>
-      <p>Secrets are already encrypted before they travel: SSH and GPG live in an AES-256 disk image, and its safety is your passphrase.</p>
+      <p>Secrets are already encrypted before they travel: SSH and GPG live in an AES-256 disk image, and its safety is your passphrase. Capture ends with a fingerprint of the folder. Write it down, and on the new Mac check the folder against it.</p>
       <ul class="tree">
         <li class="root">~/Sync/migration/</li>
         <li><span>payload/</span><span>dotfiles, ~/.config, app prefs</span></li>
         <li><span>manifest/</span><span>Brewfile, defaults, editor lists</span></li>
         <li><span>secrets/</span><span>secrets.dmg, AES-256 encrypted</span></li>
+        <li><span>SHA256SUMS</span><span>every file, checked before restore</span></li>
         <li><span>logs/</span><span>capture and provision logs</span></li>
       </ul>
+      <div class="h-cli">migrate verify --fingerprint ID</div>
     </div>
   </div></div>
   <div class="act"><div class="wrap act-in">
@@ -206,6 +216,15 @@
       <p>On the new Mac: Xcode CLT, package manager, packages, dotfiles, settings, keys. Each step checks itself first.</p>
       <p>A window when there is a desktop, a plain terminal list when there isn't. It picks one automatically.</p>
       <div class="h-cli">migrate provision -m local-mymac --dry-run</div>
+    </div>
+  </div></div>
+  <div class="act"><div class="wrap act-in">
+    <h2>Check and undo</h2>
+    <div class="act-body">
+      <p>Restore shows every file it would add or change before it touches anything, and backs up whatever it replaces. Afterwards, doctor compares the Mac with the capture. If you change your mind, undo reads the journal backwards.</p>
+      <div class="h-cli">migrate restore --plan</div>
+      <div class="h-cli">migrate doctor</div>
+      <div class="h-cli">migrate undo --dry-run</div>
     </div>
   </div></div>
   <div class="wrap"><p class="act-outro"><b>The repo is the tool. Your config is data.</b> Keep them apart and the tool stays generic enough for anyone to clone.</p></div>
@@ -272,7 +291,7 @@
   <span class="k">"title"</span>: <span class="s">"SSH &amp; GPG keys"</span>,
   <span class="k">"subtitle"</span>: <span class="s">"Restore from the encrypted bundle"</span>,
   <span class="k">"run"</span>: <span class="s">"steps/secrets.sh"</span>,
-  <span class="k">"validation"</span>: <span class="s">"ls $HOME/.ssh/id_* &gt;/dev/null 2&gt;&amp;1"</span>,
+  <span class="k">"validation"</span>: <span class="s">"/bin/bash \"$MIGRATE_ROOT/steps/secrets.sh\" --check"</span>,
   <span class="k">"required"</span>: <span class="n">false</span>
 }</pre>
           <p class="h-how">Runs <b>validation</b> first. Exit 0 means it is already set, so the step is skipped. <b>required</b> is false: a failure warns and the run continues.</p>
@@ -339,7 +358,7 @@
         </div>
       </div>
     </div>
-    <p class="h-viewer-note">After a step runs, its validation runs again. A step that ran but still does not validate is reported as a warning, and re-running is always safe. <a class="lnk" href="manifest.html">Full manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></p>
+    <p class="h-viewer-note">After a step runs, its validation runs again. A step that ran but still does not validate is reported as a warning, and re-running is always safe. <a class="lnk" href="manifest">Full manifest reference <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></p>
   </div>
 </section>
 
@@ -349,7 +368,7 @@
       <div class="h-trust-lead">
         <h2 id="trust-h">It won't run what it can't vouch for.</h2>
         <p class="lede">A migration tool touches your keys and your shell, so the boring safety checks are built in, not bolted on.</p>
-        <a class="lnk" href="docs.html#safety">How the safety checks work <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
+        <a class="lnk" href="docs#safety">How the safety checks work <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
         <div><div class="h-stamp" data-stamp aria-hidden="true">Refused<small>Nothing was installed</small></div></div>
       </div>
       <div>
@@ -389,7 +408,7 @@ trust where it came from, run again with --trust.</pre></div>
 <section class="h-status" aria-labelledby="status-h">
   <div class="wrap h-sec">
     <h2 id="status-h">Tested on: nobody yet. Be the first line.</h2>
-    <p class="lede">The engine, the manifest parser, and the installer are tested in CI on real macOS. The commands that change your system (Homebrew, <code>hdiutil</code>, <code>defaults</code>, <code>pam_tid</code>) are not yet verified end to end on real hardware. We'd rather show that than hide it.</p>
+    <p class="lede">The engine, the manifest parser, the installer, and the whole capture, verify, restore, doctor and undo path are tested in CI on real macOS. That suite uses the real <code>hdiutil</code> for the encrypted bundle, with stand-ins for Homebrew and <code>defaults</code> so it can never touch a real Mac; a separate job runs the real ones on CI runners. A full package install, the Xcode tools install, <code>pam_tid</code> and the swiftDialog window are not yet verified end to end. We'd rather show that than hide it.</p>
     <div class="h-status-grid">
       <div class="rv">
         <table class="h-log">
@@ -428,10 +447,10 @@ trust where it came from, run again with --trust.</pre></div>
 
 <footer><div class="wrap foot">
   <div>
-    <a class="brand" href="index.html" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
+    <a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a>
     <small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small>
   </div>
-  <nav aria-label="Footer"><a href="docs.html">Docs</a><a href="manifest.html">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/callmesukhi/migration-machine/issues" target="_blank" rel="noopener">Issues</a></nav>
+  <nav aria-label="Footer"><a href="docs">Docs</a><a href="manifest">Manifest</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/callmesukhi/migration-machine/issues" target="_blank" rel="noopener">Issues</a></nav>
 </div></footer>
 
 <script src="app.js"></script>

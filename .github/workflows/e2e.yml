@@ -1,0 +1,42 @@
+name: e2e
+
+# Runs the capture -> verify -> restore path on a real Mac with the real Homebrew,
+# defaults and hdiutil. tests/e2e-macos.sh imports preferences with the real
+# `defaults`, so it runs only on these throwaway runners.
+on:
+  pull_request:
+    paths:
+      - 'lib/**'
+      - 'steps/**'
+      - 'migrate'
+      - 'tests/**'
+      - '.github/workflows/e2e.yml'
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-macos:
+    name: real macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            arch: Apple silicon
+          - os: macos-15-intel
+            arch: Intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update Homebrew (nightly and manual runs, to catch upstream changes early)
+        if: github.event_name != 'pull_request'
+        run: brew update
+      - name: Capture, verify and restore on real macOS
+        env:
+          MIGRATE_E2E_REAL: '1'
+        run: /bin/bash tests/e2e-macos.sh

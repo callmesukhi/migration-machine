@@ -32,7 +32,7 @@
       "title": "SSH & GPG keys",
       "subtitle": "Restore from the encrypted bundle",
       "run": "steps/secrets.sh",
-      "validation": "ls $HOME/.ssh/id_* >/dev/null 2>&1",
+      "validation": "/bin/bash \"$MIGRATE_ROOT/steps/secrets.sh\" --check",
       "required": false
     },
     {
@@ -73,6 +73,14 @@
       "subtitle": "Authenticate sudo with your fingerprint",
       "run": "steps/touchid-sudo.sh",
       "validation": "grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null",
+      "required": false
+    },
+    {
+      "id": "toolchains",
+      "title": "Language toolchains",
+      "subtitle": "node, python, ruby versions and global tools",
+      "run": "steps/toolchains.sh",
+      "validation": "",
       "required": false
     }
   ]

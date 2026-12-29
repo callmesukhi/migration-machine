@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run engine tests
         run: bash tests/run.sh
+      - name: Run capture and restore lifecycle tests
+        run: bash tests/lifecycle.sh
 
   tests-macos:
     name: engine tests (macOS ${{ matrix.arch }})
@@ -29,6 +31,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run engine tests with the system bash (3.2, the real target)
         run: /bin/bash tests/run.sh
+      - name: Run capture and restore lifecycle tests with the system bash
+        run: /bin/bash tests/lifecycle.sh
       - name: Dry-run the shipped manifests on real macOS
         run: |
           for m in example-homebrew example-macports; do

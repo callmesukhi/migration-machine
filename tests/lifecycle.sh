@@ -1,0 +1,1745 @@
+#!/usr/bin/env bash
+#
+# tests/lifecycle.sh - hermetic capture -> restore -> audit -> doctor -> undo lifecycle tests.
+#
+# Every test runs in a throwaway home with fake `brew`, `defaults`, `killall`,
+# `code`, `crontab` and `pyenv` first on PATH (tests/fixtures/fakebin). That
+# matters: the real `defaults`
+# talks to the logged-in user's preferences daemon and ignores $HOME, so a test
+# that reached it would change the real Mac's settings. Nothing here may touch the
+# real Homebrew, nvm, npm or preferences.
+#
+# The encrypted-bundle tests need macOS (hdiutil) and are skipped elsewhere.
+#
+# shellcheck disable=SC2088  # a literal "~" in expected output is the point of those checks
+set -u
+
+SOURCE="${BASH_SOURCE[0]}"
+REPO="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+FAKEBIN="$REPO/tests/fixtures/fakebin"
+FAKENVM="$REPO/tests/fixtures/fake-nvm.sh"
+MAC=0; [ "$(uname)" = "Darwin" ] && MAC=1
+
+pass=0
+fail=0
+ok() { printf 'PASS  %s\n' "$1"; pass=$((pass + 1)); }
+no() { printf 'FAIL  %s\n' "$1"; fail=$((fail + 1)); }
+skip() { printf 'SKIP  %s\n' "$1"; }
+# check NAME CONDITION-COMMAND...
+check() { local n="$1"; shift; if "$@"; then ok "$n"; else no "$n"; fi; }
+rc_is() { [ "$RC" = "$1" ]; }
+out_has() { printf '%s\n' "$OUT" | grep -qF -- "$1"; }
+out_lacks() { ! printf '%s\n' "$OUT" | grep -qF -- "$1"; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+absent() { ! exists "$1"; }
+mode_is() { [ "$(ls -ld "$1" | cut -c1-10)" = "$2" ]; }
+file_has() { grep -qF -- "$2" "$1" 2>/dev/null; }
+sha_of() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$1"; else sha256sum < "$1"; fi | awk '{print $1}'; }
+
+T="$(mktemp -d "${TMPDIR:-/tmp}/mmlife.XXXXXX")" || exit 1
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+ln -s "$BASH" "$T/bin/bash"   # sub-scripts that say "env bash" get the bash under test
+
+SB="" H="" D="" S="" P="" TM="" FL="" CS=""
+XENV=()
+sandbox() {
+  SB="$T/$1"; H="$SB/home"; D="$SB/data"; S="$SB/state"; P="$SB/prefs"; TM="$SB/tmp"
+  FL="$SB/fake.log"; CS="$SB/code-extensions.txt"
+  rm -rf "$SB"; mkdir -p "$H" "$D" "$S" "$P" "$TM"; : > "$FL"
+  XENV=()
+}
+
+# mig ARGS...: run ./migrate in the sandbox with a scrubbed environment.
+mig() {
+  env -i HOME="$H" TMPDIR="$TM" LC_ALL=C SHELL=/bin/zsh \
+    PATH="$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    MIGRATION_DATA="$D" MIGRATE_STATE_DIR="$S" MIGRATE_BREW_PATHS="" MIGRATE_UI=cli \
+    FAKE_PREFS="$P" FAKE_LOG="$FL" FAKE_CODE_STATE="$CS" \
+    ${XENV[@]+"${XENV[@]}"} "$BASH" "$REPO/migrate" "$@"
+}
+# run PASSINPUT ARGS...: feed PASSINPUT on stdin, set OUT and RC.
+run() {
+  local input="$1"; shift
+  OUT="$(printf '%b' "$input" | mig "$@" 2>&1)"; RC=$?
+}
+
+PASS1='Correct-Horse-Battery-9'
+GOODIN="$PASS1\n$PASS1\n"
+FAKE_TOKEN='ghp_0123456789abcdefghijABCDEFGHIJ012345'
+
+seed_home() {
+  mkdir -p "$H/.ssh" "$H/.config/starship" "$H/.nvm/versions/node/v20.1.0" "$H/.nvm/alias" \
+           "$H/Library/Application Support/Code/User" "$H/.cargo"
+  echo 'export EDITOR=vim' > "$H/.zshrc"
+  printf '[user]\n\tname = Test User\n' > "$H/.gitconfig"
+  printf 'Host *\n  ServerAliveInterval 60\n' > "$H/.ssh/config"
+  printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZWtleQ==\n-----END OPENSSH PRIVATE KEY-----\n' > "$H/.ssh/id_ed25519"
+  echo 'ssh-ed25519 AAAAfakepub test@example' > "$H/.ssh/id_ed25519.pub"
+  chmod 700 "$H/.ssh"; chmod 600 "$H/.ssh/id_ed25519"
+  echo 'format = "$all"' > "$H/.config/starship.toml"
+  echo '{"editor.fontSize": 14}' > "$H/Library/Application Support/Code/User/settings.json"
+  printf '[build]\njobs = 4\n' > "$H/.cargo/config.toml"
+  echo "20" > "$H/.nvm/alias/default"
+  printf '<?xml version="1.0"?><plist version="1.0"><dict><key>autohide</key><true/><key>tilesize</key><integer>48</integer></dict></plist>\n' > "$P/com.apple.dock.plist"
+  : > "$CS"; echo 'ms-python.python' >> "$CS"
+}
+seed_token() { printf 'export GITHUB_TOKEN=%s\n' "$FAKE_TOKEN" > "$H/.zprofile"; }
+
+# Snapshot a tree (paths and checksums) to prove a command changed nothing.
+snap() { (cd "$1" && find . -type f -o -type l | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$f" "$(cksum < "$f" 2>/dev/null)"; done); }
+
+# The restore tests edit the captured folder on purpose; re-seal it so only the
+# integrity tests below see a "tampered" folder.
+reseal() { ( . "$REPO/lib/integrity.sh"; integrity_write "$D" ); }
+
+newhome_for_restore() {   # a fresh "new Mac" that shares the captured data folder
+  H="$SB/newhome"; P="$SB/newprefs"; S="$SB/newstate"; TM="$SB/newtmp"
+  rm -rf "$H" "$P" "$S" "$TM"; mkdir -p "$H" "$P" "$S" "$TM"
+  : > "$CS"
+}
+
+printf '== capture ==\n'
+
+# --- C1: the brew `--describe` regression -----------------------------------
+sandbox c1; seed_home; XENV=(CAPTURE_SECRETS=0)
+run "" capture
+check "C1 capture finishes" test "$RC" -ne 1
+check "C1 Brewfile is captured" file_has "$D/manifest/Brewfile" 'brew "jq"'
+check "C1 brew was never called with --describe" bash -c '! grep -q -- --describe "$1"' _ "$FL"
+check "C1 no staging folder left behind" bash -c 'ls "$1"/migcap.* >/dev/null 2>&1 && exit 1 || exit 0' _ "$TM"
+
+# --- C2/C3: Brewfile fallback and honest failure ----------------------------
+sandbox c2; seed_home; XENV=(CAPTURE_SECRETS=0 FAKE_BREW_DUMP_FAIL=1)
+run "" capture
+check "C2 fallback Brewfile is built when dump fails" file_has "$D/manifest/Brewfile" 'cask "iterm2"'
+check "C2 the fallback is reported as a warning (exit 3)" rc_is 3
+
+sandbox c3; seed_home; XENV=(CAPTURE_SECRETS=0 FAKE_BREW_ALL_FAIL=1)
+run "" capture
+check "C3 total package-list failure exits 1, not 0" rc_is 1
+check "C3 the failure is spelled out" out_has "package list NOT captured"
+
+# --- C4: credentials never land in plaintext --------------------------------
+sandbox c4; seed_home; seed_token; XENV=(CAPTURE_SECRETS=0)
+run "" capture
+check "C4 token file is not stored in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "C4 the user is told the file was left out" out_has ".zprofile"
+check "C4 a withheld file means exit 3, not 0" rc_is 3
+
+# --- C5: scan can be turned off (explicit opt-out) --------------------------
+sandbox c5; seed_home; seed_token; XENV=(CAPTURE_SECRETS=0 CAPTURE_SCAN=0)
+run "" capture
+check "C5 CAPTURE_SCAN=0 stores the file as asked" file_has "$D/payload/dotfiles/.zprofile" "$FAKE_TOKEN"
+
+# --- C6: extras, and path safety --------------------------------------------
+sandbox c6; seed_home; XENV=(CAPTURE_SECRETS=0)
+# shellcheck disable=SC2088  # the literal "~" is the input under test
+printf '%s\n' '~/.cargo/config.toml' '../../etc/hosts' '/etc/hosts' > "$D/capture-extra-paths.txt"
+run "" capture
+check "C6 build-tool config is captured as an extra" exists "$D/payload/extra/.cargo/config.toml"
+check "C6 a path outside the home folder is refused" absent "$D/payload/extra/etc/hosts"
+
+# --- C7: preferences, extension list, toolchains ----------------------------
+sandbox c7; seed_home; XENV=(CAPTURE_SECRETS=0)
+run "" capture
+check "C7 non-empty preference domain is captured" exists "$D/manifest/macos-defaults/com.apple.dock.plist"
+check "C7 empty domains are not counted" absent "$D/manifest/macos-defaults/com.apple.finder.plist"
+check "C7 nvm versions are read from its folder" file_has "$D/manifest/toolchains/nvm-node.txt" "20.1.0"
+check "C7 capture report is written" file_has "$D/manifest/capture-report.txt" "encrypted bundle: none"
+
+# --- C8..: encrypted bundle (macOS only) ------------------------------------
+if [ "$MAC" = 1 ]; then
+  sandbox c8; seed_home; seed_token
+  run "$GOODIN" capture
+  check "C8 capture with a passphrase finishes with warnings (exit 3)" rc_is 3
+  check "C8 the encrypted bundle exists" exists "$D/secrets/secrets.dmg"
+  check "C8 the bundle is encrypted" bash -c 'hdiutil isencrypted "$1" 2>&1 | grep -q "encrypted: YES"' _ "$D/secrets/secrets.dmg"
+  check "C8 token appears nowhere in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+  check "C8 private key appears nowhere in plaintext" bash -c '! grep -rqF "BEGIN OPENSSH" "$1"' _ "$D"
+  check "C8 the passphrase was never written to disk" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$PASS1"
+  check "C8 no staging folder or mount is left behind" bash -c 'ls "$1"/migcap.* "$1"/migmnt.* >/dev/null 2>&1 && exit 1; mount | grep -q migmnt && exit 1; exit 0' _ "$TM"
+  check "C8 the report says the bundle was verified" file_has "$D/manifest/capture-report.txt" "encrypted bundle: ok"
+
+  sandbox c9; seed_home
+  run "$PASS1\nsomething-else-entirely\n$PASS1\nnope\n$PASS1\nstill-no\n" capture
+  check "C9 mismatched passphrases exit 1" rc_is 1
+  check "C9 no bundle is published after a failure" absent "$D/secrets/secrets.dmg"
+
+  sandbox c10; seed_home
+  run "password\npassword\nabc\nabc\n12345678\n12345678\n" capture
+  check "C10 weak passphrases are refused (exit 1)" rc_is 1
+  check "C10 the reason is shown" out_has "too weak"
+
+  if command -v python3 >/dev/null 2>&1; then
+    sandbox c11; seed_home
+    ( env -i HOME="$H" TMPDIR="$TM" LC_ALL=C PATH="$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        MIGRATION_DATA="$D" MIGRATE_STATE_DIR="$S" MIGRATE_BREW_PATHS="" FAKE_PREFS="$P" FAKE_LOG="$FL" \
+        python3 - "$BASH" "$REPO/migrate" <<'PY'
+import os, select, signal, subprocess, sys, time
+p = subprocess.Popen([sys.argv[1], sys.argv[2], "capture"], stdin=subprocess.PIPE,
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                     # a shell that started us in the background leaves SIGINT ignored
+                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+seen = b""
+deadline = time.time() + 90
+while time.time() < deadline and b"Passphrase for the encrypted bundle" not in seen:
+    ready, _, _ = select.select([p.stdout], [], [], 1)
+    if ready:
+        chunk = os.read(p.stdout.fileno(), 4096)
+        if not chunk:
+            break
+        seen += chunk
+if b"Passphrase for the encrypted bundle" not in seen:
+    os.killpg(p.pid, signal.SIGKILL); sys.exit(98)
+os.killpg(p.pid, signal.SIGINT)   # it is now waiting at the passphrase prompt
+try:
+    p.wait(timeout=20)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL); sys.exit(99)
+sys.exit(p.returncode)
+PY
+    ); RC=$?
+    check "C11 Ctrl-C at the passphrase prompt exits 130" rc_is 130
+    check "C11 Ctrl-C leaves no staging folder" bash -c 'ls "$1"/migcap.* >/dev/null 2>&1 && exit 1 || exit 0' _ "$TM"
+    check "C11 Ctrl-C publishes nothing" absent "$D/payload"
+  else
+    skip "C11 Ctrl-C test needs python3"
+  fi
+
+  # An image that is attached but never mounted (what a failed attach can leave
+  # behind) is invisible to a detach by mount point; it must still be ejected.
+  sandbox c12; LEAK="$TM/leak.dmg"
+  hdiutil create -size 2m -fs HFS+ -volname leak "$LEAK" >/dev/null 2>&1
+  LEAKDEV="$(hdiutil attach -nomount "$LEAK" 2>/dev/null | awk 'NR==1 {print $1}')"
+  attached() { hdiutil info 2>/dev/null | grep -qF "$TM/leak.dmg"; }
+  check "C12 the test image starts out attached without a mount point" attached
+  env -i HOME="$H" PATH="/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash -c '. "$1/lib/common.sh"; eject_image "$2"' _ "$REPO" "$LEAK"
+  check "C12 eject_image detaches an image that never mounted" bash -c '! hdiutil info 2>/dev/null | grep -qF "$1"' _ "$LEAK"
+  check "C12 eject_image on an image that is not attached is a no-op (exit 0)" env -i PATH="/usr/bin:/bin" /bin/bash -c '. "$1/lib/common.sh"; eject_image "$2"' _ "$REPO" "$LEAK"
+  hdiutil attach -nomount "$LEAK" >/dev/null 2>&1
+  env -i HOME="$H" PATH="/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash -c '. "$1/lib/common.sh"; cleanup_image "$2"; cleanup_all' _ "$REPO" "$LEAK"
+  check "C12 the exit cleanup ejects a registered image" bash -c '! hdiutil info 2>/dev/null | grep -qF "$1"' _ "$LEAK"
+  [ -n "$LEAKDEV" ] && hdiutil detach -force "$LEAKDEV" >/dev/null 2>&1
+else
+  skip "C8-C11 encrypted bundle tests need macOS (hdiutil)"
+fi
+
+printf '\n== restore ==\n'
+
+# A capture shared by the restore tests (no bundle, token left out).
+sandbox r; seed_home; XENV=(CAPTURE_SECRETS=0)
+run "" capture
+newhome_for_restore
+echo 'old content' > "$H/.zshrc"
+mkdir -p "$H/Library/Application Support/Code/User"
+echo '{"old": true}' > "$H/Library/Application Support/Code/User/settings.json"
+printf '%s\n' "ms-python.python" "bad.broken-extension" > "$D/manifest/code-extensions.txt"
+reseal
+
+before="$(snap "$H")"; prefs_before="$(snap "$P")"
+run "" restore --plan
+check "R1 plan reports the missing nvm as a finding (exit 3)" rc_is 3
+check "R1 plan lists a changed file with its line counts" out_has "CHG"
+check "R1 plan lists new files" out_has "NEW"
+check "R1 plan changes no files" test "$before" = "$(snap "$H")"
+check "R1 plan changes no preferences" test "$prefs_before" = "$(snap "$P")"
+check "R1 plan creates no state, backups or journal" bash -c '[ -z "$(ls -A "$1")" ]' _ "$S"
+check "R1 plan never ran an install" bash -c '! grep -qE "bundle install|--install-extension|killall" "$1"' _ "$FL"
+
+run "" restore --yes
+check "R2 restore with a failing extension exits 3 (warning, not silent)" rc_is 3
+check "R2 the failing extension is named" out_has "bad.broken-extension"
+check "R2 new dotfile is placed" file_has "$H/.gitconfig" "Test User"
+check "R2 changed file is overwritten" file_has "$H/.zshrc" "EDITOR=vim"
+run_dir="$(ls -d "$S"/restores/restore-* 2>/dev/null | head -1)"
+check "R2 the old file is backed up on this Mac" file_has "$run_dir/backup/.zshrc" "old content"
+check "R2 the backup lives outside the data folder" bash -c '! find "$1" -name "old content" | grep -q .' _ "$D"
+check "R2 the journal records the change" file_has "$run_dir/journal.tsv" "$H/.zshrc"
+check "R2 preferences were imported through the fake defaults" exists "$P/com.apple.dock.plist"
+check "R2 the Dock restart used the fake killall" file_has "$FL" "killall Dock"
+check "R2 the missing extension install was attempted" file_has "$FL" "--install-extension ms-python.python"
+
+nruns_before="$(ls "$S/restores" | wc -l | tr -d ' ')"
+run "" restore --yes --only dotfiles
+check "R3 a second run changes nothing and says so" rc_is 0
+check "R3 a no-op run creates no new run folder" test "$nruns_before" = "$(ls "$S/restores" | wc -l | tr -d ' ')"
+
+# R4: --diff hides anything that looks like a credential.
+sandbox r4; seed_home; seed_token; XENV=(CAPTURE_SECRETS=0 CAPTURE_SCAN=0)
+run "" capture
+newhome_for_restore
+printf 'export GITHUB_TOKEN=%s\nexport OTHER=1\n' 'ghp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' > "$H/.zprofile"
+run "" restore --plan --diff
+check "R4 --diff does not print credential-bearing lines" out_lacks "$FAKE_TOKEN"
+check "R4 --diff says it hid the diff" out_has "diff hidden"
+check "R4 --diff does not print the existing credential either" out_lacks "ghp_zzzz"
+
+# R5: honest failures.
+sandbox r5; seed_home; XENV=(CAPTURE_SECRETS=0)
+run "" capture
+newhome_for_restore
+rm -f "$D/manifest/Brewfile"; reseal
+run "" restore --yes --only brew
+check "R5 a missing Brewfile is an error when Homebrew was captured" rc_is 1
+
+sandbox r6; seed_home; XENV=(CAPTURE_SECRETS=0)
+run "" capture
+newhome_for_restore
+XENV=(FAKE_BREW_INSTALL_FAIL=1)
+run "" restore --yes --only brew
+check "R6 a failed brew bundle install exits 1" rc_is 1
+check "R6 the failure says what to do" out_has "migrate restore --only brew"
+
+# R7: toolchains through a fake nvm, and a missing nvm.
+sandbox r7; seed_home; XENV=(CAPTURE_SECRETS=0)
+run "" capture
+newhome_for_restore
+run "" restore --yes --only toolchains
+check "R7 node captured but nvm missing is a warning (exit 3)" rc_is 3
+check "R7 the next step is named" out_has "Install nvm"
+cp "$FAKENVM" "$H/.nvm/nvm.sh" 2>/dev/null || { mkdir -p "$H/.nvm" && cp "$FAKENVM" "$H/.nvm/nvm.sh"; }
+run "" restore --yes --only toolchains
+check "R7 with nvm present the node version is installed" file_has "$FL" "nvm install 20.1.0"
+check "R7 and the default alias is restored" file_has "$FL" "nvm alias default 20"
+check "R7 toolchains finish cleanly" rc_is 0
+
+# R8: bad usage.
+run "" restore --only nonsense
+check "R8 an unknown phase is a usage error (exit 2)" rc_is 2
+
+# R9: versions that are already installed are neither planned nor reinstalled.
+sandbox r9; seed_home; XENV=(CAPTURE_SECRETS=0 FAKE_PYENV_VERSIONS="3.11.4\n3.12.1")
+run "" capture
+check "R9 pyenv versions are captured" file_has "$D/manifest/toolchains/pyenv.txt" "3.12.1"
+newhome_for_restore
+cp "$FAKENVM" "$H/.nvm/nvm.sh" 2>/dev/null || { mkdir -p "$H/.nvm" && cp "$FAKENVM" "$H/.nvm/nvm.sh"; }
+XENV=(FAKE_PYENV_VERSIONS="3.11.4")
+run "" restore --plan --only toolchains
+check "R9 an installed python is not planned again" out_lacks "3.11.4 via pyenv"
+check "R9 a missing python is planned" out_has "3.12.1 via pyenv"
+check "R9 a missing node is planned" out_has "v20.1.0 via nvm"
+run "" restore --yes --only toolchains
+check "R9 only the missing python is installed" file_has "$FL" "pyenv install -s 3.12.1"
+check "R9 the installed python is left alone" bash -c '! grep -q "install -s 3.11.4" "$1"' _ "$FL"
+mkdir -p "$H/.nvm/versions/node/v20.1.0"
+run "" restore --plan --only toolchains
+check "R9 an installed node is not planned again" out_lacks "v20.1.0 via nvm"
+
+if [ "$MAC" = 1 ]; then
+  printf '\n== secrets round trip (macOS) ==\n'
+  sandbox s1; seed_home; seed_token
+  run "$GOODIN" capture
+  newhome_for_restore
+  run "wrong-passphrase-1\nwrong-passphrase-2\nwrong-passphrase-3\n" restore --yes --only secrets
+  check "S1 a wrong passphrase exits 1" rc_is 1
+  check "S1 no key was written" absent "$H/.ssh/id_ed25519"
+  check "S1 no receipt after a failure" absent "$S/receipts/secrets"
+  check "S1 no mount or temp folder left behind" bash -c 'ls "$1"/migmnt.* >/dev/null 2>&1 && exit 1; mount | grep -q migmnt && exit 1; exit 0' _ "$TM"
+
+  echo 'pre-existing' > "$H/.zprofile"
+  run "$PASS1\n" restore --yes --only secrets
+  check "S2 the right passphrase succeeds" rc_is 0
+  check "S2 the key is restored" file_has "$H/.ssh/id_ed25519" "BEGIN OPENSSH"
+  check "S2 the key is private (600)" mode_is "$H/.ssh/id_ed25519" "-rw-------"
+  check "S2 ~/.ssh is private (700)" mode_is "$H/.ssh" "drwx------"
+  check "S2 a withheld credential file is restored from the bundle" file_has "$H/.zprofile" "$FAKE_TOKEN"
+  check "S2 the file it replaced was backed up" file_has "$(ls -d "$S"/restores/restore-*/backup | head -1)/.zprofile" "pre-existing"
+  check "S2 the receipt is written" exists "$S/receipts/secrets"
+
+  # A key that was already on the machine must not make the step look done.
+  sandbox s3; mkdir -p "$H/.ssh"; echo "k" > "$H/.ssh/id_rsa"
+  check "S3 an unrelated ~/.ssh/id_* does not count as restored" bash -c '! test -f "$1/receipts/secrets"' _ "$S"
+else
+  skip "S1-S3 secrets round trip needs macOS (hdiutil)"
+fi
+
+printf '\n== integrity (verify, tamper, fingerprint) ==\n'
+
+# A capture with no credentials, then helpers to damage it in different ways.
+fresh_capture() { sandbox "$1"; seed_home; XENV=(CAPTURE_SECRETS=0); run "" capture; }
+
+fresh_capture v1
+check "V1 capture writes SHA256SUMS" exists "$D/SHA256SUMS"
+check "V1 SHA256SUMS lists payload and manifest files" bash -c 'grep -q "  payload/dotfiles/.zshrc$" "$1" && grep -q "  manifest/Brewfile$" "$1"' _ "$D/SHA256SUMS"
+check "V1 a finished capture leaves no in-progress marker" absent "$D/.capture-in-progress"
+check "V1 capture prints the folder fingerprint" out_has "Fingerprint: "
+FP="$(cut -c1-16 <<EOF
+$(cd "$D" && { shasum -a 256 SHA256SUMS 2>/dev/null || sha256sum SHA256SUMS; })
+EOF
+)"
+check "V1 the printed fingerprint is the hash of SHA256SUMS" out_has "Fingerprint: $FP"
+check "V1 the checksum list verifies independently with shasum" bash -c 'cd "$1" && grep -v "^[0-9a-f]*  .*\\.dmg$" SHA256SUMS | { shasum -a 256 -c - 2>/dev/null || sha256sum -c - 2>/dev/null; } >/dev/null' _ "$D"
+
+run "" verify
+check "V2 verify of an intact folder has no failures" out_has "0 failure(s)"
+check "V2 verify of an intact folder exits 0 or 3, never 1" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
+check "V2 verify changes nothing in the data folder" bash -c '[ -z "$(cd "$1" && find . -newer SHA256SUMS -type f ! -path "./logs/*" | head -1)" ]' _ "$D"
+
+# Tampered file
+echo 'export EVIL=1' >> "$D/payload/dotfiles/.zshrc"
+run "" verify
+check "V3 a changed file fails verify (exit 1)" rc_is 1
+check "V3 the changed file is named" out_has "changed: payload/dotfiles/.zshrc"
+newhome_for_restore
+run "" restore --yes
+check "V3 restore refuses a tampered folder (exit 1)" rc_is 1
+check "V3 restore says nothing was restored" out_has "Nothing was restored"
+check "V3 restore placed no files" test -z "$(find "$H" -type f | head -1)"
+run "" restore --plan
+check "V3 even --plan refuses a tampered folder" rc_is 1
+run "" restore --yes --only dotfiles --skip-verify
+check "V3 --skip-verify is honoured but warned about (exit 3)" rc_is 3
+check "V3 --skip-verify says it skipped the check" out_has "NOT checked"
+
+# Missing, extra and swapped-for-symlink files
+fresh_capture v4
+rm -f "$D/payload/dotfiles/.gitconfig"
+run "" verify
+check "V4 a missing file fails verify" rc_is 1
+check "V4 the missing file is named" out_has "missing: payload/dotfiles/.gitconfig"
+
+fresh_capture v5
+mkdir -p "$D/payload/extra/.ssh"; echo 'ssh-rsa AAAA attacker' > "$D/payload/extra/.ssh/authorized_keys"
+run "" verify
+check "V5 a file added after capture fails verify" rc_is 1
+check "V5 the added file is named" out_has "extra: payload/extra/.ssh/authorized_keys"
+newhome_for_restore
+run "" restore --yes --only extras
+check "V5 restore does not place the added file" absent "$H/.ssh/authorized_keys"
+
+fresh_capture v6
+rm -f "$D/payload/dotfiles/.gitconfig"; ln -s /etc/hosts "$D/payload/dotfiles/.gitconfig"
+run "" verify
+check "V6 a file swapped for a symlink fails verify" rc_is 1
+
+# Unfinished capture and older captures
+fresh_capture v7
+date > "$D/.capture-in-progress"
+run "" verify
+check "V7 an unfinished capture fails verify" rc_is 1
+check "V7 the reason is given" out_has "never finished"
+newhome_for_restore
+run "" restore --yes
+check "V7 restore refuses an unfinished capture" rc_is 1
+check "V7 nothing was placed" test -z "$(find "$H" -type f | head -1)"
+
+fresh_capture v8
+rm -f "$D/SHA256SUMS"
+run "" verify
+check "V8 a folder from an older capture warns (exit 3)" rc_is 3
+check "V8 the warning says why" out_has "no SHA256SUMS"
+newhome_for_restore
+run "" restore --yes --only dotfiles
+check "V8 restore still works but warns (exit 3)" rc_is 3
+check "V8 and places the file" file_has "$H/.gitconfig" "Test User"
+
+# Fingerprint
+fresh_capture v9
+FP9="$(printf '%s' "$OUT" | sed -n 's/^Fingerprint: \([0-9a-f]*\).*/\1/p')"
+run "" verify --fingerprint "$FP9"
+check "V9 verify accepts the fingerprint capture printed" out_has "fingerprint matches"
+run "" verify --fingerprint deadbeefdeadbeef
+check "V9 verify rejects a different fingerprint (exit 1)" rc_is 1
+newhome_for_restore
+run "" restore --yes --only dotfiles --fingerprint deadbeefdeadbeef
+check "V9 restore rejects a different fingerprint (exit 1)" rc_is 1
+run "" restore --yes --only dotfiles --fingerprint "$FP9"
+check "V9 restore with the right fingerprint exits 0" rc_is 0
+
+# Credentials found in plaintext (scan was off) are reported by verify
+sandbox v10; seed_home; seed_token; XENV=(CAPTURE_SECRETS=0 CAPTURE_SCAN=0)
+run "" capture
+run "" verify
+check "V10 verify reports a credential sitting in plaintext (exit 3)" rc_is 3
+check "V10 it names the file but never prints the secret" bash -c 'printf "%s\n" "$1" | grep -q "payload/dotfiles/.zprofile" && ! printf "%s\n" "$1" | grep -qF "$2"' _ "$OUT" "$FAKE_TOKEN"
+
+# provision checks the folder once, then tells its steps not to repeat it
+fresh_capture v11
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"rec","title":"Rec","run":"tests/fixtures/steps/record_env.sh","validation":"","required":false}]}' > "$D/prov.json"
+mkdir -p "$SB/markers"
+XENV=(MARKER_DIR="$SB/markers")
+run "" provision -m "$D/prov.json" --ui cli
+check "V11 provision on an intact folder runs (exit 0)" rc_is 0
+check "V11 steps are told the folder was already verified" file_has "$SB/markers/verified" "1"
+echo tamper >> "$D/payload/dotfiles/.zshrc"; rm -f "$SB/markers/verified"
+run "" provision -m "$D/prov.json" --ui cli
+check "V11 provision refuses a tampered folder (exit 1)" rc_is 1
+check "V11 provision ran no step" absent "$SB/markers/verified"
+run "" provision -m "$D/prov.json" --ui cli --skip-verify
+check "V11 provision --skip-verify goes ahead" rc_is 0
+check "V11 and warns that it skipped the check" out_has "NOT checked"
+
+# verify --secrets proves the passphrase still opens the bundle (macOS)
+if [ "$MAC" = 1 ]; then
+  sandbox v12; seed_home
+  run "$GOODIN" capture
+  run "$PASS1\n" verify --secrets
+  check "V12 verify --secrets opens the bundle with the right passphrase" out_has "passphrase opened the bundle"
+  run "wrong-1\nwrong-2\nwrong-3\n" verify --secrets
+  check "V12 a wrong passphrase fails verify (exit 1)" rc_is 1
+  check "V12 no mount or temp folder left behind" bash -c 'ls "$1"/migmnt.* >/dev/null 2>&1 && exit 1; mount | grep -q migmnt && exit 1; exit 0' _ "$TM"
+  rm -f "$D/secrets/secrets.dmg"; reseal
+  run "" verify
+  check "V12 a missing bundle fails verify when capture made one" rc_is 1
+else
+  skip "V12 verify --secrets needs macOS (hdiutil)"
+fi
+
+# A captured file that happens to end in .new is covered like any other; only the bundle's own temp file is exempt.
+sandbox v13; seed_home
+mkdir -p "$H/.hammerspoon"; echo 'init' > "$H/.hammerspoon/init.lua"; echo 'one' > "$H/.hammerspoon/init.lua.new"
+printf '%s\n' '~/.hammerspoon' > "$D/capture-extra-paths.txt"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+check "V13 a captured *.new file is listed in SHA256SUMS" bash -c 'grep -q "init.lua.new$" "$1"' _ "$D/SHA256SUMS"
+nf="$(cd "$D" && find payload -name 'init.lua.new' | head -1)"
+echo 'two' >> "$D/$nf"
+run "" verify
+check "V13 changing a *.new file fails verify (exit 1)" rc_is 1
+check "V13 and the file is named" out_has "changed: $nf"
+reseal
+echo 'x' > "$D/payload/stray.new"
+run "" verify
+check "V13 a stray *.new file added afterwards fails verify (exit 1)" rc_is 1
+
+printf '\n== audit (old Mac, read-only) ==\n'
+
+# gitq DIR ARGS...: run git on a repository without reading the real user's git config.
+gitq() {
+  local dir="$1"; shift
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.test \
+    GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.test \
+    git -c commit.gpgsign=false -c init.defaultBranch=main -C "$dir" "$@" >/dev/null 2>&1
+}
+# mkrepo NAME [pushed]: a repository under ~/code, with a bare "remote" when pushed.
+mkrepo() {
+  local dir="$H/code/$1"
+  mkdir -p "$dir"
+  gitq "$dir" init
+  echo one > "$dir/a.txt"
+  gitq "$dir" add a.txt; gitq "$dir" commit -m one
+  if [ "${2:-}" = "pushed" ]; then
+    git init --bare -q "$SB/remote-$1.git" >/dev/null 2>&1
+    gitq "$dir" remote add origin "$SB/remote-$1.git"
+    gitq "$dir" push -u origin main
+  fi
+}
+
+sandbox a1
+mkrepo clean pushed
+mkrepo dirty pushed;      echo new > "$H/code/dirty/untracked.txt"
+mkrepo unpushed pushed;   echo two >> "$H/code/unpushed/a.txt"; gitq "$H/code/unpushed" commit -am two
+mkrepo noremote
+mkrepo stashy pushed;     echo wip >> "$H/code/stashy/a.txt"; gitq "$H/code/stashy" stash
+mkrepo secretive pushed;  echo '.env' > "$H/code/secretive/.gitignore"
+gitq "$H/code/secretive" add .gitignore; gitq "$H/code/secretive" commit -m ignore; gitq "$H/code/secretive" push
+echo 'TOKEN=SUPERSECRETVALUE' > "$H/code/secretive/.env"
+mkdir -p "$H/code/webapp/node_modules/dep"; gitq "$H/code/webapp/node_modules/dep" init   # a dependency repo: skipped
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+before="$(snap "$H")"
+run "" audit
+check "A1 findings exit 3" rc_is 3
+check "A1 a repo with uncommitted work is flagged" out_has "1 uncommitted file(s)"
+check "A1 a commit on no remote is flagged by branch" out_has "branch 'main': 1 commit(s) that are on no remote"
+check "A1 a repo with no remote is flagged" out_has "no remote at all"
+check "A1 a stash is flagged" out_has "1 stash(es)"
+check "A1 a git-ignored secret is flagged by name" out_has "git-ignored files that look like secrets"
+check "A1 the .env file is named" out_has ".env"
+check "A1 the secret value is never printed" out_lacks "SUPERSECRETVALUE"
+check "A1 each risky repo is listed with a ~ path" out_has "~/code/dirty"
+check "A1 a fully pushed repo is not flagged" out_lacks "~/code/clean"
+check "A1 repositories inside node_modules are skipped" out_lacks "node_modules"
+check "A1 the summary counts risky repos" out_has "5 of 6 repositories"
+check "A1 audit changes nothing, not even .git indexes" test "$before" = "$(snap "$H")"
+
+# Everything pushed and nothing hand-installed: exit 0.
+sandbox a2
+mkrepo clean pushed
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "A2 nothing at risk exits 0" rc_is 0
+check "A2 it says so" out_has "all 1 repositories are fully pushed"
+
+# Folders outside the usual list need --root; with no usual folder it searches ~.
+sandbox a3
+mkdir -p "$H/clients"
+H_SAVE="$H"; H="$H/clients"; mkrepo lonely; H="$H_SAVE"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "A3 with no usual folder, ~ is searched" out_has "no remote at all"
+mkdir -p "$H/elsewhere/proj"; gitq "$H/elsewhere/proj" init
+mkdir -p "$H/code"
+run "" audit --root "$H/elsewhere"
+check "A3 --root adds a folder to search" out_has "~/elsewhere/proj"
+run "" audit --depth nope
+check "A3 a bad --depth is a usage error (exit 2)" rc_is 2
+run "" audit --bogus
+check "A3 an unknown flag is a usage error (exit 2)" rc_is 2
+
+# Apps: cask, App Store, Apple and hand-installed are told apart.
+sandbox a4
+mkapp() {   # mkapp DIR NAME BUNDLE-ID
+  mkdir -p "$1/$2.app/Contents"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n<key>CFBundleIdentifier</key>\n<string>%s</string>\n</dict>\n</plist>\n' "$3" > "$1/$2.app/Contents/Info.plist"
+}
+mkapp "$H/Apps" Hand com.example.hand
+mkapp "$H/Apps" Casked com.example.casked
+mkapp "$H/Apps" Store com.example.store; mkdir -p "$H/Apps/Store.app/Contents/_MASReceipt"
+mkapp "$H/Apps" Safari com.apple.Safari
+mkdir -p "$SB/caskroom/casked/1.0"; cp -R "$H/Apps/Casked.app" "$SB/caskroom/casked/1.0/Casked.app"
+XENV=(MIGRATE_APP_DIRS="$H/Apps" FAKE_CASKROOM="$SB/caskroom")
+run "" audit
+check "A4 a hand-installed app is flagged by name" out_has "1 app(s) were installed by hand"
+check "A4 the hand-installed app is named" out_has "Hand"
+check "A4 a cask app is not flagged" out_has "1 app(s) are Homebrew casks"
+check "A4 an App Store app is counted, not flagged" out_has "1 app(s) came from the Mac App Store"
+check "A4 an Apple app is ignored" out_lacks "Safari"
+
+# Launch agents, crontab, shell history.
+sandbox a5
+mkdir -p "$H/Library/LaunchAgents"
+echo '<plist/>' > "$H/Library/LaunchAgents/com.example.sync.plist"
+echo '<plist/>' > "$H/Library/LaunchAgents/com.apple.thing.plist"
+printf '# nightly\n0 3 * * * /usr/local/bin/backup\n\n' > "$SB/crontab.txt"
+echo 'ls' > "$H/.zsh_history"
+XENV=(MIGRATE_APP_DIRS="$SB/none" FAKE_CRONTAB="$SB/crontab.txt")
+run "" audit
+check "A5 a personal launch agent is flagged" out_has "1 personal launch agent(s)"
+check "A5 it is named" out_has "com.example.sync"
+check "A5 Apple launch agents are ignored" out_lacks "com.apple.thing"
+check "A5 only real crontab lines are counted" out_has "1 crontab line(s)"
+check "A5 shell history is explained, not copied" out_has ".zsh_history is not migrated"
+
+printf '\n== doctor (new Mac) ==\n'
+
+# A healthy new Mac: capture, restore everything it can without a network, then check.
+sandbox d1
+mkdir -p "$P/.values"; echo 2 > "$P/.values/NSGlobalDomain.KeyRepeat"
+seed_home
+printf '[user]\n\tname = Test User\n\temail = test@example.test\n' > "$H/.gitconfig"
+XENV=(CAPTURE_SECRETS=0)
+run "" capture
+newhome_for_restore
+mkdir -p "$P/.values"; echo 2 > "$P/.values/NSGlobalDomain.KeyRepeat"
+mkdir -p "$H/.ssh"; chmod 700 "$H/.ssh"
+printf 'fakekey\n' > "$H/.ssh/id_ed25519"; chmod 600 "$H/.ssh/id_ed25519"
+run "" restore --yes --skip-verify --only dotfiles
+run "" restore --yes --skip-verify --only config
+run "" restore --yes --skip-verify --only editors
+run "" restore --yes --skip-verify --only extras
+run "" restore --yes --skip-verify --only fonts
+mkdir -p "$H/.nvm/versions/node/v20.1.0" "$H/.nvm/alias"; cp "$FAKENVM" "$H/.nvm/nvm.sh"; echo 20 > "$H/.nvm/alias/default"
+before_h="$(snap "$H")"; before_p="$(snap "$P")"; before_s="$(snap "$S")"; fl_lines="$(wc -l < "$FL" | tr -d ' ')"
+run "" doctor
+if [ "$MAC" = 1 ]; then
+  check "D1 a restored Mac passes doctor" rc_is 0
+else
+  check "D1 a restored Mac has no failures (exit 0 or 3)" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
+fi
+check "D1 packages are confirmed" out_has "every package in the Brewfile is installed"
+check "D1 dotfiles are confirmed" out_has "dotfiles: all in place"
+check "D1 keys are confirmed private" out_has "all mode 600"
+check "D1 the key repeat rate is spot-checked" out_has "keyboard repeat rate matches (2)"
+check "D1 doctor changes no files" test "$before_h" = "$(snap "$H")"
+check "D1 doctor changes no preferences" test "$before_p" = "$(snap "$P")"
+check "D1 doctor creates no state or backups" test "$before_s" = "$(snap "$S")"
+check "D1 doctor ran no install" bash -c '! tail -n +"$(($2 + 1))" "$1" | grep -qE "bundle install|--install-extension|killall|pyenv install|import"' _ "$FL" "$fl_lines"
+check "D1 doctor did consult brew (read-only)" bash -c 'tail -n +"$(($2 + 1))" "$1" | grep -q "bundle check"' _ "$FL" "$fl_lines"
+
+# Drift is reported with the command that fixes it.
+echo 'edited later' >> "$H/.zshrc"
+run "" doctor
+check "D2 an edited file is reported as differing from the capture" out_has "differ from the capture"
+check "D2 the warning is exit 3" rc_is 3
+rm -f "$H/.gitconfig"
+run "" doctor
+check "D2 a missing file is reported with the restore command" out_has "migrate restore --only dotfiles"
+
+# Missing packages.
+XENV=(FAKE_BREW_CHECK_RC=1)
+run "" doctor
+check "D3 missing packages are counted" out_has "2 package(s) from the Brewfile are missing"
+check "D3 and named" out_has "Formula jq needs to be installed"
+
+# Wrong key permissions fail (exit 1), with the fix.
+XENV=()
+chmod 644 "$H/.ssh/id_ed25519"
+run "" doctor
+check "D4 a world-readable private key is a failure (exit 1)" rc_is 1
+check "D4 the fix is spelled out" out_has "chmod 600 ~/.ssh/id_ed25519"
+chmod 600 "$H/.ssh/id_ed25519"; chmod 755 "$H/.ssh"
+run "" doctor
+check "D4 a loose ~/.ssh is a failure (exit 1)" rc_is 1
+chmod 700 "$H/.ssh"
+
+# A different key repeat rate than the old Mac's.
+echo 6 > "$P/.values/NSGlobalDomain.KeyRepeat"
+run "" doctor
+check "D5 a different key repeat rate is a warning" out_has "keyboard repeat rate is '6'; the old Mac had 2"
+
+# Secrets bundle captured but not restored here (no hdiutil needed: doctor only looks).
+mkdir -p "$D/secrets"; : > "$D/secrets/secrets.dmg"
+run "" doctor
+check "D6 a captured bundle that was never restored is a warning" out_has "has not been restored"
+mkdir -p "$S/receipts"; printf '2026-01-01T00:00:00 %s restored from %s\n' "$(sha_of "$D/secrets/secrets.dmg")" "$D/secrets/secrets.dmg" > "$S/receipts/secrets"
+run "" doctor
+check "D6 with the receipt present it is confirmed" out_has "the encrypted bundle was restored on this Mac"
+
+# A warning that comes only from the restore plan (node captured, nvm gone) must reach the summary count.
+run "" doctor
+warn_before="$(printf '%s\n' "$OUT" | sed -n 's/.* ok, \([0-9]*\) warning(s).*/\1/p' | tail -1)"
+rm -f "$H/.nvm/nvm.sh"
+run "" doctor
+warn_after="$(printf '%s\n' "$OUT" | sed -n 's/.* ok, \([0-9]*\) warning(s).*/\1/p' | tail -1)"
+check "D8 the missing nvm is reported" out_has "nvm is not installed"
+check "D8 and counted in the summary, not just printed" bash -c '[ "$2" -gt "$1" ]' _ "${warn_before:-0}" "${warn_after:-0}"
+
+# No data folder at all: the checks that do not need it still run, and nothing is created.
+sandbox d7
+mkdir -p "$H/.ssh"; chmod 700 "$H/.ssh"
+XENV=(MIGRATION_DATA="$SB/nodata")
+run "" doctor
+check "D7 no data folder is a warning, not a crash" rc_is 3
+check "D7 the way forward is named" out_has "migrate --data PATH doctor"
+check "D7 doctor does not create the data folder" absent "$SB/nodata"
+run "" doctor --bogus
+check "D7 an unknown flag is a usage error (exit 2)" rc_is 2
+
+printf '\n== undo (reversible restore) ==\n'
+
+nruns() { ls -d "$S"/restores/restore-* 2>/dev/null | wc -l | tr -d ' '; }
+run_id() { ls -d "$S"/restores/restore-* 2>/dev/null | LC_ALL=C sort | sed -n "${1}p" | sed 's#.*/##'; }
+# kind of seed: a finished capture holding two preference domains, then a "new Mac"
+# that already has its own .zshrc and its own Dock settings.
+undo_world() {
+  sandbox "$1"; seed_home
+  cp "$P/com.apple.dock.plist" "$P/com.apple.finder.plist"
+  XENV=(CAPTURE_SECRETS=0); run "" capture
+  newhome_for_restore
+  echo 'old content' > "$H/.zshrc"
+  echo 'OLDDOCK' > "$P/com.apple.dock.plist"
+}
+
+undo_world u1
+run "" restore --yes
+check "U1 restore applied" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
+check "U1 a new dotfile was added" file_has "$H/.gitconfig" "Test User"
+check "U1 an existing dotfile was replaced" file_has "$H/.zshrc" "EDITOR=vim"
+check "U1 the Dock domain was replaced" bash -c '! grep -q OLDDOCK "$1"' _ "$P/com.apple.dock.plist"
+check "U1 a new preference domain was added" exists "$P/com.apple.finder.plist"
+check "U1 exactly one run was journaled" test "$(nruns)" = 1
+RID="$(run_id 1)"
+
+run "" undo --list
+check "U1 --list shows the run" out_has "$RID"
+check "U1 --list says it can be undone" out_has "can be undone"
+check "U1 --list exits 0" rc_is 0
+
+echo 'edited later' >> "$H/.cargo/config.toml"
+before_h="$(snap "$H")"; before_p="$(snap "$P")"; before_s="$(snap "$S")"
+run "" undo --dry-run
+check "U1 --dry-run says what would be removed" out_has "REMOVE"
+check "U1 --dry-run says what would be restored" out_has "RESTORE"
+check "U1 --dry-run names the edited file as kept" out_has "KEEP"
+check "U1 --dry-run mentions the preference domains" out_has "com.apple.finder"
+check "U1 --dry-run exits 3 because something would be kept" rc_is 3
+check "U1 --dry-run changes no files" test "$before_h" = "$(snap "$H")"
+check "U1 --dry-run changes no preferences" test "$before_p" = "$(snap "$P")"
+check "U1 --dry-run writes nothing to the state folder" test "$before_s" = "$(snap "$S")"
+
+run "" undo
+check "U1 without a terminal and without --yes it refuses (exit 2)" rc_is 2
+check "U1 and changes nothing" test "$before_h" = "$(snap "$H")"
+
+run "" undo --yes
+check "U1 undo finishes with the edited file kept (exit 3)" rc_is 3
+check "U1 the added dotfile is gone" absent "$H/.gitconfig"
+check "U1 the replaced dotfile has its original content back" file_has "$H/.zshrc" "old content"
+check "U1 other restored files are gone" absent "$H/.config/starship.toml"
+check "U1 a file edited after the restore is kept" file_has "$H/.cargo/config.toml" "edited later"
+check "U1 the kept file is named" out_has "KEEP"
+check "U1 the Dock domain is back to what it was" file_has "$P/com.apple.dock.plist" "OLDDOCK"
+check "U1 a domain that did not exist before is deleted again" absent "$P/com.apple.finder.plist"
+check "U1 the preferences were changed through the fake defaults" file_has "$FL" "defaults delete com.apple.finder"
+check "U1 the Dock was restarted" file_has "$FL" "killall Dock"
+check "U1 the run is marked undone" exists "$S/restores/$RID/undone"
+check "U1 undo keeps its own log with the run" exists "$S/restores/$RID/undo.log"
+check "U1 it says what it cannot undo" out_has "Not undone: Homebrew packages"
+
+run "" undo --list
+check "U1 --list shows the run as undone with the kept file" out_has "1 item(s) kept"
+run "" undo --yes
+check "U1 undoing again says everything is undone (exit 0)" rc_is 0
+check "U1 and says why" out_has "already been undone"
+
+# --force finishes the job, after saving the edited version.
+run "" undo --yes --force "$RID"
+check "U1 --force removes the edited file" absent "$H/.cargo/config.toml"
+check "U1 --force saved the edited version first" file_has "$S/restores/$RID/undo-overwritten/.cargo/config.toml" "edited later"
+check "U1 --force on a finished undo exits 0" rc_is 0
+run "" undo --yes "$RID"
+check "U1 undoing the same run again changes nothing (exit 0)" rc_is 0
+check "U1 and finds everything already as before" out_has "already as before"
+run "" undo --list
+check "U1 --list finally shows it as plainly undone" bash -c 'printf "%s\n" "$1" | grep -E "undone *$" >/dev/null && ! printf "%s\n" "$1" | grep -q kept' _ "$OUT"
+
+# Bad input.
+run "" undo nonsense
+check "U2 an unknown run is an error (exit 1)" rc_is 1
+check "U2 it points at --list" out_has "migrate undo --list"
+run "" undo ../../etc
+check "U2 a path is not accepted as a run id (exit 1)" rc_is 1
+run "" undo --bogus
+check "U2 an unknown flag is a usage error (exit 2)" rc_is 2
+
+# Two runs: undo is a stack, and never clobbers a later run's result.
+undo_world u3
+run "" restore --yes --only dotfiles
+echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
+run "" restore --yes --only dotfiles
+check "U3 two runs were journaled" test "$(nruns)" = 2
+R1="$(run_id 1)"; R2="$(run_id 2)"
+check "U3 the second run replaced the first run's file" file_has "$H/.zshrc" "second version"
+run "" undo --yes "$R1"
+check "U3 undoing the OLD run first keeps the file a later run changed (exit 3)" rc_is 3
+check "U3 the later run's version is untouched" file_has "$H/.zshrc" "second version"
+check "U3 but what only the old run added is removed" absent "$H/.gitconfig"
+run "" undo --yes
+check "U3 plain undo takes the newest run that is not undone" out_has "$R2"
+check "U3 the newest run is rolled back to the first run's version" file_has "$H/.zshrc" "EDITOR=vim"
+run "" undo --yes "$R1"
+check "U3 then the old run can finish (exit 0)" rc_is 0
+check "U3 and the original file is back" file_has "$H/.zshrc" "old content"
+
+# --all walks every run newest first.
+undo_world u4
+run "" restore --yes --only dotfiles
+echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
+run "" restore --yes --only dotfiles
+run "" undo --yes --all
+check "U4 --all undoes every run (exit 0)" rc_is 0
+check "U4 the original file is back" file_has "$H/.zshrc" "old content"
+check "U4 nothing the restores added is left" absent "$H/.gitconfig"
+run "" undo --yes
+check "U4 nothing left to undo" out_has "already been undone"
+
+# Safety guards, with hand-written journals.
+sandbox u5
+mkdir -p "$S/restores/restore-20250101-000000/backup" "$S/receipts"
+echo x > "$S/receipts/secrets"
+echo victim > "$SB/outside.txt"
+echo cur > "$H/gone.txt"
+printf 'NEW\tdeadbeef\t%s\nNEW\tdeadbeef\t%s/../outside.txt\nCHG\tabc\t%s/gone.txt\tgone.txt\nREC\tsecrets\n' \
+  "$SB/outside.txt" "$H" "$H" > "$S/restores/restore-20250101-000000/journal.tsv"
+run "" undo --yes
+check "U5 a path outside the home folder is never touched" file_has "$SB/outside.txt" "victim"
+check "U5 a path with .. in it is refused" out_has "has a '..' in it"
+check "U5 a missing backup is an error, not a silent skip (exit 1)" rc_is 1
+check "U5 the file whose backup is missing is left as it is" file_has "$H/gone.txt" "cur"
+check "U5 the secrets receipt is cleared with the run" absent "$S/receipts/secrets"
+check "U5 a run with failures is not marked undone" absent "$S/restores/restore-20250101-000000/undone"
+sandbox u6
+run "" undo
+check "U6 with nothing restored there is nothing to undo (exit 0)" rc_is 0
+check "U6 it says so" out_has "nothing to undo"
+check "U6 it creates no state folder" bash -c '[ -z "$(ls -A "$1")" ]' _ "$S"
+
+printf '\n== state folder ==\n'
+# The installer replaces ~/.migration-machine on every update. If restore backups lived in it, an update would delete them.
+sandbox st1
+sd="$(env -i HOME="$H" /bin/bash -c '. "$1/lib/common.sh"; state_dir' _ "$REPO" 2>/dev/null)"
+check "ST1 the default state folder is not the installer's folder" bash -c '[ -n "$1" ] && [ "$1" != "$2/.migration-machine" ]' _ "$sd" "$H"
+check "ST1 and is not inside it" bash -c 'case "$1/" in "$2/.migration-machine/"*) exit 1;; esac; exit 0' _ "$sd" "$H"
+
+# Read-only npm listings must not leave a debug log under $HOME or make a network version check.
+mkdir -p "$T/npmstub"; printf '#!/bin/sh\necho "$NPM_CONFIG_UPDATE_NOTIFIER $npm_config_logs_max $*"\n' > "$T/npmstub/npm"; chmod +x "$T/npmstub/npm"
+out="$(env -i HOME="$H" PATH="$T/npmstub:/usr/bin:/bin" /bin/bash -c '. "$1/lib/common.sh"; npm_read ls -g --depth=0' _ "$REPO" 2>&1)"
+check "NPM1 read-only npm calls turn off the log file and the update check" test "$out" = "false 0 ls -g --depth=0"
+check "NPM1 capture and restore use it for the global package listing" bash -c 'grep -q "npm_read ls -g" "$1/lib/capture.sh" && grep -q "npm_read ls -g" "$1/lib/restore.sh" && ! grep -qE "(^|[^_a-z])npm ls -g" "$1/lib/capture.sh" "$1/lib/restore.sh"' _ "$REPO"
+
+printf '\n== review follow-ups ==\n'
+
+# --- F1: a relative data folder must still get a complete SHA256SUMS ----------
+sandbox f1; seed_home; XENV=(CAPTURE_SECRETS=0)
+mkdir -p "$SB/reldata"
+OUT="$(cd "$SB" && mig --data ./reldata capture 2>&1 < /dev/null)"; RC=$?
+check "F1 capture into a relative data folder succeeds" rc_is 0
+check "F1 its SHA256SUMS lists the captured files" file_has "$SB/reldata/SHA256SUMS" "payload/dotfiles/.zshrc"
+check "F1 and verifies" bash -c 'cd "$1" && . "$2/lib/integrity.sh" && integrity_check ./reldata >/dev/null' _ "$SB" "$REPO"
+mkdir -p "$SB/relraw/data/payload" "$SB/relraw/data/manifest"; echo hi > "$SB/relraw/data/payload/f"
+mkdir -p "$SB/badsha"
+printf '#!/bin/sh\nexit 1\n' > "$SB/badsha/shasum"; cp "$SB/badsha/shasum" "$SB/badsha/sha256sum"; chmod +x "$SB/badsha/shasum" "$SB/badsha/sha256sum"
+check "F1 a hashing failure is reported instead of writing an empty SHA256SUMS" \
+  bash -c 'cd "$1" && . "$2/lib/integrity.sh" && PATH="$3:$PATH" && ! integrity_write ./data' _ "$SB/relraw" "$REPO" "$SB/badsha"
+
+# --- F2: credentials inside git-ignored folders are found ---------------------
+sandbox f2
+mkrepo hidden pushed
+printf 'private/\nnode_modules/\n' > "$H/code/hidden/.gitignore"
+gitq "$H/code/hidden" add .gitignore; gitq "$H/code/hidden" commit -m ignore; gitq "$H/code/hidden" push
+mkdir -p "$H/code/hidden/private" "$H/code/hidden/node_modules/dotenv"
+echo 'TOKEN=SUPERSECRETVALUE' > "$H/code/hidden/private/.env"
+echo 'EXAMPLE=1' > "$H/code/hidden/node_modules/dotenv/.env.example"
+mkrepo deps pushed
+printf 'node_modules/\n' > "$H/code/deps/.gitignore"
+gitq "$H/code/deps" add .gitignore; gitq "$H/code/deps" commit -m ignore; gitq "$H/code/deps" push
+mkdir -p "$H/code/deps/node_modules/dotenv"; echo 'EXAMPLE=1' > "$H/code/deps/node_modules/dotenv/.env.example"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "F2 a .env inside an ignored folder is flagged" out_has "private/.env"
+check "F2 its value is never printed" out_lacks "SUPERSECRETVALUE"
+check "F2 files inside dependency folders are not flagged" out_lacks "node_modules/dotenv"
+check "F2 a repo whose only ignored files are dependencies stays clean" out_lacks "~/code/deps"
+
+# --- F3: commits that no branch name covers, and ambiguous branch names -------
+sandbox f3
+mkrepo detached pushed
+gitq "$H/code/detached" checkout --detach
+echo d > "$H/code/detached/d.txt"; gitq "$H/code/detached" add d.txt; gitq "$H/code/detached" commit -m detached-work
+mkrepo ambig pushed
+gitq "$H/code/ambig" checkout -b release
+echo r > "$H/code/ambig/r.txt"; gitq "$H/code/ambig" add r.txt; gitq "$H/code/ambig" commit -m release-work
+gitq "$H/code/ambig" tag release
+gitq "$H/code/ambig" checkout main
+mkrepo sane pushed
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "F3 a commit made on a detached HEAD is flagged" out_has "detached HEAD: 1 commit(s) that are on no remote"
+check "F3 an unpushed branch that shares a name with a tag is flagged" out_has "branch 'release': 1 commit(s) that are on no remote"
+check "F3 a clean repo next to them is not flagged" out_lacks "~/code/sane"
+
+# --- F4: an explicit --fingerprint is enforced even with no data folder -------
+sandbox f4
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"rec","title":"Rec","run":"tests/fixtures/steps/record_env.sh","validation":"","required":false}]}' > "$D/prov.json"
+mkdir -p "$SB/markers"; XENV=(MARKER_DIR="$SB/markers")
+run "" provision -m "$D/prov.json" --ui cli
+check "F4 without --fingerprint an empty data folder lets the step run (exit 0)" rc_is 0
+rm -f "$SB/markers"/*
+run "" provision -m "$D/prov.json" --ui cli --fingerprint 12345678
+check "F4 a fingerprint that cannot match stops provision (exit 1)" rc_is 1
+check "F4 no step ran" test -z "$(ls "$SB/markers")"
+
+# --- F5: a staged symlink replaces a destination link to a folder -------------
+sandbox f5; seed_home
+mkdir -p "$H/.config/nvim" "$H/themes-old"; echo old > "$H/themes-old/a.vim"
+ln -s "$H/themes-old" "$H/.config/nvim/colors"
+OLDLINK="$H/themes-old"
+printf '%s\n' '~/.config/nvim' > "$D/capture-extra-paths.txt"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+newhome_for_restore
+mkdir -p "$H/.config/nvim" "$H/themes-other"; echo keep > "$H/themes-other/b.vim"
+ln -s "$H/themes-other" "$H/.config/nvim/colors"
+OTHER="$H/themes-other"
+run "" restore --yes --only extras
+check "F5 the link itself is replaced" test "$(readlink "$H/.config/nvim/colors")" = "$OLDLINK"
+check "F5 nothing is left inside the folder the old link pointed at" bash -c 'ls "$1"/*.migrate-tmp.* >/dev/null 2>&1 && exit 1; exit 0' _ "$OTHER"
+check "F5 that folder is untouched" file_has "$OTHER/b.vim" keep
+run "" undo --yes
+check "F5 undo puts the original link back" test "$(readlink "$H/.config/nvim/colors")" = "$OTHER"
+
+# --- F6: a small but real preference domain is captured -----------------------
+sandbox f6; seed_home
+printf '<plist><dict><key>a</key><true/></dict></plist>' > "$P/com.apple.dock.plist"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+check "F6 a 47-byte one-key export is not mistaken for an empty domain" exists "$D/manifest/macos-defaults/com.apple.dock.plist"
+sandbox f6b; seed_home
+head -c 42 /dev/zero | tr '\0' 'x' > "$P/com.apple.dock.plist"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+check "F6 an export the size of an empty plist is still dropped" absent "$D/manifest/macos-defaults/com.apple.dock.plist"
+if [ "$MAC" = 1 ] && command -v plutil >/dev/null 2>&1; then
+  sandbox f6c; seed_home; rm -f "$P/com.apple.dock.plist"
+  if plutil -create binary1 "$P/com.apple.dock.plist" 2>/dev/null && plutil -insert autohide -bool true "$P/com.apple.dock.plist" 2>/dev/null; then
+    XENV=(CAPTURE_SECRETS=0); run "" capture
+    check "F6 a real one-key binary plist (under 64 bytes) is captured" exists "$D/manifest/macos-defaults/com.apple.dock.plist"
+    sandbox f6d; seed_home; rm -f "$P/com.apple.dock.plist"
+    plutil -create binary1 "$P/com.apple.dock.plist" 2>/dev/null
+    XENV=(CAPTURE_SECRETS=0); run "" capture
+    check "F6 a real empty binary plist is dropped" absent "$D/manifest/macos-defaults/com.apple.dock.plist"
+  else
+    skip "F6 real binary plist checks need plutil -create"
+  fi
+else
+  skip "F6 real binary plist checks need macOS"
+fi
+
+if [ "$MAC" = 1 ]; then
+  # --- F7: a credential-bearing preference export is still imported ----------
+  sandbox f7; seed_home
+  printf '<?xml version="1.0"?><plist version="1.0"><dict><key>GitHubToken</key><string>%s</string><key>Theme</key><string>dark</string></dict></plist>\n' "$FAKE_TOKEN" > "$P/com.googlecode.iterm2.plist"
+  run "$GOODIN" capture
+  check "F7 capture withheld the credential-bearing export" absent "$D/manifest/app-prefs-com.googlecode.iterm2.plist"
+  check "F7 the token is not in the data folder in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+  newhome_for_restore
+  run "$PASS1\n" restore --yes --only secrets
+  check "F7 restoring the bundle exits 0" rc_is 0
+  check "F7 the preference domain was imported" test -f "$P/com.googlecode.iterm2.plist"
+  check "F7 the import went through the journaled importer" awk -F '\t' '$1=="DEF" && $2=="app" && $3=="com.googlecode.iterm2" {f=1} END {exit !f}' "$(ls -d "$S"/restores/restore-*/journal.tsv | head -1)"
+  check "F7 the export was not dropped into ~/.migration-machine" absent "$H/.migration-machine/withheld/manifest/app-prefs-com.googlecode.iterm2.plist"
+  run "" undo --yes
+  check "F7 undo removes the imported domain again" absent "$P/com.googlecode.iterm2.plist"
+
+  # --- F8: a skipped secret file must not look like a finished step ----------
+  sandbox f8; seed_home; seed_token
+  run "$GOODIN" capture
+  newhome_for_restore
+  mkdir -p "$H/.zprofile"
+  run "$PASS1\n" restore --yes --only secrets
+  check "F8 a skipped credential file is not exit 0" bash -c '[ "$1" != 0 ]' _ "$RC"
+  check "F8 the skipped file is named" out_has ".zprofile"
+  check "F8 no receipt is written" absent "$S/receipts/secrets"
+  check "F8 the other secrets were still restored" file_has "$H/.ssh/id_ed25519" "BEGIN OPENSSH"
+  rmdir "$H/.zprofile"
+  run "$PASS1\n" restore --yes --only secrets
+  check "F8 once the obstruction is gone the step completes" rc_is 0
+  check "F8 and the receipt is written" exists "$S/receipts/secrets"
+else
+  skip "F7-F8 need macOS (hdiutil)"
+fi
+
+printf '\n== review follow-ups, round 2 ==\n'
+
+# --- G1: an ignored credential under a non-ASCII folder name is still found ----
+sandbox g1
+mkrepo intl pushed
+printf 'private/\n' > "$H/code/intl/.gitignore"
+gitq "$H/code/intl" add .gitignore; gitq "$H/code/intl" commit -m ignore; gitq "$H/code/intl" push
+mkdir -p "$H/code/intl/private/配置"
+echo 'TOKEN=SUPERSECRETVALUE' > "$H/code/intl/private/配置/.env"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "G1 a .env under a non-ASCII folder is flagged" out_has "private/配置/.env"
+check "G1 the repository is not reported as safe (exit 3)" rc_is 3
+
+# --- G2: commits kept only by a local tag ------------------------------------
+sandbox g2
+mkrepo tagged pushed
+gitq "$H/code/tagged" checkout --detach
+echo s > "$H/code/tagged/s.txt"; gitq "$H/code/tagged" add s.txt; gitq "$H/code/tagged" commit -m saved
+gitq "$H/code/tagged" tag -a -m save local-save
+gitq "$H/code/tagged" checkout main
+mkrepo released pushed
+gitq "$H/code/released" tag v1.0
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "G2 a commit kept only by a local tag is flagged" out_has "1 commit(s) that only a tag keeps"
+check "G2 the tag is named" out_has "local-save"
+check "G2 a tag on a pushed commit is not flagged" out_lacks "~/code/released"
+
+# --- G4: an identical file that lost its executable bit is restored -----------
+sandbox g4; seed_home
+mkdir -p "$H/bin"; printf '#!/bin/sh\necho hi\n' > "$H/bin/tool"; chmod 755 "$H/bin/tool"
+printf '%s\n' '~/bin/tool' > "$D/capture-extra-paths.txt"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+newhome_for_restore
+mkdir -p "$H/bin"; printf '#!/bin/sh\necho hi\n' > "$H/bin/tool"; chmod 644 "$H/bin/tool"
+run "" restore --plan --only extras
+check "G4 the plan lists the permission change" out_has "(permissions only)"
+run "" restore --yes --only extras
+check "G4 restore makes the tool executable again" test -x "$H/bin/tool"
+run "" restore --plan --only extras
+check "G4 a second plan has nothing to change for it" out_lacks "bin/tool"
+run "" undo --yes
+check "G4 undo puts the old permissions back" test ! -x "$H/bin/tool"
+check "G4 and leaves the contents alone" file_has "$H/bin/tool" "echo hi"
+
+# --- G5: retrying undo does not replay preference rollbacks that already ran ---
+sandbox g5; seed_home
+XENV=(CAPTURE_SECRETS=0); run "" capture
+newhome_for_restore
+run "" restore --yes
+G5RUN="$(basename "$(ls -d "$S"/restores/restore-* | head -1)")"
+check "G5 the restore imported the dock domain" exists "$P/com.apple.dock.plist"
+echo '# my edit' >> "$H/.zshrc"
+run "" undo --yes
+check "G5 the first undo keeps the edited file (exit 3)" rc_is 3
+check "G5 and deletes the domain that did not exist before" absent "$P/com.apple.dock.plist"
+printf '<plist><dict><key>orientation</key><string>left</string></dict></plist>' > "$P/com.apple.dock.plist"
+run "" undo --yes --force "$G5RUN"
+check "G5 the forced retry finishes the edited file" absent "$H/.zshrc"
+check "G5 and leaves the domain the app recreated since" file_has "$P/com.apple.dock.plist" "orientation"
+
+if [ "$MAC" = 1 ] && command -v plutil >/dev/null 2>&1; then
+  # --- G3: verify looks inside binary preference plists ----------------------
+  sandbox g3; seed_home
+  printf '<?xml version="1.0"?><plist version="1.0"><dict><key>GitHubToken</key><string>%s</string></dict></plist>\n' "$FAKE_TOKEN" > "$P/com.googlecode.iterm2.plist"
+  plutil -convert binary1 "$P/com.googlecode.iterm2.plist"
+  XENV=(CAPTURE_SECRETS=0 CAPTURE_SCAN=0); run "" capture
+  check "G3 the binary export was captured in plaintext (scan off)" exists "$D/manifest/app-prefs-com.googlecode.iterm2.plist"
+  run "" verify
+  check "G3 verify flags the binary plist that holds a token (exit 3)" rc_is 3
+  check "G3 and names it" out_has "manifest/app-prefs-com.googlecode.iterm2.plist"
+  check "G3 without saying nothing was found" out_lacks "no credentials found in the plaintext files"
+else
+  skip "G3 needs macOS (plutil)"
+fi
+
+printf '\n== review follow-ups, round 3 ==\n'
+
+# --- H1: a credential inside a read-only folder is still kept out of plaintext --
+sandbox h1; seed_home
+mkdir -p "$H/.config/nvim"
+printf 'vim.g.token = "%s"\n' "$FAKE_TOKEN" > "$H/.config/nvim/init.lua"
+chmod 555 "$H/.config/nvim"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+check "H1 capture names the withheld file" out_has "~/.config/nvim/init.lua"
+check "H1 the token is not in the data folder" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "H1 the folder keeps its read-only mode" mode_is "$D/payload/config/nvim" "dr-xr-xr-x"
+check "H1 no staging folder is left behind" bash -c 'ls "$1"/migcap.* >/dev/null 2>&1 && exit 1 || exit 0' _ "$TM"
+chmod -R u+w "$SB"
+
+# --- H1: a credential that still cannot be taken out stops the capture ---------
+sandbox h1b; seed_home; seed_token
+mkdir -p "$SB/xbin"
+cat > "$SB/xbin/rm" <<'EOF'
+#!/bin/sh
+for a in "$@"; do case "$a" in */migcap.*/payload/*/.zprofile) exit 1 ;; esac; done
+exec /bin/rm "$@"
+EOF
+chmod +x "$SB/xbin/rm"
+XENV=(CAPTURE_SECRETS=0 PATH="$SB/xbin:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" capture
+check "H1 a credential left in plaintext fails the capture (exit 1)" rc_is 1
+check "H1 it says which file and why" out_has "could not take ~/.zprofile out of the plaintext copy"
+check "H1 nothing was published" absent "$D/SHA256SUMS"
+check "H1 the token never reached the data folder" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "H1 the plaintext staging copy is removed" bash -c 'ls "$1"/migcap.* >/dev/null 2>&1 && exit 1 || exit 0' _ "$TM"
+
+# --- H3: a receipt for one bundle does not vouch for another -------------------
+fresh_capture h3
+mkdir -p "$D/secrets"; echo 'bundle one' > "$D/secrets/secrets.dmg"; reseal
+mkdir -p "$S/receipts"
+printf '2026-01-01T00:00:00 %s restored from %s\n' "$(sha_of "$D/secrets/secrets.dmg")" "$D/secrets/secrets.dmg" > "$S/receipts/secrets"
+XENV=()
+run "" provision -m example-homebrew --only secrets --dry-run --ui cli
+check "H3 the bundle that was restored counts as done" out_has "Already set"
+run "" doctor
+check "H3 doctor confirms it" out_has "the encrypted bundle was restored on this Mac"
+echo 'bundle two' > "$D/secrets/secrets.dmg"; reseal
+run "" provision -m example-homebrew --only secrets --dry-run --ui cli
+check "H3 a newer bundle is not taken as restored" out_has "Would run"
+check "H3 and is not reported as already set" out_lacks "Already set"
+run "" doctor
+check "H3 doctor says this bundle has not been restored" out_has "is for a different encrypted bundle"
+printf '2026-01-01T00:00:00 restored from %s\n' "$D/secrets/secrets.dmg" > "$S/receipts/secrets"
+run "" provision -m example-homebrew --only secrets --dry-run --ui cli
+check "H3 a receipt without a digest does not count" out_has "Would run"
+
+if [ "$MAC" = 1 ]; then
+  # --- H2: a private folder in the bundle is not restored world-readable -------
+  sandbox h2; seed_home
+  mkdir -p "$H/.private-service/team"
+  echo 'api_key=abc' > "$H/.private-service/creds"; chmod 644 "$H/.private-service/creds"
+  echo 'notes' > "$H/.private-service/team/notes"
+  chmod 750 "$H/.private-service/team"; chmod 700 "$H/.private-service"
+  printf '%s\n' '~/.private-service' > "$D/secrets-extra-paths.txt"
+  run "$GOODIN" capture
+  newhome_for_restore
+  H2_UMASK="$(umask)"; umask 022
+  run "$PASS1\n" restore --yes --only secrets
+  umask "$H2_UMASK"
+  check "H2 restoring the bundle exits 0" rc_is 0
+  check "H2 a private folder stays private (700)" mode_is "$H/.private-service" "drwx------"
+  check "H2 a group-only folder keeps its limits (750)" mode_is "$H/.private-service/team" "drwxr-x---"
+  check "H2 the credential is restored" file_has "$H/.private-service/creds" "api_key"
+  check "H2 the receipt names the bundle it restored" \
+    bash -c '[ "$(awk "NR == 1 { print \$2 }" "$1")" = "$2" ]' _ "$S/receipts/secrets" "$(sha_of "$D/secrets/secrets.dmg")"
+else
+  skip "H2 needs macOS (hdiutil)"
+fi
+
+printf '\n== review follow-ups, round 4 ==\n'
+
+# --- I1: undoing an older run never throws away a later run's preference import --
+undo_world i1
+run "" restore --yes --only macos
+echo 'SECONDDOCK' > "$D/manifest/macos-defaults/com.apple.dock.plist"; reseal
+run "" restore --yes --only macos
+check "I1 two preference runs were journaled" test "$(nruns)" = 2
+R1="$(run_id 1)"; R2="$(run_id 2)"
+run "" undo --dry-run --all
+check "I1 --all --dry-run knows the newer run releases the domain first" out_lacks "KEEP"
+check "I1 and it would finish cleanly (exit 0)" rc_is 0
+run "" undo --yes "$R1"
+check "I1 undoing the OLDER run keeps a domain the later run imported (exit 3)" rc_is 3
+check "I1 the later run's preferences are untouched" file_has "$P/com.apple.dock.plist" "SECONDDOCK"
+check "I1 the later run is named" out_has "a later restore, $R2, imported it too"
+run "" undo --list
+check "I1 --list says the older run has kept items" out_has "item(s) kept"
+run "" undo --yes
+check "I1 plain undo then takes the later run" out_has "$R2"
+check "I1 which puts back what the older run imported" file_has "$P/com.apple.dock.plist" "autohide"
+run "" undo --yes "$R1"
+check "I1 then the older run can finish (exit 0)" rc_is 0
+check "I1 and the original preferences are back" file_has "$P/com.apple.dock.plist" "OLDDOCK"
+
+undo_world i1f
+run "" restore --yes --only macos
+echo 'SECONDDOCK' > "$D/manifest/macos-defaults/com.apple.dock.plist"; reseal
+run "" restore --yes --only macos
+R1="$(run_id 1)"
+run "" undo --yes --force "$R1"
+check "I1 --force replaces it anyway (exit 0)" rc_is 0
+check "I1 --force put back the original preferences" file_has "$P/com.apple.dock.plist" "OLDDOCK"
+check "I1 --force saved the later run's preferences first" file_has "$S/restores/$R1/undo-overwritten/.defaults/com.apple.dock.plist" "SECONDDOCK"
+
+# --- I2: npm globals go into the node a new terminal starts (nvm's default) ------
+fresh_capture i2
+printf 'typescript\n' > "$D/manifest/toolchains/npm-global.txt"; reseal
+newhome_for_restore
+mkdir -p "$H/.nvm/versions/node/v20.1.0/bin" "$SB/node18/bin"
+cp "$FAKENVM" "$H/.nvm/nvm.sh"
+printf '#!/bin/sh\nexit 0\n' > "$H/.nvm/versions/node/v20.1.0/bin/node"
+printf '#!/bin/sh\necho "npm20 $*" >> "$FAKE_LOG"\n' > "$H/.nvm/versions/node/v20.1.0/bin/npm"
+printf '#!/bin/sh\necho "npm18 $*" >> "$FAKE_LOG"\n' > "$SB/node18/bin/npm"
+chmod +x "$H/.nvm/versions/node/v20.1.0/bin/node" "$H/.nvm/versions/node/v20.1.0/bin/npm" "$SB/node18/bin/npm"
+XENV=(PATH="$SB/node18/bin:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" restore --plan --only toolchains
+check "I2 the plan names the node the globals go into" out_has "into node 20"
+run "" restore --yes --only toolchains
+check "I2 toolchains finish cleanly" rc_is 0
+check "I2 the globals are installed with the restored default's npm" file_has "$FL" "npm20 install -g typescript"
+check "I2 not with the npm this process inherited" bash -c '! grep -q "npm18 install" "$1"' _ "$FL"
+rm -f "$H/.nvm/versions/node/v20.1.0/bin/node"; : > "$FL"
+run "" restore --yes --only toolchains
+check "I2 a default nvm cannot find is a warning (exit 3)" rc_is 3
+check "I2 the reason is given" out_has "nvm could not find node 20"
+check "I2 and nothing is installed into the wrong node" bash -c '! grep -q "install -g" "$1"' _ "$FL"
+
+# --- I3: git config cannot hide work from the audit -----------------------------
+sandbox i3
+mkrepo quiet pushed; echo 'work' > "$H/code/quiet/important-work.txt"
+gitq "$H/code/quiet" config status.showUntrackedFiles no
+mkrepo broken pushed; printf 'junk' > "$H/code/broken/.git/index"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit
+check "I3 findings exit 3" rc_is 3
+check "I3 an untracked file is found with status.showUntrackedFiles=no" out_has "~/code/quiet"
+check "I3 and counted" out_has "1 uncommitted file(s)"
+check "I3 a status that fails is reported, not read as clean" out_has "uncommitted changes: could not be checked"
+
+# --- I4: only the exact image this command opened is ejected --------------------
+sandbox i4
+mkdir -p "$SB/hd" "$SB/caps/current/secrets" "$SB/caps/other/secrets"; ln -s "$SB/caps" "$SB/link"
+printf '#!/bin/sh\ncase "$1" in\n  info) cat "$FAKE_HD_INFO" ;;\n  attach) exit 0 ;;\n  *) echo "hdiutil $*" >> "$FAKE_LOG" ;;\nesac\n' > "$SB/hd/hdiutil"; chmod +x "$SB/hd/hdiutil"
+hd_info() { printf '================================================\nimage-path      : %s\nimage-alias     : %s\n/dev/%s\tGUID_partition_scheme\t\n/dev/%ss1\tApple_HFS\t\n' "$1" "$1" "$2" "$2"; }
+hd() { env -i HOME="$H" TMPDIR="$TM" PATH="$SB/hd:/usr/bin:/bin" FAKE_LOG="$FL" FAKE_HD_INFO="$SB/info" "$BASH" -c "$1" _ "$REPO" "$2"; }
+hd_info "$SB/caps/other/secrets/secrets.dmg" disk9 > "$SB/info"
+hd '. "$1/lib/common.sh"; eject_image "$2"' "$SB/caps/current/secrets/secrets.dmg"
+check "I4 another capture's open bundle is not ejected" bash -c '! grep -q detach "$1"' _ "$FL"
+hd_info "$SB/link/current/secrets/secrets.dmg" disk7 > "$SB/info"
+hd '. "$1/lib/common.sh"; eject_image "$2"' "$SB/caps/current/secrets/secrets.dmg"
+check "I4 the same file opened through a symlinked folder is ejected" file_has "$FL" "hdiutil detach /dev/disk7"
+out="$(printf 'pw\n' | hd '. "$1/lib/common.sh"; LOG=/dev/null; attach_bundle "$2" m >/dev/null 2>&1; printf "[%s]" "${_CLEAN_IMAGES[*]-}"' "$SB/caps/current/secrets/secrets.dmg")"
+check "I4 an opened bundle is left to its mount point, not ejected by file at exit" test "$out" = "[]"
+
+# --- I5: hdiutil create leaving the new bundle attached is not "not encrypted" ----
+# Seen on a busy Mac: create returned while its helper still held the image attached,
+# isencrypted failed, capture threw the bundle away as "NOT encrypted" and left it
+# attached (unlocked) after it exited. The stand-in hdiutil does the same on purpose.
+if [ "$MAC" = 1 ]; then
+  sandbox i5; seed_home; seed_token
+  mkdir -p "$SB/hdw"
+  cat > "$SB/hdw/hdiutil" <<'HDW'
+#!/bin/bash
+real=/usr/bin/hdiutil
+case "$1" in
+  create)
+    pw="$(cat)"; printf '%s' "$pw" | "$real" "$@" || exit $?
+    printf '%s' "$pw" | "$real" attach -nomount -stdinpass "${@: -1}" 2>/dev/null | awk '/^\/dev\/disk/ {print $1; exit}' > "$HDW_DEV" ;;
+  isencrypted)
+    if "$real" info 2>/dev/null | grep -qF -- "$2"; then echo "hdiutil: isencrypted failed - Resource busy" >&2; exit 1; fi
+    exec "$real" "$@" ;;
+  *) exec "$real" "$@" ;;
+esac
+HDW
+  chmod +x "$SB/hdw/hdiutil"
+  XENV=(PATH="$SB/hdw:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HDW_DEV="$SB/hdw.dev")
+  run "$GOODIN" capture
+  check "I5 the stand-in really left the new bundle attached" test -s "$SB/hdw.dev"
+  check "I5 capture detaches it and keeps the bundle (exit 3)" rc_is 3
+  check "I5 the encrypted bundle exists" exists "$D/secrets/secrets.dmg"
+  check "I5 nothing of this capture is left attached" bash -c '! hdiutil info 2>/dev/null | grep -qF -- "$1"' _ "$SB/"
+  # Never leave a test image attached on the machine running the tests.
+  dev="$(cat "$SB/hdw.dev" 2>/dev/null)"
+  if [ -n "$dev" ] && hdiutil info 2>/dev/null | awk -v d="$dev" '/^image-path/ {ip=$0} $1 == d {print ip; exit}' | grep -qF -- "$SB/"; then
+    hdiutil detach -force "$dev" >/dev/null 2>&1
+  fi
+else
+  skip "I5 needs macOS (hdiutil)"
+fi
+
+printf '\n== review follow-ups, round 5 ==\n'
+
+# --- J1: a bundle that failed is not "no bundle" --------------------------------
+# A stand-in hdiutil that always fails, so this runs on any OS.
+sandbox j1; seed_home; seed_token
+mkdir -p "$SB/nohd"; printf '#!/bin/sh\necho "hdiutil: create failed (stand-in)" >&2\nexit 1\n' > "$SB/nohd/hdiutil"; chmod +x "$SB/nohd/hdiutil"
+XENV=(PATH="$SB/nohd:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "$GOODIN" capture
+check "J1 a capture whose bundle could not be built fails (exit 1)" rc_is 1
+check "J1 and its report says the bundle failed" file_has "$D/manifest/capture-report.txt" "encrypted bundle: failed"
+check "J1 the credential file is not in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+newhome_for_restore; XENV=()
+run "" restore --yes --only secrets
+check "J1 restoring its secrets fails instead of skipping (exit 1)" rc_is 1
+check "J1 the reason is given" out_has "could not build the encrypted secrets bundle"
+check "J1 restore reports FAILED, not COMPLETE" out_has "Result: FAILED"
+run "" verify
+check "J1 verify names the failed bundle" out_has "could not build the encrypted secrets bundle"
+run "" doctor
+check "J1 doctor names the failed bundle" out_has "could not build the encrypted secrets bundle"
+out="$(env -i HOME="$H" PATH="/usr/bin:/bin" MIGRATION_DATA="$D" MIGRATE_ROOT="$REPO" MIGRATE_STATE_DIR="$S" "$BASH" "$REPO/steps/secrets.sh" 2>&1)"; rc=$?
+check "J1 the provision step fails too (exit 1)" test "$rc" = 1
+check "J1 and says why" bash -c 'printf "%s\n" "$1" | grep -qF "could not build the encrypted secrets bundle"' _ "$out"
+
+# --- K1: an opened bundle whose volume unmounted but whose disk stayed attached ----
+# Seen on a busy Mac: detaching the opened bundle by its mount point failed after the
+# volume had gone, restore warned, and the unlocked disk stayed attached after exit
+# because nothing detached it by disk. The stand-in hdiutil does that on every detach
+# by mount point: it unmounts the volume, leaves the disk, and reports it busy.
+k1_attached() { hdiutil info 2>/dev/null | grep -qF -- "$SB/"; }
+if [ "$MAC" = 1 ]; then
+  sandbox k1; seed_home; seed_token
+  mkdir -p "$SB/hdu"
+  cat > "$SB/hdu/hdiutil" <<'HDU'
+#!/bin/bash
+if [ "$1" = detach ]; then
+  t="${@: -1}"
+  case "$t" in
+    /dev/*) ;;
+    *) /usr/sbin/diskutil unmount "$t" >/dev/null 2>&1 && echo "unmounted $t" >> "$HDU_LOG"
+       echo "hdiutil: couldn't eject \"disk\" - Resource busy" >&2; exit 16 ;;
+  esac
+fi
+exec /usr/bin/hdiutil "$@"
+HDU
+  chmod +x "$SB/hdu/hdiutil"
+  XENV=(PATH="$SB/hdu:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HDU_LOG="$SB/hdu.log")
+  run "$GOODIN" capture
+  check "K1 capture keeps its checked bundle (exit 3)" rc_is 3
+  check "K1 the stand-in really unmounted the checked bundle and reported it busy" file_has "$SB/hdu.log" "unmounted"
+  check "K1 capture leaves nothing of it attached" bash -c '! hdiutil info 2>/dev/null | grep -qF -- "$1"' _ "$SB/"
+  newhome_for_restore; XENV=(PATH="$SB/hdu:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HDU_LOG="$SB/hdu.log")
+  : > "$SB/hdu.log"
+  run "$PASS1\n" restore --yes --only secrets
+  check "K1 the stand-in really left the opened bundle's disk attached" file_has "$SB/hdu.log" "unmounted"
+  check "K1 restore ejects the disk and completes (exit 0)" rc_is 0
+  check "K1 the secrets were restored" file_has "$H/.ssh/id_ed25519" "BEGIN OPENSSH"
+  check "K1 restore leaves nothing of the bundle attached" bash -c '! hdiutil info 2>/dev/null | grep -qF -- "$1"' _ "$SB/"
+  run "$PASS1\n" verify --secrets
+  check "K1 verify --secrets opens the bundle" out_has "passphrase opened the bundle"
+  check "K1 and does not warn that it stayed open" bash -c '! printf "%s\n" "$1" | grep -qF "could not detach"' _ "$OUT"
+  check "K1 verify leaves nothing of it attached" bash -c '! hdiutil info 2>/dev/null | grep -qF -- "$1"' _ "$SB/"
+  XENV=()
+  # Never leave a test image attached on the machine running the tests.
+  if k1_attached; then
+    hdiutil info 2>/dev/null | awk -v sb="$SB/" '/^image-path/ {ip = $0; seen = 0; next}
+      !seen && index(ip, sb) && $1 ~ /^\/dev\/disk[0-9]+$/ {print $1; seen = 1}' |
+      while read -r dev; do hdiutil detach -force "$dev" >/dev/null 2>&1; done
+  fi
+else
+  skip "K1 needs macOS (hdiutil)"
+fi
+
+printf '\n== review follow-ups, round 6 ==\n'
+
+# --- L1: a recapture whose bundle failed does not publish the earlier bundle -------
+# An earlier capture's secrets.dmg stayed in the data folder, was checksummed with the
+# new capture, and restore used it: the older keys came back and secrets said COMPLETE.
+sandbox l1; seed_home; seed_token
+if [ "$MAC" = 1 ]; then
+  run "$GOODIN" capture
+  check "L1 the first capture made a bundle" exists "$D/secrets/secrets.dmg"
+else
+  mkdir -p "$D/secrets"; printf 'an earlier bundle\n' > "$D/secrets/secrets.dmg"
+fi
+cp -p "$D/secrets/secrets.dmg" "$SB/earlier.dmg"
+mkdir -p "$SB/nohd"; printf '#!/bin/sh\necho "hdiutil: create failed (stand-in)" >&2\nexit 1\n' > "$SB/nohd/hdiutil"; chmod +x "$SB/nohd/hdiutil"
+XENV=(PATH="$SB/nohd:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "$GOODIN" capture
+check "L1 a recapture whose bundle fails exits 1" rc_is 1
+check "L1 the earlier bundle is no longer in the data folder" absent "$D/secrets/secrets.dmg"
+check "L1 it was moved to this Mac's state folder, not deleted" bash -c 'cmp -s "$1" "$2"/earlier-bundles/secrets-*.dmg' _ "$SB/earlier.dmg" "$S"
+check "L1 capture says where it went" out_has "earlier-bundles"
+check "L1 SHA256SUMS lists no secrets bundle" bash -c '! grep -qF "secrets/secrets.dmg" "$1/SHA256SUMS"' _ "$D"
+newhome_for_restore; XENV=()
+run "$PASS1\n" restore --yes --only secrets
+check "L1 restoring its secrets fails (exit 1)" rc_is 1
+check "L1 with the reason" out_has "could not build the encrypted secrets bundle"
+check "L1 the earlier capture's key is not restored" absent "$H/.ssh/id_ed25519"
+check "L1 no secrets receipt is written" absent "$S/receipts/secrets"
+# A folder published before this fix still holds the earlier bundle next to the report.
+cp -p "$SB/earlier.dmg" "$D/secrets/secrets.dmg"; reseal
+run "$PASS1\n" restore --yes --only secrets
+check "L1 an earlier bundle left in a failed capture's folder is not restored (exit 1)" rc_is 1
+check "L1 it is named as an earlier capture's" out_has "left by an earlier capture"
+check "L1 and still no key comes back" absent "$H/.ssh/id_ed25519"
+run "" verify
+check "L1 verify fails it too" out_has "left by an earlier capture"
+run "" doctor
+check "L1 doctor fails it too" out_has "left by an earlier capture"
+out="$(env -i HOME="$H" PATH="/usr/bin:/bin" MIGRATION_DATA="$D" MIGRATE_ROOT="$REPO" MIGRATE_STATE_DIR="$S" "$BASH" "$REPO/steps/secrets.sh" 2>&1)"; rc=$?
+check "L1 the provision step fails (exit 1)" test "$rc" = 1
+mkdir -p "$S/receipts"; printf '2026-01-01T00:00:00 %s restored from x\n' "$(sha_of "$D/secrets/secrets.dmg")" > "$S/receipts/secrets"
+check "L1 and its check does not pass on a receipt for the earlier bundle" \
+  bash -c '! env -i HOME="$1" PATH=/usr/bin:/bin MIGRATION_DATA="$2" MIGRATE_STATE_DIR="$3" "$4" "$5/steps/secrets.sh" --check' _ "$H" "$D" "$S" "$BASH" "$REPO"
+
+# --- L2: --all --dry-run previews a file two runs changed as a real undo does it ---
+undo_world l2
+run "" restore --yes --only dotfiles
+echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
+run "" restore --yes --only dotfiles
+check "L2 two runs changed .zshrc" test "$(nruns)" = 2
+before_h="$(snap "$H")"
+run "" undo --all --dry-run
+check "L2 --all --dry-run keeps nothing" out_lacks "KEEP"
+check "L2 it would finish cleanly (exit 0)" rc_is 0
+check "L2 it restores .zshrc in both runs" bash -c '[ "$(printf "%s\n" "$1" | grep -c "RESTORE  *~/.zshrc$")" = 2 ]' _ "$OUT"
+check "L2 the preview changed nothing" test "$before_h" = "$(snap "$H")"
+run "" undo --yes --all
+check "L2 the real undo agrees (exit 0)" rc_is 0
+check "L2 and the original .zshrc is back" file_has "$H/.zshrc" "old content"
+
+printf '\n== review follow-ups, round 7 ==\n'
+
+# --- N1: capture never writes through a linked folder into the live home ----------
+# With ~/.ssh a link to a folder elsewhere, the staging copy kept the link, and moving
+# a credential-bearing ~/.ssh/config into it replaced the live config. A stand-in
+# hdiutil that fails still lets staging and the credential scan run, on any OS.
+sandbox n1; seed_home
+mv "$H/.ssh" "$SB/realssh"; ln -s "$SB/realssh" "$H/.ssh"
+printf 'Host work\n  # deploy token %s\n' "$FAKE_TOKEN" > "$SB/ssh-config-real"
+rm -f "$SB/realssh/config"; ln -s "$SB/ssh-config-real" "$SB/realssh/config"
+mkdir -p "$H/.private-service" "$SB/realteam"; echo 'k=1' > "$SB/realteam/key"
+ln -s "$SB/realteam" "$H/.private-service/team"
+printf '%s\n' '~/.private-service' '~/.private-service/team' > "$D/secrets-extra-paths.txt"
+before="$(snap "$SB/realssh")$(snap "$SB/realteam")"
+mkdir -p "$SB/nohd"; printf '#!/bin/sh\necho "hdiutil: create failed (stand-in)" >&2\nexit 1\n' > "$SB/nohd/hdiutil"; chmod +x "$SB/nohd/hdiutil"
+XENV=(PATH="$SB/nohd:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "$GOODIN" capture
+XENV=()
+check "N1 the live ~/.ssh/config is still a link" test -L "$SB/realssh/config"
+check "N1 nothing in the folders the links point to changed" test "$before" = "$(snap "$SB/realssh")$(snap "$SB/realteam")"
+check "N1 nothing was copied into a linked folder" absent "$SB/realteam/team"
+check "N1 the token is not in the data folder in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+if [ "$MAC" = 1 ]; then
+  sandbox n1m; seed_home
+  mv "$H/.ssh" "$SB/realssh"; ln -s "$SB/realssh" "$H/.ssh"
+  run "$GOODIN" capture
+  check "N1 a capture with a linked ~/.ssh makes its bundle" exists "$D/secrets/secrets.dmg"
+  newhome_for_restore
+  run "$PASS1\n" restore --yes --only secrets
+  check "N1 the keys in the linked ~/.ssh are restored" file_has "$H/.ssh/id_ed25519" "BEGIN OPENSSH"
+  check "N1 into a real folder, not a link back to the old Mac's folder" bash -c '[ -d "$1" ] && [ ! -L "$1" ]' _ "$H/.ssh"
+else
+  skip "N1 bundle round trip needs macOS (hdiutil)"
+fi
+
+# --- N2: a credential that is readable by others here is not "already restored" ---
+if [ "$MAC" = 1 ]; then
+  sandbox n2; seed_home
+  mkdir -p "$H/.private-service"; echo 'api_key=abc' > "$H/.private-service/creds"; chmod 600 "$H/.private-service/creds"
+  printf '%s\n' '~/.private-service' > "$D/secrets-extra-paths.txt"
+  run "$GOODIN" capture
+  newhome_for_restore
+  mkdir -p "$H/.private-service"; echo 'api_key=abc' > "$H/.private-service/creds"; chmod 644 "$H/.private-service/creds"
+  run "$PASS1\n" restore --yes --only secrets
+  check "N2 restoring the bundle exits 0" rc_is 0
+  check "N2 the credential is private again (600)" mode_is "$H/.private-service/creds" "-rw-------"
+  check "N2 the change went through the journal" awk -F '\t' -v d="$H/.private-service/creds" '$1 == "CHG" && $3 == d {f = 1} END {exit !f}' "$(ls -d "$S"/restores/restore-*/journal.tsv | head -1)"
+else
+  skip "N2 needs macOS (hdiutil)"
+fi
+
+# --- N3: a change the undo journal could not record is rolled back --------------
+# A stand-in cp turns the run's journal into a folder just before the first file is
+# copied into place, so recording that change fails (even for root).
+undo_world n3
+mkdir -p "$SB/jcp"
+cat > "$SB/jcp/cp" <<'JCP'
+#!/bin/bash
+for a; do last="$a"; done
+case "$last" in
+  *.migrate-tmp.*)
+    for j in "$MIGRATE_STATE_DIR"/restores/*/journal.tsv; do
+      [ -f "$j" ] && rm -f "$j" && mkdir "$j"
+    done ;;
+esac
+exec /bin/cp "$@"
+JCP
+chmod +x "$SB/jcp/cp"
+before_h="$(snap "$H")"
+XENV=(PATH="$SB/jcp:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" restore --yes --only dotfiles
+XENV=()
+check "N3 a restore whose undo journal cannot be written fails (exit 1)" rc_is 1
+check "N3 it says why" out_has "could not write the undo journal"
+check "N3 an added dotfile it could not record is not left behind" absent "$H/.gitconfig"
+check "N3 a replaced dotfile it could not record is put back" file_has "$H/.zshrc" "old content"
+check "N3 the home folder is exactly as it was" test "$before_h" = "$(snap "$H")"
+
+printf '\n== review follow-ups, round 8 ==\n'
+
+# --- P1: a file whose name has a line break is never published unscanned ----------
+# The scanner lists paths one per line, so such a name was split into names that do
+# not exist, "withheld" as nothing, and the token went out in plaintext.
+sandbox p1; seed_home
+mkdir -p "$H/.config/nvim" "$D/payload/config/nvim"
+echo 'set number' > "$H/.config/nvim/init.vim"
+printf 'token = "%s"\n' "$FAKE_TOKEN" > "$H/.config/nvim/private"$'\n'"settings"
+echo 'x' > "$H/.config/nvim/tab"$'\t'"name.lua"
+printf 'token = "%s"\n' "$FAKE_TOKEN" > "$D/payload/config/nvim/left"$'\n'"over"
+XENV=(CAPTURE_SECRETS=0)
+run "" capture
+XENV=()
+check "P1 the token is not in the data folder in plaintext" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "P1 no name with a line break or a tab is published" bash -c '[ -z "$(find "$1" -name "*$2*" -o -name "*$3*")" ]' _ "$D" $'\n' $'\t'
+check "P1 capture says it left them out" out_has "whose name contains a line break or a tab"
+check "P1 one an earlier capture left is gone" bash -c '[ ! -e "$1" ]' _ "$D/payload/config/nvim/left"$'\n'"over"
+check "P1 an ordinary file beside them is still captured" file_has "$D/payload/config/nvim/init.vim" "set number"
+check "P1 the files on this Mac are untouched" file_has "$H/.config/nvim/private"$'\n'"settings" "$FAKE_TOKEN"
+check "P1 the published folder verifies" bash -c 'cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1' _ "$D"
+
+# --- P2: undo puts back permissions that the restore changed ---------------------
+# Same bytes, only the mode differs: the restore makes ~/.zshrc private as on the old
+# Mac, and undo must make it 644 again rather than call it "already as before".
+sandbox p2; seed_home; chmod 600 "$H/.zshrc"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+newhome_for_restore
+echo 'export EDITOR=vim' > "$H/.zshrc"; chmod 644 "$H/.zshrc"
+run "" restore --yes --only dotfiles
+check "P2 the restore made ~/.zshrc private" mode_is "$H/.zshrc" "-rw-------"
+run "" undo --all --dry-run
+check "P2 the preview says it will be restored" out_has "RESTORE"
+check "P2 the preview leaves the file alone" mode_is "$H/.zshrc" "-rw-------"
+run "" undo --yes
+check "P2 undo exits 0" rc_is 0
+check "P2 undo puts the old permissions back (644)" mode_is "$H/.zshrc" "-rw-r--r--"
+check "P2 with the same content" file_has "$H/.zshrc" "EDITOR=vim"
+check "P2 and does not call it already as before" out_has "0 already as before"
+
+# --- P3: doctor reads the permissions of what a link points to ------------------
+sandbox p3
+mkdir -p "$SB/keys"; chmod 700 "$SB/keys"; ln -s "$SB/keys" "$H/.ssh"
+echo 'k' > "$SB/keys/id_ed25519"; chmod 600 "$SB/keys/id_ed25519"
+echo 'k' > "$SB/rsa-key"; chmod 600 "$SB/rsa-key"; ln -s "$SB/rsa-key" "$SB/keys/id_rsa"
+XENV=(MIGRATION_DATA="$SB/nodata")
+run "" doctor
+check "P3 a linked private ~/.ssh is private" out_has "~/.ssh is private (700)"
+check "P3 linked keys are checked where they point" out_has "2 SSH private key(s), all mode 600"
+check "P3 no permission failure is reported" out_lacks "Run: chmod"
+chmod 644 "$SB/rsa-key"
+run "" doctor
+check "P3 a loose key behind a link still fails (exit 1)" rc_is 1
+check "P3 with the fix" out_has "chmod 600 ~/.ssh/id_rsa"
+XENV=()
+
+# --- P4: audit searches a folder of code that is a link -------------------------
+sandbox p4
+mkdir -p "$SB/disk/clients/proj" "$SB/disk/code/app"
+for r in "$SB/disk/clients/proj" "$SB/disk/code/app"; do
+  gitq "$r" init; echo one > "$r/a.txt"; gitq "$r" add a.txt; gitq "$r" commit -m one; echo new > "$r/wip.txt"
+done
+ln -s "$SB/disk/clients" "$H/clients"; ln -s "$SB/disk/code" "$H/code"
+XENV=(MIGRATE_APP_DIRS="$SB/none")
+run "" audit --root "$H/clients"
+XENV=()
+check "P4 a linked --root is searched" out_has "~/clients/proj"
+check "P4 a linked ~/code is searched" out_has "~/code/app"
+check "P4 their uncommitted work is reported" out_has "1 uncommitted file(s)"
+
+printf '\n== review follow-ups, round 9 ==\n'
+
+# --- Q1: a secret lands private even in a folder that is already open here --------
+if [ "$MAC" = 1 ]; then
+  sandbox q1; seed_home
+  mkdir -p "$H/.private-service"; chmod 700 "$H/.private-service"
+  echo 'api_key=abc' > "$H/.private-service/creds"; echo 'shared=1' > "$H/.private-service/shared"
+  chmod 644 "$H/.private-service/creds" "$H/.private-service/shared"
+  printf '%s\n' '~/.private-service' > "$D/secrets-extra-paths.txt"
+  run "$GOODIN" capture
+  newhome_for_restore
+  mkdir -p "$H/.private-service"; chmod 755 "$H/.private-service"
+  echo 'shared=1' > "$H/.private-service/shared"; chmod 644 "$H/.private-service/shared"
+  run "$PASS1\n" restore --yes --only secrets
+  check "Q1 restoring the bundle exits 0" rc_is 0
+  check "Q1 a new credential in an open folder is private (600)" mode_is "$H/.private-service/creds" "-rw-------"
+  check "Q1 an identical file that others could read is made private too" mode_is "$H/.private-service/shared" "-rw-------"
+  check "Q1 the folder that was already here is not changed" mode_is "$H/.private-service" "drwxr-xr-x"
+  check "Q1 the public key keeps its usual 644" mode_is "$H/.ssh/id_ed25519.pub" "-rw-r--r--"
+  run "$PASS1\n" restore --yes --only secrets
+  check "Q1 a second restore finds nothing to change" bash -c '[ "$(ls -d "$1"/restores/restore-* | wc -l | tr -d " ")" = 1 ]' _ "$S"
+  # fix_secret_permissions changed the .pub file after it was journaled; that is not an edit.
+  run "" undo --yes
+  check "Q1 undo exits 0" rc_is 0
+  check "Q1 undo keeps nothing it restored" out_has "0 kept"
+  check "Q1 undo removes the restored public key" absent "$H/.ssh/id_ed25519.pub"
+  check "Q1 and puts the identical file back as it was (644)" mode_is "$H/.private-service/shared" "-rw-r--r--"
+else
+  skip "Q1 needs macOS (hdiutil)"
+fi
+
+# --- Q2: a chmod since the restore counts as an edit ---------------------------
+undo_world q2
+run "" restore --yes --only dotfiles
+check "Q2 the restore replaced ~/.zshrc" file_has "$H/.zshrc" "EDITOR=vim"
+chmod 600 "$H/.zshrc"
+run "" undo --yes
+check "Q2 undo keeps a file whose permissions you changed" out_has "edited since the restore"
+check "Q2 its content is untouched" file_has "$H/.zshrc" "EDITOR=vim"
+check "Q2 and so are its permissions" mode_is "$H/.zshrc" "-rw-------"
+run "" undo --yes --force "$(run_id 1)"
+check "Q2 --force puts the old file back" file_has "$H/.zshrc" "old content"
+check "Q2 after saving your version" bash -c 'grep -qF "EDITOR=vim" "$1"/restores/*/undo-overwritten/.zshrc' _ "$S"
+
+# --- Q3: recapturing never writes through a link an earlier capture published ---
+sandbox q3; seed_home
+mkdir -p "$H/.config/nvim" "$SB/dotfiles/lua"
+echo 'linked = true' > "$SB/dotfiles/init.lua"; echo 'mod = 1' > "$SB/dotfiles/lua/mod.lua"
+ln -s "$SB/dotfiles/init.lua" "$H/.config/nvim/init.lua"; ln -s "$SB/dotfiles/lua" "$H/.config/nvim/lua"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "Q3 the first capture keeps them as links" bash -c '[ -L "$1/init.lua" ] && [ -L "$1/lua" ]' _ "$D/payload/config/nvim"
+before="$(snap "$SB/dotfiles")"
+rm "$H/.config/nvim/init.lua" "$H/.config/nvim/lua"; mkdir "$H/.config/nvim/lua"
+echo 'local = true' > "$H/.config/nvim/init.lua"; echo 'mod = 2' > "$H/.config/nvim/lua/mod.lua"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "Q3 the files the old links point to are unchanged" test "$before" = "$(snap "$SB/dotfiles")"
+check "Q3 the data folder now has the real file" bash -c '[ ! -L "$1" ] && grep -q "local = true" "$1"' _ "$D/payload/config/nvim/init.lua"
+check "Q3 and the real folder" bash -c '[ ! -L "$1" ] && grep -q "mod = 2" "$1/mod.lua"' _ "$D/payload/config/nvim/lua"
+check "Q3 the published folder verifies" bash -c 'cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1' _ "$D"
+
+# --- Q4: --diff hides a password stored in a plist on this Mac ------------------
+sandbox q4; seed_home
+mkdir -p "$H/.config/nvim"
+printf '<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n\t<key>theme</key>\n\t<string>dark</string>\n</dict>\n</plist>\n' > "$H/.config/nvim/settings.plist"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+newhome_for_restore
+mkdir -p "$H/.config/nvim"
+printf '<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n\t<key>Password</key>\n\t<string>Plist-Pass-4821x</string>\n</dict>\n</plist>\n' > "$H/.config/nvim/settings.plist"
+run "" restore --plan --diff
+check "Q4 the password in this Mac's plist is not printed" out_lacks "Plist-Pass-4821x"
+check "Q4 the diff says it is hidden" out_has "diff hidden"
+
+printf '\n== review follow-ups, round 10 ==\n'
+
+# --- R1: an audit that could not search everywhere never says "nothing at risk" ----
+if [ "$(id -u)" != 0 ]; then
+  sandbox r1
+  r="$H/code/locked/proj"; mkdir -p "$r"
+  gitq "$r" init; echo one > "$r/a.txt"; gitq "$r" add a.txt; gitq "$r" commit -m one; echo wip > "$r/wip.txt"
+  chmod 000 "$H/code/locked"
+  XENV=(MIGRATE_APP_DIRS="$SB/none")
+  run "" audit
+  chmod 755 "$H/code/locked"
+  check "R1 a code folder it cannot read fails the audit (exit 1)" rc_is 1
+  check "R1 it names the folder" out_has "code/locked"
+  check "R1 it does not say nothing is at risk" out_lacks "Nothing at risk"
+  run "" audit
+  check "R1 once it can be read, the work in it is found" out_has "1 uncommitted file(s)"
+  run "" audit --root "$H/nope"
+  check "R1 a --root that is not a folder fails (exit 1)" rc_is 1
+  check "R1 and says so" out_has "is not a folder"
+  XENV=()
+else
+  skip "R1 needs a user that cannot read a mode-000 folder (not root)"
+fi
+
+printf '\n== review follow-ups, round 11 ==\n'
+
+# --- S1: recapturing never deletes through a folder an earlier capture published as a link
+# The earlier capture published ~/.config/nvim/private as a link; now it is a real folder
+# whose credential file is withheld. Removing the old plaintext copy went through the link.
+sandbox s1; seed_home
+mkdir -p "$H/.config/nvim" "$SB/live"
+printf 'token = "%s"\n' "$FAKE_TOKEN" > "$SB/live/auth"; echo 'x = 1' > "$SB/live/plain.lua"
+ln -s "$SB/live" "$H/.config/nvim/private"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "S1 the first capture keeps the folder as a link" test -L "$D/payload/config/nvim/private"
+before="$(snap "$SB/live")"
+rm "$H/.config/nvim/private"; mkdir "$H/.config/nvim/private"
+printf 'token = "%s"\n' "$FAKE_TOKEN" > "$H/.config/nvim/private/auth"; echo 'y = 2' > "$H/.config/nvim/private/new.lua"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "S1 nothing in the folder the old link points to is deleted or changed" test "$before" = "$(snap "$SB/live")"
+check "S1 the data folder has the real folder now" bash -c '[ ! -L "$1" ] && [ -f "$1/new.lua" ]' _ "$D/payload/config/nvim/private"
+check "S1 the token is not in the data folder" bash -c '! grep -rqF "$2" "$1"' _ "$D" "$FAKE_TOKEN"
+check "S1 no earlier copy is left beside it" bash -c '! ls -d "$1"/payload.* "$1"/manifest.* >/dev/null 2>&1' _ "$D"
+check "S1 the published folder verifies" bash -c 'cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1' _ "$D"
+
+# --- S2: what was removed from the old Mac since is not restored from an earlier capture
+sandbox s2; seed_home
+XENV=(CAPTURE_SECRETS=0 FAKE_PYENV_VERSIONS="3.12.1"); run "" capture
+check "S2 the python version is captured" file_has "$D/manifest/toolchains/pyenv.txt" "3.12.1"
+rm -f "$H/.config/starship.toml"
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+check "S2 a python removed since is no longer listed" absent "$D/manifest/toolchains/pyenv.txt"
+check "S2 a dotfile removed since is no longer in the data folder" absent "$D/payload/config/starship.toml"
+newhome_for_restore
+run "" restore --plan
+check "S2 the restore plan does not install the removed python" out_lacks "3.12.1"
+check "S2 or bring back the removed dotfile" out_lacks "starship.toml"
+
+# --- S3: nvm is loaded without switching to a version first ----------------------
+# A .nvmrc naming a node that is not installed makes a plain `. nvm.sh` return 3.
+sandbox s3; seed_home
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+newhome_for_restore
+mkdir -p "$H/.nvm"; cp "$FAKENVM" "$H/.nvm/nvm.sh"
+XENV=(FAKE_NVM_USE_RC=3)
+run "" restore --yes --only toolchains
+XENV=()
+check "S3 the captured node version is installed" file_has "$FL" "nvm install 20.1.0"
+check "S3 the default alias is restored" file_has "$FL" "nvm alias default 20"
+check "S3 toolchains finish cleanly" rc_is 0
+
+printf '\n== review follow-ups, round 12 ==\n'
+
+# --- T1: a forced retry of an undo only finishes the files the first attempt kept
+# The first undo puts .zshrc back, removes the added .cargo/config.toml, finds
+# starship.toml already gone, and keeps the edited .gitconfig. Files the first attempt
+# settled are the user's again: the retry must not overwrite or delete them.
+undo_world t1
+printf 'old git\n' > "$H/.gitconfig"
+run "" restore --yes
+RID="$(run_id 1)"
+echo 'edited later' >> "$H/.gitconfig"
+rm -f "$H/.config/starship.toml"
+run "" undo --yes
+check "T1 the first undo keeps the edited file (exit 3)" rc_is 3
+check "T1 and puts the other replaced file back" file_has "$H/.zshrc" "old content"
+echo 'mine now' >> "$H/.zshrc"
+echo 'my cargo' > "$H/.cargo/config.toml"
+echo 'my prompt' > "$H/.config/starship.toml"
+run "" undo --yes --force "$RID"
+check "T1 the retry finishes (exit 0)" rc_is 0
+check "T1 the kept file gets its original back" file_has "$H/.gitconfig" "old git"
+check "T1 a file the first undo put back keeps the edit made since" file_has "$H/.zshrc" "mine now"
+check "T1 a file the first undo removed and the user made again stays" file_has "$H/.cargo/config.toml" "my cargo"
+check "T1 a file that was already gone and made again stays" file_has "$H/.config/starship.toml" "my prompt"
+check "T1 nothing but the kept file is saved aside" bash -c '[ "$(find "$1" -type f | wc -l | tr -d " ")" = 1 ]' _ "$S/restores/$RID/undo-overwritten"
+
+# --- T2: with Homebrew's nvm, every nvm call uses the folder the check looked in --
+# Real nvm keeps its versions beside nvm.sh when NVM_DIR is not set; Homebrew's nvm.sh
+# lives in the formula's folder, while restore checks ~/.nvm for installed versions.
+sandbox t2; seed_home
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+newhome_for_restore
+mkdir -p "$SB/brew-nvm"; cp "$FAKENVM" "$SB/brew-nvm/nvm.sh"
+XENV=(FAKE_BREW_NVM_PREFIX="$SB/brew-nvm")
+run "" restore --yes --only toolchains
+check "T2 the node version is installed into ~/.nvm" exists "$H/.nvm/versions/node/v20.1.0"
+check "T2 the default alias is written to ~/.nvm" file_has "$H/.nvm/alias/default" "20"
+check "T2 nothing is written beside Homebrew's nvm.sh" bash -c '[ "$(ls -A "$1")" = nvm.sh ]' _ "$SB/brew-nvm"
+run "" restore --yes --only toolchains
+XENV=()
+check "T2 the next restore finds the node it installed" out_has "node v20.1.0 is already installed"
+
+printf '\n== manifests ==\n'
+check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
+for m in example-homebrew example-macports; do
+  check "M1 $m validates secrets against the bundle it restored" grep -qF 'steps/secrets.sh\" --check' "$REPO/manifests/$m.json"
+  check "M1 $m does not validate secrets by ~/.ssh/id_*" bash -c '! grep -qF ".ssh/id_" "$1"' _ "$REPO/manifests/$m.json"
+  check "M1 $m lists the toolchains step" grep -qF '"steps/toolchains.sh"' "$REPO/manifests/$m.json"
+done
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

@@ -1,0 +1,10 @@
+#!/bin/bash
+# Fake `crontab` for the lifecycle tests: read-only, and never the real user's.
+# `crontab -l` prints $FAKE_CRONTAB when it names a file, like the real tool, and
+# otherwise behaves as if the user has no crontab.
+if [ "${1:-}" = "-l" ] && [ -n "${FAKE_CRONTAB:-}" ] && [ -f "$FAKE_CRONTAB" ]; then
+  cat "$FAKE_CRONTAB"
+  exit 0
+fi
+echo "crontab: no crontab for $(id -un)" >&2
+exit 1

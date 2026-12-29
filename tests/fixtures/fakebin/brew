@@ -1,0 +1,53 @@
+#!/bin/bash
+# Fake Homebrew for the lifecycle tests. Records every call, and rejects the
+# `--describe` switch the way current Homebrew does (it is a hard error there).
+log="${FAKE_LOG:-/dev/null}"
+echo "brew $*" >> "$log"
+
+if [ -n "${FAKE_BREW_ALL_FAIL:-}" ]; then
+  echo "Error: fake brew failure" >&2
+  exit 1
+fi
+
+case "$1" in
+  bundle)
+    sub="$2"
+    shift 2
+    file=""
+    for a in "$@"; do
+      case "$a" in
+        --describe) echo 'Error: Calling the `--describe` switch is disabled!' >&2; exit 1 ;;
+        --file=*)   file="${a#--file=}" ;;
+      esac
+    done
+    case "$sub" in
+      dump)
+        if [ -n "${FAKE_BREW_DUMP_FAIL:-}" ]; then echo "Error: dump failed" >&2; exit 1; fi
+        printf 'tap "homebrew/bundle"\nbrew "jq"\ncask "iterm2"\n' > "$file"
+        ;;
+      check)
+        if [ "${FAKE_BREW_CHECK_RC:-0}" != "0" ]; then
+          echo "→ Formula jq needs to be installed or updated."
+          echo "→ Cask iterm2 needs to be installed or updated."
+          echo "brew bundle can't satisfy your Brewfile's dependencies."
+        fi
+        exit "${FAKE_BREW_CHECK_RC:-0}" ;;
+      install)
+        if [ -n "${FAKE_BREW_INSTALL_FAIL:-}" ]; then echo "Error: jq failed to install" >&2; exit 1; fi
+        echo "Using jq"
+        ;;
+    esac
+    ;;
+  tap)       echo homebrew/bundle ;;
+  leaves)    echo jq ;;
+  list)      echo iterm2 ;;
+  --version) echo "Homebrew 7.0.0" ;;
+  --prefix)  # FAKE_BREW_NVM_PREFIX: where `brew --prefix nvm` says Homebrew's nvm is.
+             if [ "${2:-}" = nvm ] && [ -n "${FAKE_BREW_NVM_PREFIX:-}" ]; then
+               echo "$FAKE_BREW_NVM_PREFIX"
+             else
+               echo /nonexistent
+             fi ;;
+  --caskroom) echo "${FAKE_CASKROOM:-/nonexistent}" ;;
+esac
+exit 0

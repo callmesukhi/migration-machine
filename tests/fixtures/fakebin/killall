@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fake killall: records the call and never signals a real process.
+echo "killall $*" >> "${FAKE_LOG:-/dev/null}"
+exit 0

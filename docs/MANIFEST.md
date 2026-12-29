@@ -59,13 +59,31 @@ A manifest is more than data: the engine runs each step's `run` script and evalu
 
 ## Execution model
 
-For each step the engine:
+Before the first step, if the data folder has a `payload/` or `manifest/` folder, the engine checks it against `SHA256SUMS`. A folder that is incomplete (capture was interrupted or is still syncing) or that changed after capture is refused and nothing runs (exit 1). `--fingerprint ID` also requires it to be the capture you noted; `--skip-verify` turns the check off. A capture with no `SHA256SUMS` only warns.
+
+For each step the engine then:
 
 1. Skips it if `--only` is set to a different `id`.
 2. Runs `validation`. If it passes, the step is marked "Already set" and skipped.
 3. Otherwise runs `run` (output streams to the terminal and the log).
 4. Re-runs `validation` if present. A still-failing validation is treated as a failure.
 5. On failure: abort if `required`, else warn and continue.
+
+The run exits `0` when everything worked, `1` when a required step failed, `2` when a manifest was refused as unsafe or the usage was wrong, and `3` when it finished but an optional step failed or a step reported warnings.
+
+## Writing a good `validation`
+
+A validation must prove the step did its job, not that something similar exists. The shipped secrets step used to check for `~/.ssh/id_*`, so a Mac that already had an unrelated key looked "already set" and the encrypted bundle was never restored. It now asks the step itself, which compares the bundle in the data folder with the receipt that only a successful restore writes:
+
+```json
+"validation": "/bin/bash \"$MIGRATE_ROOT/steps/secrets.sh\" --check"
+```
+
+The receipt records the sha256 of the bundle it restored, so restoring one bundle does not make a later capture (or another data folder) look already done. Receipts live in `~/.migration-machine-state/receipts/`, on this Mac and never in the data folder. `migrate undo` clears the receipt of a run it rolls back, so a validation based on it stops claiming the work is done. A validation runs with `MIGRATE_ROOT`, `MIGRATION_DATA` and the manifest's `CFG_*` values in its environment.
+
+## Shipped steps
+
+`xcode-clt`, `package-manager`, `packages`, `secrets`, `dotfiles`, `macos-defaults`, `restore-config`, `toolchains` (node via nvm, python via pyenv, ruby via rbenv, global npm packages, pipx, cargo and asdf plugins, from the lists capture wrote), and `touchid-sudo`. The `toolchains` step is last, because it needs the package manager and the shell setup that come before it.
 
 ## Step script contract
 
@@ -75,6 +93,7 @@ A step script is plain bash. It inherits this environment:
 - `MIGRATION_DATA` (and `BASE`, an alias) - the data directory (`payload/`, `manifest/`, `secrets/`)
 - `KIT_DIR` - same as `MIGRATE_ROOT`
 - `STEP_ID` - this step's id
+- `MIGRATE_VERIFIED=1` - the engine already checked the data folder, so a step that calls `migrate restore` does not hash it again
 - every `CFG_*` from `config`
 
-Make it idempotent, return non-zero only on real failure, and prefer a `validation` in the manifest over re-checking inside the script.
+Exit `0` for success, `3` for "it worked, but there is something the user should read" (the engine reports the step as done with warnings and the run exits 3), and anything else for failure. Make it idempotent, and prefer a `validation` in the manifest over re-checking inside the script.

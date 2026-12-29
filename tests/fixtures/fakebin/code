@@ -1,0 +1,15 @@
+#!/bin/bash
+# Fake VS Code CLI: --list-extensions / --install-extension against a state file.
+# An extension whose id starts with "bad." fails to install.
+state="${FAKE_CODE_STATE:-/dev/null}"
+echo "code $*" >> "${FAKE_LOG:-/dev/null}"
+case "$1" in
+  --list-extensions)   [ -f "$state" ] && cat "$state" ;;
+  --install-extension)
+    case "$2" in
+      bad.*) echo "Failed installing extension $2" >&2; exit 1 ;;
+    esac
+    echo "$2" >> "$state"
+    ;;
+esac
+exit 0

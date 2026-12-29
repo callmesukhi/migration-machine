@@ -7,6 +7,11 @@
   var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
   var ICON = function (name) { return '<svg class="i" aria-hidden="true"><use href="icons.svg#' + name + '"/></svg>'; };
 
+  // ---- clean address bar: an old link to /index.html or /docs.html shows as / or /docs (GitHub Pages serves both) ----
+  if (/^https?:$/.test(location.protocol) && /\.html$/.test(location.pathname) && history.replaceState) {
+    history.replaceState(null, "", location.pathname.replace(/(^|\/)index\.html$/, "$1").replace(/\.html$/, "") + location.search + location.hash);
+  }
+
   // ---- reveal on scroll (hierarchy: content arrives in reading order) ----
   var rvs = document.querySelectorAll(".rv");
   if ("IntersectionObserver" in window && !reduce) {
@@ -149,50 +154,61 @@
 
   // ---- site-wide search (⌘K / Ctrl+K, "/" or any [data-open-search] button) ----
   var ITEMS = [
-    ["Guided setup (one-line install)", "Docs", "docs.html#wizard"],
-    ["Install: git clone or Homebrew", "Docs", "docs.html#install"],
-    ["Tool vs data folder", "Docs", "docs.html#data"],
-    ["Commands", "Docs", "docs.html#commands"],
-    ["On the old Mac", "Docs", "docs.html#old-mac"],
-    ["On the new Mac", "Docs", "docs.html#new-mac"],
-    ["Manual checklist", "Docs", "docs.html#checklist"],
-    ["Safety: what the installer and manifests can do", "Docs", "docs.html#safety"],
-    ["Troubleshooting", "Docs", "docs.html#troubleshooting"],
-    ["migrate capture", "Command", "docs.html#old-mac"],
-    ["migrate provision -m MANIFEST --dry-run", "Command", "docs.html#new-mac"],
-    ["migrate bootstrap -m MANIFEST", "Command", "docs.html#new-mac"],
-    ["migrate provision -m MANIFEST --only ID", "Command", "docs.html#commands"],
-    ["migrate provision --list", "Command", "docs.html#commands"],
-    ["migrate restore --only PHASE", "Command", "docs.html#commands"],
-    ["migrate provision -m FILE --trust", "Command", "manifest.html#trust"],
-    ["MIGRATION_MACHINE_REF (pin an installer version)", "Command", "docs.html#safety"],
-    ["Manifest shape", "Manifest", "manifest.html#shape"],
-    ["config keys (packageManager, dotfilesRepo, brewfile…)", "Manifest", "manifest.html#config"],
-    ["steps fields (id, title, run, validation, required)", "Manifest", "manifest.html#steps"],
-    ["Trust and safety (--trust, run paths, config keys)", "Manifest", "manifest.html#trust"],
-    ["Execution model", "Manifest", "manifest.html#model"],
-    ["Step script contract (CFG_*, MIGRATE_ROOT…)", "Manifest", "manifest.html#contract"],
-    ["xcode-clt: Xcode Command Line Tools", "Step", "builder.html"],
-    ["package-manager: Homebrew or MacPorts", "Step", "builder.html"],
-    ["secrets: SSH & GPG keys", "Step", "builder.html"],
-    ["packages: Brewfile / port list", "Step", "builder.html"],
-    ["dotfiles: clone + install", "Step", "builder.html"],
-    ["macos-defaults: system settings", "Step", "builder.html"],
-    ["restore-config: app preferences", "Step", "builder.html"],
-    ["touchid-sudo: TouchID for sudo", "Step", "builder.html"],
-    ["Manifest builder", "Page", "builder.html"],
-    ["What a run looks like (simulated demo)", "Page", "demo.html"],
-    ["Home", "Page", "index.html"],
-    ["A file is missing from capture (Full Disk Access)", "Fix", "docs.html#troubleshooting"],
-    ["An app ignored its restored preferences", "Fix", "docs.html#troubleshooting"],
-    ["The MacPorts step stops (macportsPkgUrl)", "Fix", "docs.html#troubleshooting"],
-    ["VS Code extensions did not install", "Fix", "docs.html#troubleshooting"],
-    ["Checksum mismatch from the installer", "Fix", "docs.html#safety"],
-    ["Refusing to use a manifest (needs --trust)", "Fix", "manifest.html#trust"]
+    ["Guided setup (one-line install)", "Docs", "docs#wizard"],
+    ["Install: git clone or Homebrew", "Docs", "docs#install"],
+    ["Tool vs data folder", "Docs", "docs#data"],
+    ["Commands", "Docs", "docs#commands"],
+    ["On the old Mac", "Docs", "docs#old-mac"],
+    ["On the new Mac", "Docs", "docs#new-mac"],
+    ["Manual checklist", "Docs", "docs#checklist"],
+    ["Safety: what the installer and manifests can do", "Docs", "docs#safety"],
+    ["Troubleshooting", "Docs", "docs#troubleshooting"],
+    ["migrate audit: what would a capture miss?", "Command", "docs#old-mac"],
+    ["migrate capture", "Command", "docs#old-mac"],
+    ["migrate verify: is the data folder complete and untouched?", "Command", "docs#new-mac"],
+    ["migrate restore --plan: look before you restore", "Command", "docs#new-mac"],
+    ["migrate doctor: does this Mac match the capture?", "Command", "docs#new-mac"],
+    ["migrate undo: roll a restore back", "Command", "docs#new-mac"],
+    ["migrate provision -m MANIFEST --dry-run", "Command", "docs#new-mac"],
+    ["migrate bootstrap -m MANIFEST", "Command", "docs#new-mac"],
+    ["migrate provision -m MANIFEST --only ID", "Command", "docs#commands"],
+    ["migrate provision --list", "Command", "docs#commands"],
+    ["migrate restore --only PHASE", "Command", "docs#commands"],
+    ["migrate provision -m FILE --trust", "Command", "manifest#trust"],
+    ["MIGRATION_MACHINE_REF (pin an installer version)", "Command", "docs#safety"],
+    ["Manifest shape", "Manifest", "manifest#shape"],
+    ["config keys (packageManager, dotfilesRepo, brewfile…)", "Manifest", "manifest#config"],
+    ["steps fields (id, title, run, validation, required)", "Manifest", "manifest#steps"],
+    ["Trust and safety (--trust, run paths, config keys)", "Manifest", "manifest#trust"],
+    ["Execution model", "Manifest", "manifest#model"],
+    ["Step script contract (CFG_*, MIGRATE_ROOT…)", "Manifest", "manifest#contract"],
+    ["xcode-clt: Xcode Command Line Tools", "Step", "builder"],
+    ["package-manager: Homebrew or MacPorts", "Step", "builder"],
+    ["secrets: SSH & GPG keys", "Step", "builder"],
+    ["packages: Brewfile / port list", "Step", "builder"],
+    ["dotfiles: clone + install", "Step", "builder"],
+    ["macos-defaults: system settings", "Step", "builder"],
+    ["restore-config: app preferences", "Step", "builder"],
+    ["touchid-sudo: TouchID for sudo", "Step", "builder"],
+    ["toolchains: node, python, ruby and global tools", "Step", "builder"],
+    ["Manifest builder", "Page", "builder"],
+    ["What a run looks like (simulated demo)", "Page", "demo"],
+    ["Home", "Page", "./"],
+    ["A file is missing from capture (Full Disk Access)", "Fix", "docs#troubleshooting"],
+    ["restore says the data folder is incomplete or changed", "Fix", "docs#troubleshooting"],
+    ["The capture could not build the encrypted secrets bundle", "Fix", "docs#troubleshooting"],
+    ["audit could not search everywhere (permissions)", "Fix", "docs#troubleshooting"],
+    ["undo kept a file I edited", "Fix", "docs#troubleshooting"],
+    ["undo kept a preference domain (a later restore)", "Fix", "docs#troubleshooting"],
+    ["An app ignored its restored preferences", "Fix", "docs#troubleshooting"],
+    ["The MacPorts step stops (macportsPkgUrl)", "Fix", "docs#troubleshooting"],
+    ["VS Code extensions did not install", "Fix", "docs#troubleshooting"],
+    ["Checksum mismatch from the installer", "Fix", "docs#safety"],
+    ["Refusing to use a manifest (needs --trust)", "Fix", "manifest#trust"]
   ];
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
-  function pageOf(url) { return url.split("#")[0].replace(/\.html$/, "").replace(/^\/|\/$/g, "") || "index"; }
+  function pageOf(url) { return url.split("#")[0].replace(/^\.?\//, "").replace(/\.html$/, "").replace(/\/$/, "") || "index"; }
   var here = pageOf(location.pathname.split("/").pop() || "index.html");
 
   var scrim = document.createElement("div");
