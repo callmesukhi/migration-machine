@@ -160,7 +160,15 @@ same_mode() {
   [ "$(mode_of "$1")" = "$(mode_of "$2")" ]
 }
 
+# settled DEST: an undo of this run has put DEST back (or found it as it was before).
+settled() {
+  if [ "$ACTION" = "apply" ]; then printf '%s\n' "$1" >> "$RUN/undo-files.done"; fi
+}
+
 # undo_file ORIGIN LAST-SHA DEST REL [LAST-MODE]
+# A file an earlier undo of this run already settled is skipped: from then on it is the
+# user's again, and a retry (undo --force RUN_ID, to finish the files that were kept)
+# must not overwrite or delete what was done to it since. undo_pref has the same rule.
 undo_file() {
   local origin="$1" lsha="$2" dest="$3" rel="$4" lmode="${5:-}"
   local cur="" b="" osha="" edited=0 verb tmp proj="" src="$dest"
@@ -171,6 +179,9 @@ undo_file() {
   case "$dest" in
     */../*|*/..) warn "$dest has a '..' in it; left alone"; N_KEPT=$((N_KEPT + 1)); return ;;
   esac
+  if [ -f "$RUN/undo-files.done" ] && grep -qxF -- "$dest" "$RUN/undo-files.done"; then
+    N_SAME=$((N_SAME + 1)); return
+  fi
   if [ "$ACTION" = "dry" ] && proj="$(projected_of "$dest")"; then
     cur="${proj%%"$TAB"*}"; src="${proj#*"$TAB"}"
   elif [ -e "$dest" ] || [ -L "$dest" ]; then
@@ -191,8 +202,8 @@ undo_file() {
 
   # Already back to what it was before the restore (for a replaced file that includes
   # its permissions: a restore may have changed only those).
-  if [ "$origin" = "NEW" ] && [ -z "$cur" ]; then N_SAME=$((N_SAME + 1)); return; fi
-  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ] && same_mode "$src" "$b"; then N_SAME=$((N_SAME + 1)); return; fi
+  if [ "$origin" = "NEW" ] && [ -z "$cur" ]; then N_SAME=$((N_SAME + 1)); settled "$dest"; return; fi
+  if [ "$origin" = "CHG" ] && [ "$cur" = "$osha" ] && same_mode "$src" "$b"; then N_SAME=$((N_SAME + 1)); settled "$dest"; return; fi
 
   [ -n "$cur" ] && [ "$cur" != "$lsha" ] && edited=1
   # A chmod since the restore is an edit too (same bytes, other permissions).
@@ -221,7 +232,7 @@ undo_file() {
   fi
   if [ "$origin" = "NEW" ]; then
     if rm -f "$dest" 2>>"$LOG"; then
-      say "REMOVE" "$(tilde "$dest")"; N_REMOVED=$((N_REMOVED + 1))
+      say "REMOVE" "$(tilde "$dest")"; N_REMOVED=$((N_REMOVED + 1)); settled "$dest"
     else
       fail "could not remove $(tilde "$dest")"; N_FAILED=$((N_FAILED + 1))
     fi
@@ -229,7 +240,7 @@ undo_file() {
   fi
   tmp="$dest.migrate-undo.$$"
   if mkdir -p "$(dirname "$dest")" 2>>"$LOG" && cp -pP "$b" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
-    say "RESTORE" "$(tilde "$dest")"; N_RESTORED=$((N_RESTORED + 1))
+    say "RESTORE" "$(tilde "$dest")"; N_RESTORED=$((N_RESTORED + 1)); settled "$dest"
   else
     rm -f "$tmp"
     fail "could not restore $(tilde "$dest") from its backup"; N_FAILED=$((N_FAILED + 1))

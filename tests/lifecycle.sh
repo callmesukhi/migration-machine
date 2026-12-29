@@ -1691,6 +1691,48 @@ check "S3 the captured node version is installed" file_has "$FL" "nvm install 20
 check "S3 the default alias is restored" file_has "$FL" "nvm alias default 20"
 check "S3 toolchains finish cleanly" rc_is 0
 
+printf '\n== review follow-ups, round 12 ==\n'
+
+# --- T1: a forced retry of an undo only finishes the files the first attempt kept
+# The first undo puts .zshrc back, removes the added .cargo/config.toml, finds
+# starship.toml already gone, and keeps the edited .gitconfig. Files the first attempt
+# settled are the user's again: the retry must not overwrite or delete them.
+undo_world t1
+printf 'old git\n' > "$H/.gitconfig"
+run "" restore --yes
+RID="$(run_id 1)"
+echo 'edited later' >> "$H/.gitconfig"
+rm -f "$H/.config/starship.toml"
+run "" undo --yes
+check "T1 the first undo keeps the edited file (exit 3)" rc_is 3
+check "T1 and puts the other replaced file back" file_has "$H/.zshrc" "old content"
+echo 'mine now' >> "$H/.zshrc"
+echo 'my cargo' > "$H/.cargo/config.toml"
+echo 'my prompt' > "$H/.config/starship.toml"
+run "" undo --yes --force "$RID"
+check "T1 the retry finishes (exit 0)" rc_is 0
+check "T1 the kept file gets its original back" file_has "$H/.gitconfig" "old git"
+check "T1 a file the first undo put back keeps the edit made since" file_has "$H/.zshrc" "mine now"
+check "T1 a file the first undo removed and the user made again stays" file_has "$H/.cargo/config.toml" "my cargo"
+check "T1 a file that was already gone and made again stays" file_has "$H/.config/starship.toml" "my prompt"
+check "T1 nothing but the kept file is saved aside" bash -c '[ "$(find "$1" -type f | wc -l | tr -d " ")" = 1 ]' _ "$S/restores/$RID/undo-overwritten"
+
+# --- T2: with Homebrew's nvm, every nvm call uses the folder the check looked in --
+# Real nvm keeps its versions beside nvm.sh when NVM_DIR is not set; Homebrew's nvm.sh
+# lives in the formula's folder, while restore checks ~/.nvm for installed versions.
+sandbox t2; seed_home
+XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
+newhome_for_restore
+mkdir -p "$SB/brew-nvm"; cp "$FAKENVM" "$SB/brew-nvm/nvm.sh"
+XENV=(FAKE_BREW_NVM_PREFIX="$SB/brew-nvm")
+run "" restore --yes --only toolchains
+check "T2 the node version is installed into ~/.nvm" exists "$H/.nvm/versions/node/v20.1.0"
+check "T2 the default alias is written to ~/.nvm" file_has "$H/.nvm/alias/default" "20"
+check "T2 nothing is written beside Homebrew's nvm.sh" bash -c '[ "$(ls -A "$1")" = nvm.sh ]' _ "$SB/brew-nvm"
+run "" restore --yes --only toolchains
+XENV=()
+check "T2 the next restore finds the node it installed" out_has "node v20.1.0 is already installed"
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do

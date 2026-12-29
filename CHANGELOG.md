@@ -237,6 +237,14 @@ All notable changes to this project are documented here. The format is based on
   the current folder names and fails when that is not installed, so no Node version was
   installed, on every retry. nvm is now loaded with `--no-use` for installs and the
   default alias.
+- With Homebrew's nvm and no `NVM_DIR` set, restore checked `~/.nvm` for installed Node
+  versions but nvm installed them, and set the default alias, in Homebrew's formula
+  folder (where nvm.sh is), so a new terminal kept the old default and every restore
+  installed the same versions again. Every nvm call now gets the folder the check uses.
+- Retrying undo (`undo --force RUN_ID`, to finish the files it kept) also replayed the
+  files the first attempt had already put back, removed or found as before, so an edit
+  made to one since was replaced. Those files are now recorded and left alone, as
+  preference domains already were.
 - The site's links pointed at `index.html` and `docs.html`, so clicking the logo left
   `/index.html` in the address bar. Links now use the clean URLs GitHub Pages already
   serves (`/`, `/docs`, `/builder`, `/demo`, `/manifest`), each page names its clean

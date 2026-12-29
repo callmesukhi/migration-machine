@@ -42,7 +42,12 @@ case "$1" in
   leaves)    echo jq ;;
   list)      echo iterm2 ;;
   --version) echo "Homebrew 7.0.0" ;;
-  --prefix)  echo /nonexistent ;;
+  --prefix)  # FAKE_BREW_NVM_PREFIX: where `brew --prefix nvm` says Homebrew's nvm is.
+             if [ "${2:-}" = nvm ] && [ -n "${FAKE_BREW_NVM_PREFIX:-}" ]; then
+               echo "$FAKE_BREW_NVM_PREFIX"
+             else
+               echo /nonexistent
+             fi ;;
   --caskroom) echo "${FAKE_CASKROOM:-/nonexistent}" ;;
 esac
 exit 0

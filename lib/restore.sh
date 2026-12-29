@@ -656,6 +656,8 @@ phase_toolchains() {
 
   # Node via nvm. It is always loaded with --no-use: otherwise it first switches to the
   # version a .nvmrc in the current folder names, and fails when that is not installed.
+  # Every nvm call gets NVM_DIR set to the folder checked here: without it, nvm keeps
+  # its versions beside nvm.sh, which for Homebrew's nvm is the formula's own folder.
   if [ -s "$t/nvm-node.txt" ]; then
     if nvmsh="$(find_nvm_sh)"; then
       nvmdir="${NVM_DIR:-$HOME/.nvm}"
@@ -666,20 +668,20 @@ phase_toolchains() {
         fi
         if [ "$PLAN" = "1" ]; then plan_line "NODE" "v$v via nvm"; continue; fi
         # shellcheck disable=SC2016
-        tc_run "node v$v (nvm)" /bin/bash -c '. "$1" --no-use && nvm install "$2"' _ "$nvmsh" "$v"
+        tc_run "node v$v (nvm)" env NVM_DIR="$nvmdir" /bin/bash -c '. "$1" --no-use && nvm install "$2"' _ "$nvmsh" "$v"
       done < <(tc_list "$t/nvm-node.txt")
       if [ -s "$t/nvm-default.txt" ]; then
         nvm_default="$(cat "$t/nvm-default.txt")"
         if [ "$PLAN" != "1" ]; then
           # shellcheck disable=SC2016
-          /bin/bash -c '. "$1" --no-use && nvm alias default "$2"' _ "$nvmsh" "$nvm_default" >>"$LOG" 2>&1 && log "  + nvm default = $nvm_default"
+          NVM_DIR="$nvmdir" /bin/bash -c '. "$1" --no-use && nvm alias default "$2"' _ "$nvmsh" "$nvm_default" >>"$LOG" 2>&1 && log "  + nvm default = $nvm_default"
         fi
         # Global npm packages belong to one node version, and a new terminal starts
         # nvm's default, which was set above in a child shell only. This process may
         # still run another node, so the npm globals below go through the default's
         # own npm instead.
         # shellcheck disable=SC2016
-        v="$(/bin/bash -c '. "$1" --no-use >/dev/null 2>&1; nvm which "$2" 2>/dev/null' _ "$nvmsh" "$nvm_default" | tail -1)"
+        v="$(NVM_DIR="$nvmdir" /bin/bash -c '. "$1" --no-use >/dev/null 2>&1; nvm which "$2" 2>/dev/null' _ "$nvmsh" "$nvm_default" | tail -1)"
         case "$v" in /*) [ -x "$v" ] && npm_bin="$(dirname "$v")" ;; esac
       fi
     else
