@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fake docker: logs the call and has no volumes. FAKE_DOCKER_FAIL=1: it fails.
+echo "docker $*" >> "${FAKE_LOG:-/dev/null}"
+[ -z "${FAKE_DOCKER_FAIL:-}" ]

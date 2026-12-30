@@ -171,6 +171,7 @@
     ["migrate verify: is the data folder complete and untouched?", "Command", "docs#new-mac"],
     ["migrate restore --plan: look before you restore", "Command", "docs#new-mac"],
     ["migrate doctor: does this Mac match the capture?", "Command", "docs#new-mac"],
+    ["migrate finish: app permissions and sign-ins only you can do", "Command", "docs#new-mac"],
     ["migrate undo: roll a restore back", "Command", "docs#new-mac"],
     ["migrate provision -m MANIFEST --dry-run", "Command", "docs#new-mac"],
     ["migrate bootstrap -m MANIFEST", "Command", "docs#new-mac"],

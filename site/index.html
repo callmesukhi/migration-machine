@@ -172,7 +172,7 @@
       <a class="lnk" href="builder">Build your manifest <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a>
     </div>
     <figure class="h-term">
-      <div class="sheet"><pre aria-label="Output of migrate provision with --dry-run on the example manifest"><span class="tl" style="--i:0"><span class="t-p">$</span> migrate --data /tmp/migration provision \</span><span class="tl" style="--i:1">    -m manifests/example-homebrew.json --dry-run --ui cli</span><span class="tl" style="--i:3">Migration Machine  (8 steps)</span><span class="tl" style="--i:3"><span class="t-c">Log: /tmp/migration/logs/provision-20261227-194543.log</span></span><span class="tl" style="--i:4"> </span><span class="tl" style="--i:5">[1/8] Xcode Command Line Tools</span><span class="tl" style="--i:6">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:7">[2/8] Homebrew</span><span class="tl" style="--i:8">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:9">[3/8] SSH &amp; GPG keys</span><span class="tl" style="--i:10">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:11">[4/8] Packages &amp; apps</span><span class="tl" style="--i:12">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:13">[5/8] Dotfiles</span><span class="tl" style="--i:14">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:15">[6/8] macOS system settings</span><span class="tl" style="--i:16">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:17">[7/8] App preferences &amp; config</span><span class="tl" style="--i:18">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:19">[8/8] Touch ID for sudo</span><span class="tl" style="--i:20">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:21"> </span><span class="tl" style="--i:22">All done. Open a fresh terminal, then finish the manual checklist in the README.</span></pre></div>
+      <div class="sheet"><pre aria-label="Output of migrate provision with --dry-run on the example manifest"><span class="tl" style="--i:0"><span class="t-p">$</span> migrate --data /tmp/migration provision \</span><span class="tl" style="--i:1">    -m manifests/example-homebrew.json --dry-run --ui cli</span><span class="tl" style="--i:3">Migration Machine  (8 steps)</span><span class="tl" style="--i:3"><span class="t-c">Log: /tmp/migration/logs/provision-20261227-194543.log</span></span><span class="tl" style="--i:4"> </span><span class="tl" style="--i:5">[1/8] Xcode Command Line Tools</span><span class="tl" style="--i:6">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:7">[2/8] Homebrew</span><span class="tl" style="--i:8">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:9">[3/8] SSH &amp; GPG keys</span><span class="tl" style="--i:10">      <span class="t-c">[skip] Already set</span></span><span class="tl" style="--i:11">[4/8] Packages &amp; apps</span><span class="tl" style="--i:12">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:13">[5/8] Dotfiles</span><span class="tl" style="--i:14">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:15">[6/8] macOS system settings</span><span class="tl" style="--i:16">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:17">[7/8] App preferences &amp; config</span><span class="tl" style="--i:18">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:19">[8/8] Touch ID for sudo</span><span class="tl" style="--i:20">      <span class="w">[skip] Would run</span></span><span class="tl" style="--i:21"> </span><span class="tl" style="--i:22">All done. Open a fresh terminal. Coming from another Mac? Run migrate finish next.</span></pre></div>
       <figcaption class="h-cap">Real output of a dry run on the example manifest. The Mac that produced it already had Xcode tools and Homebrew, so those steps skipped.</figcaption>
     </figure>
   </div>
@@ -223,9 +223,10 @@
   <div class="act"><div class="wrap act-in">
     <h2>Check and undo</h2>
     <div class="act-body">
-      <p>Restore shows every file it would add or change before it touches anything, and backs up whatever it replaces. Afterwards, doctor compares the Mac with the capture. If you change your mind, undo reads the journal backwards.</p>
+      <p>Restore shows every file it would add or change before it touches anything, and backs up whatever it replaces. Afterwards, doctor compares the Mac with the capture, and finish walks you through the app permissions and sign-ins only you can do, checking each one. If you change your mind, undo reads the journal backwards.</p>
       <div class="h-cli">migrate restore --plan</div>
       <div class="h-cli">migrate doctor</div>
+      <div class="h-cli">migrate finish</div>
       <div class="h-cli">migrate undo --dry-run</div>
     </div>
   </div></div>
@@ -445,7 +446,7 @@ trust where it came from, run again with --trust.</pre></div>
           <dt>Keychain</dt><dd>iCloud</dd>
           <dt>Documents, Photos, Mail</dt><dd>your data</dd>
         </dl>
-        <p>The runbook turns each of these into a checkbox you can tick.</p>
+        <p><code>migrate finish</code> walks you through the permissions and the GitHub CLI, AWS and Docker sign-ins, and checks each one. The runbook turns the rest into a checkbox you can tick.</p>
       </div>
     </div>
   </div>

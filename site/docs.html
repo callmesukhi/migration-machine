@@ -35,7 +35,7 @@
   <article id="main">
     <span class="eyebrow">Docs</span>
     <h1>Migrate, end to end.</h1>
-    <p class="intro">Run <code>audit</code> on the old Mac, then <code>receive</code> on the new Mac and <code>send</code> on the old one (or capture and carry the folder yourself), <code>verify</code> it, then restore or <code>provision</code> on the new one and run <code>doctor</code>. Look before you apply (<code>--plan</code> and <code>--dry-run</code> change nothing), and read the manual checklist before you start: it's the difference between a smooth first day and a week of "why is this broken".</p>
+    <p class="intro">Run <code>audit</code> on the old Mac, then <code>receive</code> on the new Mac and <code>send</code> on the old one (or capture and carry the folder yourself), <code>verify</code> it, then restore or <code>provision</code> on the new one and run <code>doctor</code>, then <code>finish</code> for the permissions and sign-ins only you can do. Look before you apply (<code>--plan</code> and <code>--dry-run</code> change nothing), and read the manual checklist before you start: it's the difference between a smooth first day and a week of "why is this broken".</p>
     <div class="doc-meta"><span class="chip">plain bash · macOS</span><span class="chip">covers <b>main</b>, not yet released</span></div>
 
     <h2 id="wizard">Guided setup</h2>
@@ -128,13 +128,17 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
     <p><b>Check the result</b> instead of assuming it. <code>doctor</code> compares this Mac with the capture: packages, dotfiles, toolchains, your shell, and the permissions on your keys. It exits 0 when everything matches, 3 when it works but needs a look, and 1 when something is wrong (a private key other users can read, for example):</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate doctor --online">copy</button></div>
 <pre>./migrate doctor --online     # --online also tests your GitHub SSH login</pre></div>
+    <p><b>Finish what only you can do.</b> Apple lets only you turn app permissions back on and sign in again. <code>finish</code> takes you through each one the old Mac had: it opens the right page of System Settings (Full Disk Access, Accessibility, Screen Recording, Input Monitoring) or runs the tool's own login (<code>gh auth login</code>, <code>aws sso login</code>, <code>docker login</code>), shows the command first, then checks that it worked. iCloud and the App Store are on the list too. Stop whenever you like; running it again picks up where you left off, and it saves a report of what moved and what is still to do:</p>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate finish">copy</button></div>
+<pre>./migrate finish              # Enter = do it, s = skip, q = stop for now
+./migrate finish --list       # just the list, and what is done</pre></div>
     <p><b>Changed your mind?</b> <code>migrate undo</code> rolls the newest restore back from its journal: files it added are removed, files it replaced get their original back, and preferences are put back. A file you edited after the restore, its content or its permissions, is kept (add <code>--force</code> to replace it; your version is saved first). A restored repository is moved aside to the run's <code>undone-repos/</code> folder, never deleted, and one you changed is kept unless you add <code>--force</code>. It does not uninstall Homebrew packages, editor extensions or language versions the restore installed. Admin runs are undone the same way: <code>/etc/hosts</code> and <code>/etc/pam.d</code> get the backup taken before the change, while the tools they installed stay.</p>
 
     <h2 id="checklist">Manual checklist</h2>
-    <p>No script does these, by design. Budget an hour. Your progress is saved in this browser.</p>
+    <p><code>migrate finish</code> covers app permissions and the GitHub CLI, AWS and Docker sign-ins. These are still yours. Budget an hour. Your progress is saved in this browser.</p>
     <div class="progress" aria-hidden="true"><i id="pbar"></i></div><div class="pl" id="plabel" aria-live="polite">0 of 7 done</div>
     <ul class="checklist" id="cl">
-      <li><label><input type="checkbox"><span><b>Re-grant per-app permissions</b><small>Full Disk Access, Accessibility, Screen Recording, Input Monitoring. These live in macOS's TCC database and are deliberately not transferable.</small></span></label></li>
+      <li><label><input type="checkbox"><span><b>Other permissions</b><small>Automation, Camera, Microphone, Files and Folders. macOS asks again the first time an app needs one; say yes to the apps you trust.</small></span></label></li>
       <li><label><input type="checkbox"><span><b>Sign back into apps</b><small>Slack, 1Password, browsers, Spotify. Preferences restore; sessions do not.</small></span></label></li>
       <li><label><input type="checkbox"><span><b>Re-enter license keys</b><small>For paid, non-subscription apps.</small></span></label></li>
       <li><label><input type="checkbox"><span><b>Keychain</b><small>Turn on iCloud Keychain on both Macs, or export items manually. Most "why is this broken" traces back to a missing Keychain entry.</small></span></label></li>
@@ -162,6 +166,7 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
       <tr><td><code>migrate restore [--yes]</code></td><td>Restore captured config (no provisioning). Backs up whatever it replaces.</td></tr>
       <tr><td><code>migrate restore --only PHASE</code></td><td>One phase: brew, dotfiles, config, editors, apps, macos, browser, fonts, extras, toolchains, secrets, repos.</td></tr>
       <tr><td><code>migrate doctor [--online]</code></td><td>Compare this Mac with the capture: pass, warn or fail per area (NEW Mac).</td></tr>
+      <tr><td><code>migrate finish [--list|--reset]</code></td><td>Walk through the app permissions and sign-ins only you can do, check each one, and save a final report (NEW Mac).</td></tr>
       <tr><td><code>migrate undo [--list|--dry-run|--all|--force]</code></td><td>Roll a restore or admin run back from its journal.</td></tr>
       <tr><td><code>migrate bootstrap -m M</code></td><td>Ensure Xcode CLT, then provision (bare Mac).</td></tr>
       <tr><td><code>migrate admin</code></td><td>List the steps that need your password and which are done. Asks for nothing.</td></tr>
@@ -211,6 +216,8 @@ MIGRATION_MACHINE_REF=&lt;ref&gt; MIGRATION_MACHINE_SHA256=&lt;sha256&gt; bash i
     <details><summary>An installer package was refused</summary><p>Apple did not confirm that the expected developer signed it, or Gatekeeper rejected it. Nothing was installed and your password was not asked. Don't work around it: check the URL (a mirror or an old link) and download the package again from the project's own site.</p></details>
     <details><summary>provision says a required step cannot be done</summary><p>An admin step that a required step needs is blocked, and the line above it says why (no MacPorts URL, or a bad line in <code>manifest/hosts.txt</code> or the port list). Nothing was changed. Fix it, or make the step optional, and run again. <code>--dry-run</code> shows the same thing and exits 3.</p></details>
     <details><summary>A step says "not done... To try again: migrate admin STEP"</summary><p>Its admin step did not finish in the batch: a wrong password, Ctrl-C, or an installer failure shown above. Run the command it names, then <code>provision</code> again.</p></details>
+    <details><summary>finish cannot read this Mac's permission list yet</summary><p>Your terminal does not have Full Disk Access, so finish cannot check the permissions itself and takes your word for each one. Turn it on (it is usually the first item), open a new terminal window, and run <code>./migrate finish</code> again: what it finds then wins over what you said. If capture on the old Mac could not read the list, finish sends you to Privacy &amp; Security to check the permissions yourself.</p></details>
+    <details><summary>finish says the finish list changed after the capture</summary><p>The list is not the one capture wrote, so finish runs nothing from it. Run <code>./migrate verify</code> to see what else changed, and capture again on the old Mac if you did not change it yourself.</p></details>
     <details><summary>doctor says /etc/hosts is missing entries</summary><p>The old Mac had entries of its own that this Mac lacks. Run <code>./migrate admin hosts</code>: it lists them, asks for your password once, and backs the file up first.</p></details>
     <details><summary>VS Code extensions did not install</summary><p>Enable the <code>code</code> CLI in VS Code (<i>Shell Command: Install 'code' command in PATH</i>), then re-run the step.</p></details>
     <details><summary>“Refusing to use a manifest from outside this install”</summary><p>The manifest isn't in the install or your data folder. Read it, then either move it into your data folder or add <code>--trust</code>.</p></details>

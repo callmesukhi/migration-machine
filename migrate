@@ -18,6 +18,8 @@
 #   restore      Restore captured config, keys and repositories.
 #                Start with: restore --plan                                 (NEW Mac)
 #   doctor       Check the new Mac against what was captured: pass/warn/fail. (NEW Mac)
+#   finish       The steps only you can do (app permissions, sign-ins), one
+#                at a time and checked, then a final report.               (NEW Mac)
 #   undo         Roll back a restore or admin run (files, preferences,
 #                repositories, system files).
 #   admin        The steps that need your password, listed first, one password,
@@ -42,7 +44,7 @@
 #   migrate --data ~/Sync/migration verify
 #   migrate --data ~/Sync/migration restore --plan # new Mac: look before you leap
 #   migrate --data ~/Sync/migration provision --manifest example-homebrew --dry-run
-#   migrate doctor ; migrate undo --list
+#   migrate doctor ; migrate finish ; migrate undo --list
 #
 set -o pipefail
 
@@ -77,6 +79,7 @@ case "$cmd" in
   verify)    exec /bin/bash "$MIGRATE_ROOT/lib/verify.sh"    "$@" ;;
   restore)   exec /bin/bash "$MIGRATE_ROOT/lib/restore.sh"   "$@" ;;
   doctor)    exec /bin/bash "$MIGRATE_ROOT/lib/doctor.sh"    "$@" ;;
+  finish)    exec /bin/bash "$MIGRATE_ROOT/lib/finish.sh"    "$@" ;;
   undo)      exec /bin/bash "$MIGRATE_ROOT/lib/undo.sh"      "$@" ;;
   admin)     exec /bin/bash "$MIGRATE_ROOT/lib/admin.sh"     "$@" ;;
   provision) exec /bin/bash "$MIGRATE_ROOT/lib/provision.sh" "$@" ;;

@@ -1,0 +1,15 @@
+#!/bin/bash
+# Fake GitHub CLI. A host is signed in when $FAKE_GH_STATE/HOST exists.
+# FAKE_GH_LOGIN_FAIL=1: "gh auth login" fails.
+echo "gh $*" >> "${FAKE_LOG:-/dev/null}"
+st="${FAKE_GH_STATE:-/nonexistent}" host=github.com prev=""
+for a in "$@"; do [ "$prev" = --hostname ] && host="$a"; prev="$a"; done
+case "${1:-} ${2:-}" in
+  "auth token")
+    if [ -f "$st/$host" ]; then echo "gho_faketoken0123456789"; exit 0; fi
+    echo "no oauth token found for $host" >&2; exit 1 ;;
+  "auth login")
+    if [ -n "${FAKE_GH_LOGIN_FAIL:-}" ]; then echo "error: authentication failed" >&2; exit 1; fi
+    mkdir -p "$st" && : > "$st/$host"; exit 0 ;;
+esac
+exit 1

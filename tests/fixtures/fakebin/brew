@@ -24,6 +24,8 @@ case "$1" in
       dump)
         if [ -n "${FAKE_BREW_DUMP_FAIL:-}" ]; then echo "Error: dump failed" >&2; exit 1; fi
         printf 'tap "homebrew/bundle"\nbrew "jq"\ncask "iterm2"\n' > "$file"
+        # FAKE_BREW_DUMP_MAS=1: the Mac also has an app from the Mac App Store.
+        if [ -n "${FAKE_BREW_DUMP_MAS:-}" ]; then printf 'mas "Xcode", id: 497799835\n' >> "$file"; fi
         ;;
       check)
         if [ "${FAKE_BREW_CHECK_RC:-0}" != "0" ]; then

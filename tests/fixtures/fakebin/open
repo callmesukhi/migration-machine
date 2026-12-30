@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fake open: logs what would have been opened (a System Settings page, the App Store).
+echo "open $*" >> "${FAKE_LOG:-/dev/null}"
+exit 0
