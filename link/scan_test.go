@@ -493,6 +493,32 @@ func TestScanUnreadable(t *testing.T) {
 	}
 }
 
+// A container that can be listed but not entered: its children are known by name
+// only, and the ones that would be copied still count as problems.
+func TestScanUnenterableContainer(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	home := t.TempDir()
+	put(t, home, "Library/Mail/V10/x", 10)
+	put(t, home, "Library/Caches/c", 10)
+	p := filepath.Join(home, "Library")
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(p, 0o755) })
+	m := scanHome(t, home, nil)
+	if it := itemAt(t, m, "Library/Mail"); it.Label == "" || it.Label != it.Suggested {
+		t.Errorf("Library/Mail has no label: %+v", it)
+	}
+	if it := itemAt(t, m, "Library/Caches"); it.Label != Leave {
+		t.Errorf("Library/Caches: %+v", it)
+	}
+	if out, exit := report(m); exit != 3 || m.ProblemsCopy != 1 || m.ProblemsTotal != 2 {
+		t.Errorf("exit %d, %d of %d problems count, report:\n%s", exit, m.ProblemsCopy, m.ProblemsTotal, out)
+	}
+}
+
 func TestScanUnreadableContainer(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read everything")
@@ -536,6 +562,63 @@ func TestScanOwnFolders(t *testing.T) {
 	}
 	if p := partAt(itemAt(t, m, "Documents"), "Documents/state"); p == nil || p.Rule != "own-state" || p.Label != Leave {
 		t.Errorf("state folder inside Documents: %+v", p)
+	}
+
+	// Choices never change migration-machine's own folders, at the top or nested,
+	// whether made for the folder, inside it or above it.
+	choices := filepath.Join(t.TempDir(), "c.txt")
+	body := "move\tmigration-data\nmove\tmigration-data/payload\nmove\tDocuments\nmove\tDocuments/state\nskip\tDocuments/state/receipts\n"
+	if err := os.WriteFile(choices, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = scanHome(t, home, func(o *scanOptions) {
+		o.choices = choices
+		o.own = map[string]string{"data": filepath.Join(home, "migration-data"), "state": filepath.Join(home, "Documents/state")}
+	})
+	data := itemAt(t, m, "migration-data")
+	if data.Rule != "own-data" || data.Label != Leave || data.Choice != "" || len(data.Parts) != 0 {
+		t.Errorf("a choice changed the data folder: %+v", data)
+	}
+	docs := itemAt(t, m, "Documents")
+	if docs.Label != Move || docs.Choice != choiceMove {
+		t.Errorf("Documents: %+v", docs)
+	}
+	if p := partAt(docs, "Documents/state"); p == nil || p.Rule != "own-state" || p.Label != Leave {
+		t.Errorf("a choice changed the nested state folder: %+v", p)
+	}
+	if p := partAt(docs, "Documents/state/receipts"); p != nil {
+		t.Errorf("a choice inside the state folder made a part: %+v", p)
+	}
+	for _, c := range m.Choices {
+		if want := c.Path != "Documents"; c.Ignored != want {
+			t.Errorf("choice %s: ignored %v, want %v", c.Path, c.Ignored, want)
+		}
+	}
+	if out, _ := report(m); !strings.Contains(out, "move ~/Documents/state (migration-machine's own folder: a choice does not change it)") {
+		t.Errorf("ignored choice not explained:\n%s", out)
+	}
+
+	// No part rules inside the install folder, and a choice on a container above an
+	// own folder passes it by.
+	put(t, home, "mm/site/package.json", 10)
+	put(t, home, "mm/site/node_modules/x", 10)
+	put(t, home, "Library/Application Support/mm-state/r", 10)
+	put(t, home, "Library/Application Support/Other/o", 10)
+	if err := os.WriteFile(choices, []byte("move\tLibrary\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = scanHome(t, home, func(o *scanOptions) {
+		o.choices = choices
+		o.own = map[string]string{"install": filepath.Join(home, "mm"), "state": filepath.Join(home, "Library/Application Support/mm-state")}
+	})
+	if it := itemAt(t, m, "mm"); it.Rule != "own-install" || it.Label != Rebuild || len(it.Parts) != 0 {
+		t.Errorf("install folder: %+v", it)
+	}
+	if it := itemAt(t, m, "Library/Application Support/mm-state"); it.Rule != "own-state" || it.Label != Leave || it.Choice != "" {
+		t.Errorf("a choice above changed the state folder: %+v", it)
+	}
+	if it := itemAt(t, m, "Library/Application Support/Other"); it.Label != Move || it.Choice != choiceMove {
+		t.Errorf("the choice did not reach its neighbour: %+v", it)
 	}
 	put(t, home, "src/migration-machine/migrate", 10)
 	put(t, home, "src/migration-machine/.git/HEAD", 10)

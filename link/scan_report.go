@@ -169,6 +169,8 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 			note := ""
 			if c.Missing {
 				note = " (it no longer exists)"
+			} else if c.Ignored {
+				note = " (migration-machine's own folder: a choice does not change it)"
 			}
 			info(w, "%s ~/%s%s", c.Choice, c.Path, note)
 		}

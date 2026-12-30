@@ -50,6 +50,7 @@ Scan never walks into a cloud folder, so it never makes macOS download a file.
 
 - A choice covers everything inside the folder, unless you choose differently for something inside it. Scan's rules do not apply inside a choice: `--move ~/code` copies the `node_modules` folders in it too. Your code is moved anyway, so record a choice only where you want to overrule scan.
 - A choice always beats a rule, so `--skip` works on anything, and `--move` works on caches too.
+- The one exception is migration-machine's own folders: where it is installed, its records for this Mac (`~/.migration-machine-state`) and the data folder. Choices never change them, wherever they are, because the data folder is what travels and the records hold this Mac's undo backups. A choice for one of them, or for something inside one, is shown with "(migration-machine's own folder: a choice does not change it)". A choice for a folder that holds one still applies to everything else in it.
 - A folder in a cloud is never opened, whatever you choose.
 - `--move`, `--skip` and `--reset` only record the choice. They can be repeated in one command, and if any path is refused, none is recorded.
 - The path must be a file or folder inside your home folder (not the home folder itself), and must exist.
@@ -118,7 +119,7 @@ Exit codes:
 - `items`: one per top-level entry. Each has `path` (relative to the home folder), `label`, `suggested` (the rule's label, before your choice), `choice`, `rule`, `kind`, `why`, `unknown`, `measured`, `bytes`, `size`, `files`, `link` (where a link points) and `parts`.
 - `parts`: groups inside an item with another label. Each has `rule`, `label`, `choice`, `kind`, `why`, `count`, `paths` (up to a few examples), `bytes`, `size`, `files`.
 - `apps`: `name`, `path`, `id`, `version`, `source` (`app-store`, `iphone-app`, `homebrew`, `setapp`, `adobe`, `web-app`, `installer`, `by-hand`, `apple`), `label`, `why`, and `cask` or `package` when known.
-- `choices`: `path`, `choice`, and `missing` when the path is gone.
+- `choices`: `path`, `choice`, `missing` when the path is gone, and `ignored` when it is at or inside one of migration-machine's own folders.
 - `problems`: `path`, `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count.
 - `seconds`: how long the scan took.
 

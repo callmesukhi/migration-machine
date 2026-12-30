@@ -114,6 +114,7 @@ type Choice struct {
 	Path    string `json:"path"`
 	Choice  string `json:"choice"`
 	Missing bool   `json:"missing,omitempty"`
+	Ignored bool   `json:"ignored,omitempty"` // at or inside one of migration-machine's own folders
 }
 
 // Problem is a place the scan could not look into.
@@ -311,6 +312,7 @@ func (s *scanner) classify(items []*Item) {
 			r = &rule{ID: "home-other", Label: Move, Kind: kindOther, Why: whyUnknown, Unknown: true}
 		}
 		it.Rule, it.Suggested, it.Kind, it.Why, it.Unknown = r.ID, r.Label, r.Kind, r.Why, r.Unknown
+		it.Label = it.Suggested // also when it cannot be looked at below
 		it.Measured = !r.NoWalk
 		if it.unreadable {
 			it.Rule, it.Kind, it.Measured, it.Unknown = "unreadable", kindOther, false, false
@@ -357,6 +359,18 @@ func (s *scanner) ownRule(rel string) *rule {
 		}
 	}
 	return nil
+}
+
+// isOwn reports whether a rule is one of migration-machine's own folders. Choices
+// never change those: the data folder is how the files travel, and the state folder
+// holds this Mac's undo backups.
+func isOwn(ruleID string) bool {
+	for _, r := range ownRules {
+		if r.ID == ruleID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *scanner) cloudDomain(abs string) string {
@@ -504,7 +518,7 @@ func labelAt(rel string, items []*Item, choices []Choice) Label {
 	}
 	best, l := -1, Move
 	for _, c := range choices {
-		if !c.Missing && (rel == c.Path || strings.HasPrefix(rel, c.Path+"/")) && len(c.Path) > best {
+		if !c.Missing && !c.Ignored && (rel == c.Path || strings.HasPrefix(rel, c.Path+"/")) && len(c.Path) > best {
 			best, l = len(c.Path), choiceLabel(c.Choice)
 		}
 	}
@@ -520,6 +534,10 @@ func (s *scanner) applyChoices(items []*Item, choices []Choice) {
 			c.Missing = true
 			continue
 		}
+		if s.ownRule(c.Path) != nil {
+			c.Ignored = true
+			continue
+		}
 		inside := false
 		for _, it := range items {
 			if strings.HasPrefix(c.Path, it.Path+"/") {
@@ -532,9 +550,12 @@ func (s *scanner) applyChoices(items []*Item, choices []Choice) {
 		}
 	}
 	for _, it := range items {
+		if isOwn(it.Rule) {
+			continue
+		}
 		best := ""
 		for _, c := range choices {
-			if !c.Missing && (it.Path == c.Path || strings.HasPrefix(it.Path, c.Path+"/")) && len(c.Path) >= len(best) {
+			if !c.Missing && !c.Ignored && (it.Path == c.Path || strings.HasPrefix(it.Path, c.Path+"/")) && len(c.Path) >= len(best) {
 				best, it.Choice = c.Path, c.Choice
 			}
 		}
@@ -663,6 +684,8 @@ func (s *scanner) walk(it *Item, abs, rel string, cur *Part, depth int) {
 		target := cur
 		if r := s.own[crel]; r != nil {
 			target = it.part(crel, r.ID, r.Label, r.Kind, r.Why, "")
+		} else if (cur != nil && isOwn(cur.Rule)) || (cur == nil && isOwn(it.Rule)) {
+			// Inside migration-machine's own folders, nothing else applies.
 		} else if c, ok := s.choiceAt[crel]; ok {
 			target = it.part(crel, "choice", choiceLabel(c), kindOf(it, cur), "your choice", c)
 		} else if cur == nil && it.Choice == "" && it.partsAllowed() {
