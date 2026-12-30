@@ -98,6 +98,9 @@ list_runs() {
 }
 
 is_undone() { [ -f "$(run_dir "$1")/undone" ]; }
+# An admin run with no journal recorded no change (each one failed before it was
+# made), so there is nothing in it to undo.
+is_empty_admin() { is_admin "$1" && [ ! -f "$(run_dir "$1")/journal.tsv" ]; }
 
 # run_when NAME -> 2026-01-31 10:15:00
 run_when() {
@@ -136,7 +139,9 @@ do_list() {
     chg="$(count_rows "$j" CHG)"
     def="$(count_rows "$j" DEF)"
     n=$((new + chg + $(count_rows "$j" SYS)))
-    if is_undone "$r"; then
+    if is_empty_admin "$r"; then
+      status="nothing to undo (no change was recorded)"
+    elif is_undone "$r"; then
       kept="$(sed -n 's/.* kept=\([0-9]*\).*/\1/p' "$(run_dir "$r")/undone" | head -1)"
       status="undone"
       [ "${kept:-0}" -gt 0 ] && status="undone ($kept item(s) kept: changed since; --force to finish)"
@@ -502,6 +507,7 @@ main() {
     while IFS= read -r r; do
       [ -n "$r" ] || continue
       is_undone "$r" && continue
+      is_empty_admin "$r" && continue
       targets+=("$r")
       [ "$ALL" = "1" ] || break
     done <<EOF
@@ -511,7 +517,7 @@ EOF
 
   if [ "${#targets[@]}" -eq 0 ]; then
     if [ -z "$(list_runs)" ]; then log "No restore or admin step has been run on this Mac, so there is nothing to undo."
-    else log "Every run has already been undone. See: migrate undo --list"; fi
+    else log "Every run has already been undone (or recorded no change). See: migrate undo --list"; fi
     exit "$EXIT_OK"
   fi
 

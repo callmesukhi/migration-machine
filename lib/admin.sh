@@ -372,12 +372,12 @@ session_end() {
 as_root() { "$SUDO" -n -- "$@"; }
 
 install_traps
-trap 'session_end; cleanup_all' EXIT
+trap 'session_end; drop_empty_run; cleanup_all' EXIT
 
 # ----------------------------------------------------------------------------
 # Backups and the undo journal: $(state_dir)/admin/admin-YYYYMMDD-HHMMSS/
 # journal.tsv has one row per system file:
-#   SYS <NEW|CHG> <path> <sha256 after> <backup path in the run or -> <mode before or -> <step>
+#   SYS <NEW|CHG> <path> <sha256 after> <backup path in the run or -> <mode before or -> <step> <mode after or ->
 # ----------------------------------------------------------------------------
 RUN=""
 run_dir() {
@@ -390,6 +390,17 @@ run_dir() {
   while [ -e "$root/$name" ]; do n=$((n + 1)); name="admin-$stamp-$n"; done
   mkdir -p "$root/$name/backup" && chmod 700 "$root/$name" || return 1
   RUN="$root/$name"
+}
+
+# A run that recorded no change and holds no file (each of its changes failed before it
+# was made) is removed when this exits: it has nothing to undo, and `migrate undo`
+# would otherwise pick it as the newest run. A run that holds a backup is always kept.
+drop_empty_run() {
+  [ -n "$RUN" ] && [ -d "$RUN" ] || return 0
+  [ -e "$RUN/journal.tsv" ] && return 0
+  [ -n "$(find "$RUN" ! -type d 2>/dev/null | head -n 1)" ] && return 0
+  rm -rf "$RUN" 2>/dev/null
+  return 0
 }
 
 # unreplace DEST ORIGIN BACKUP MODE -> undo a replace_file right away: put BACKUP back
@@ -407,12 +418,13 @@ unreplace() {
 # replace_file DEST NEW DEFAULT-MODE STEP -> put NEW in place of DEST as root, in one
 # step (a copy next to it, then a rename), after backing DEST up. Never follows a link.
 replace_file() {
-  local dest="$1" new="$2" mode="$3" step="$4" origin=NEW rel="-" bmode="-" after tmp
+  local dest="$1" new="$2" mode="$3" step="$4" origin=NEW rel="-" bmode="-" after amode tmp
   if [ -L "$dest" ]; then fail "$(show "$dest") is a link; it was not changed"; return 1; fi
   if ! run_dir; then fail "could not create a backup folder in $(tilde "$(state_dir)")/admin; $(show "$dest") was not changed"; return 1; fi
   if [ -e "$dest" ]; then
     origin=CHG; rel="backup/${dest#"$SYS"/}"
     if ! { mkdir -p "$(dirname "$RUN/$rel")" && cp "$dest" "$RUN/$rel"; } 2>>"$LOG"; then
+      rm -f "$RUN/$rel" 2>/dev/null
       fail "could not back up $(show "$dest"); it was not changed"; return 1
     fi
     mode="$(mode_of "$dest")"; bmode="$mode"
@@ -420,8 +432,10 @@ replace_file() {
   after="$(sha256_of "$new")"
   tmp="$dest.migration-machine.$$"
   if as_root /bin/cp "$new" "$tmp" && as_root /bin/chmod "$mode" "$tmp" && as_root /bin/mv -f "$tmp" "$dest"; then
+    # The mode it was left with, so undo sees a chmod since as an edit too.
+    amode="$(mode_of "$dest")"; [ -n "$amode" ] || amode="-"
     # A change undo does not know about could not be undone, so it does not stay.
-    if ! { printf 'SYS\t%s\t%s\t%s\t%s\t%s\t%s\n' "$origin" "$dest" "$after" "$rel" "$bmode" "$step" >> "$RUN/journal.tsv"; } 2>>"$LOG"; then
+    if ! { printf 'SYS\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$origin" "$dest" "$after" "$rel" "$bmode" "$step" "$amode" >> "$RUN/journal.tsv"; } 2>>"$LOG"; then
       if unreplace "$dest" "$origin" "$RUN/$rel" "$bmode"; then
         fail "could not record the change to $(show "$dest") for undo (in $(tilde "$RUN")), so it was put back as it was"
       elif [ "$origin" = "NEW" ]; then
@@ -438,6 +452,8 @@ replace_file() {
     return 0
   fi
   as_root /bin/rm -f "$tmp" 2>/dev/null
+  # Nothing changed, so the backup just made is not needed.
+  [ "$origin" = "CHG" ] && rm -f "$RUN/$rel" 2>/dev/null
   fail "could not write $(show "$dest"); it was not changed"
   return 1
 }
@@ -719,11 +735,11 @@ say() { printf '  %-8s %s%s\n' "$1" "$2" "${3:+  $3}" | tee -a "$LOG"; }
 # run first. Asks for the password once for all of them (not when DRY).
 #
 # Everything is planned before anything changes. A file two runs changed is checked,
-# for the older run, against what undoing the newer one will leave (PLANNED), not
-# against what is there now.
+# for the older run, against what undoing the newer one will leave (PLANNED: its sha256
+# and mode, or - when it will be gone), not against what is there now.
 PLANNED=""
 TALLY=""
-planned() { D="$1" awk -F'\t' 'BEGIN { d = ENVIRON["D"] } $1 == d { v = $2; f = 1 } END { if (f) print v; else exit 1 }' <<EOF
+planned() { D="$1" awk -F'\t' 'BEGIN { d = ENVIRON["D"] } $1 == d { v = $2 "\t" $3; f = 1 } END { if (f) print v; else exit 1 }' <<EOF
 $PLANNED
 EOF
 }
@@ -738,21 +754,24 @@ save_current() {
 }
 
 undo_runs() {
-  local dry="$1" force="$2" r origin dest after rel bmode step cur bsha ops="" n=0 verb note run k now
+  local dry="$1" force="$2" r origin dest after rel bmode step amode cur cmode pmode edited bsha ops="" n=0 verb note run k now nmode
   local removed=0 restored=0 kept=0 same=0 failed=0
   shift 2
   for r in "$@"; do
     [ -f "$r/journal.tsv" ] || { fail "$(basename "$r") has no journal, so it cannot be undone"; tally "$r" FAILED; continue; }
     section "$([ "$dry" = 1 ] && echo 'Would undo' || echo 'Undoing') $(basename "$r") (admin steps)"
-    while IFS="$TAB" read -r origin dest after rel bmode step; do
+    while IFS="$TAB" read -r origin dest after rel bmode step amode; do
       [ -n "$dest" ] || continue
       if [ -f "$r/undo-files.done" ] && grep -qxF -- "$dest" "$r/undo-files.done"; then tally "$r" SAME; continue; fi
       if cur="$(planned "$dest")"; then
+        cmode="${cur#*"$TAB"}"; cur="${cur%%"$TAB"*}"
         [ "$cur" = "-" ] && cur=""
       else
         if [ -L "$dest" ]; then say "KEEP" "$(show "$dest")" "(is a link now; left alone)"; tally "$r" KEEP; continue; fi
-        cur=""; [ -e "$dest" ] && cur="$(sha256_of "$dest")"
+        cur=""; cmode=""
+        if [ -e "$dest" ]; then cur="$(sha256_of "$dest")"; cmode="$(mode_of "$dest")"; fi
       fi
+      [ -n "$cmode" ] || cmode="-"
       bsha=""
       if [ "$origin" = "CHG" ]; then
         if [ ! -f "$r/$rel" ]; then fail "the backup of $(show "$dest") is missing; it was not changed"; tally "$r" FAILED; continue; fi
@@ -761,21 +780,29 @@ undo_runs() {
       if { [ "$origin" = "NEW" ] && [ -z "$cur" ]; } || { [ "$origin" = "CHG" ] && [ "$cur" = "$bsha" ]; }; then
         tally "$r" SAME; [ "$dry" = 1 ] || printf '%s\n' "$dest" >> "$r/undo-files.done"; continue
       fi
-      note=""
-      if [ "$cur" != "$after" ]; then
+      note=""; edited=0
+      [ "$cur" != "$after" ] && edited=1
+      # A chmod since the step set it is an edit too (same bytes, other permissions).
+      [ "$amode" != "-" ] && [ "$cmode" != "-" ] && [ "$cmode" != "$amode" ] && edited=1
+      if [ "$edited" = 1 ]; then
         if [ "$force" != "1" ]; then
           say "KEEP" "$(show "$dest")" "(changed since $step set it; --force to put the old one back, the current one is saved first)"
           tally "$r" KEEP; continue
         fi
         note="(changed since; the current one is saved first)"
       fi
-      if [ "$origin" = "NEW" ]; then verb=REMOVE; else verb=RESTORE; fi
+      pmode="-"
+      if [ "$origin" = "NEW" ]; then
+        verb=REMOVE
+      else
+        verb=RESTORE; pmode="$bmode"; [ "$pmode" = "-" ] && pmode="$(mode_of "$r/$rel")"
+      fi
       [ "$dry" = 1 ] && { say "$verb" "$(show "$dest")" "$note"; tally "$r" "$verb"; }
-      ops="$ops$verb$TAB$r$TAB$dest$TAB$rel$TAB$bmode$TAB${cur:--}$TAB$after$NL"
-      PLANNED="$PLANNED$dest$TAB${bsha:--}$NL"
+      ops="$ops$verb$TAB$r$TAB$dest$TAB$rel$TAB$bmode$TAB${cur:--}$TAB$cmode$TAB$edited$NL"
+      PLANNED="$PLANNED$dest$TAB${bsha:--}$TAB${pmode:--}$NL"
       n=$((n + 1))
     done <<EOF
-$(awk -F'\t' '$1 == "SYS" { row[++k] = $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 } END { for (i = k; i >= 1; i--) print row[i] }' "$r/journal.tsv")
+$(awk -F'\t' '$1 == "SYS" { row[++k] = $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 "\t" ($8 == "" ? "-" : $8) } END { for (i = k; i >= 1; i--) print row[i] }' "$r/journal.tsv")
 EOF
   done
 
@@ -787,16 +814,18 @@ EOF
       fail "no password was given, so no system file was put back"
       TALLY="$TALLY$(printf '%s' "$ops" | awk -F'\t' 'NF { print $2 "\tFAILED" }')$NL"; ops=""
     fi
-    while IFS="$TAB" read -r verb run dest rel bmode cur after; do
+    while IFS="$TAB" read -r verb run dest rel bmode cur cmode edited; do
       [ -n "$dest" ] || continue
       # The plan for an older run assumed the newer runs' steps worked. If one did
-      # not (or the file changed meanwhile), this one is not safe to do either.
-      now=""; [ -e "$dest" ] && now="$(sha256_of "$dest")"
-      if [ -L "$dest" ] || [ "${now:--}" != "$cur" ]; then
+      # not (or the file or its permissions changed meanwhile), this one is not safe
+      # to do either.
+      now=""; nmode=""
+      if [ -e "$dest" ]; then now="$(sha256_of "$dest")"; nmode="$(mode_of "$dest")"; fi
+      if [ -L "$dest" ] || [ "${now:--}" != "$cur" ] || { [ "$cmode" != "-" ] && [ "${nmode:--}" != "$cmode" ]; }; then
         fail "$(show "$dest") is not as expected (it changed, or putting back a newer run's version failed); it was not changed"
         tally "$run" FAILED; continue
       fi
-      if [ "$cur" != "-" ] && [ "$cur" != "$after" ] && [ -e "$dest" ]; then
+      if [ "$edited" = 1 ] && [ -e "$dest" ]; then
         if ! save_current "$dest" "$run" 2>>"$LOG"; then
           fail "could not save the current $(show "$dest") first; it was not changed"; tally "$run" FAILED; continue
         fi

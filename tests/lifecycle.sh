@@ -2631,6 +2631,57 @@ check "A14 MacPorts is installed" exists "$SYS/opt/local/bin/port"
 check "A14 its selfupdate warning ends the run with exit 3" rc_is 3
 check "A14 and the summary lists it" out_has "to review: admin"
 
+# --- A15: a run whose only change failed does not stand in the way of undo -------
+sandbox a15; mkdir -p "$D/manifest"
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+run "" admin touchid-sudo
+chmod u-w "$SYS/etc"
+run "" admin hosts
+chmod u+w "$SYS/etc"
+check "A15 a hosts change that cannot be written fails (exit 1)" rc_is 1
+check "A15 and says so" out_has "could not write /etc/hosts"
+n=0; for d in "$S"/admin/admin-*; do [ -d "$d" ] && n=$((n+1)); done
+check "A15 the failed run leaves no run folder behind" test "$n" = 1
+run "" undo --dry-run
+check "A15 plain undo still picks the Touch ID run" out_has "REMOVE   /etc/pam.d/sudo_local"
+mkdir -p "$S/admin/admin-29991231-235959/backup"
+run "" undo --list
+check "A15 a leftover run with no journal is listed as nothing to undo" out_has "nothing to undo (no change was recorded)"
+run "" undo --dry-run
+check "A15 and plain undo passes over it" out_has "REMOVE   /etc/pam.d/sudo_local"
+check "A15 without failing (exit 0)" rc_is 0
+
+# --- A16: a chmod since an admin step set a file is an edit undo keeps ----------
+perm_of() { case "$(uname)" in Darwin|*BSD) stat -f %Lp "$1" ;; *) stat -c %a "$1" ;; esac; }
+sandbox a16
+run "" admin touchid-sudo
+check "A16 (sudo_local is made read-only)" test "$(perm_of "$SYS/etc/pam.d/sudo_local")" = 444
+chmod 600 "$SYS/etc/pam.d/sudo_local"
+run "" undo --dry-run
+check "A16 a file whose permissions changed since is kept" out_has "KEEP     /etc/pam.d/sudo_local"
+run "" undo --yes
+check "A16 undo leaves it alone (exit 3)" rc_is 3
+check "A16 with your permissions" test "$(perm_of "$SYS/etc/pam.d/sudo_local")" = 600
+run "" undo --yes --force "$(ls "$S/admin")"
+check "A16 --force removes it (exit 0)" rc_is 0
+check "A16 and it is gone" absent "$SYS/etc/pam.d/sudo_local"
+check "A16 after saving your version" exists "$S/admin/$(ls "$S/admin")/undo-overwritten/etc/pam.d/sudo_local"
+sandbox a16b; mkdir -p "$D/manifest"
+cp "$SYS/etc/hosts" "$SB/hosts.orig"
+check "A16 (/etc/hosts starts at 644)" test "$(perm_of "$SYS/etc/hosts")" = 644
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+run "" admin hosts
+chmod 600 "$SYS/etc/hosts"
+printf '10.0.0.6 two.internal\n' >> "$D/manifest/hosts.txt"
+run "" admin hosts
+run "" undo --yes --all
+check "A16 undoing two runs, a chmod between them is kept (exit 3)" rc_is 3
+check "A16 the newer run puts back the file with your permissions" test "$(perm_of "$SYS/etc/hosts")" = 600
+check "A16 and the older run leaves it alone" file_has "$SYS/etc/hosts" "one.internal"
+run "" undo --yes --force "$(ls "$S/admin" | sort | head -n 1)"
+check "A16 --force puts the original back" cmp -s "$SB/hosts.orig" "$SYS/etc/hosts"
+check "A16 with its permissions" test "$(perm_of "$SYS/etc/hosts")" = 644
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do

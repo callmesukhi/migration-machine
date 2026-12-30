@@ -21,14 +21,16 @@ All notable changes to this project are documented here. The format is based on
   `manifest/hosts.txt` (the macOS defaults are left out), a new optional `hosts`
   step adds them in a marked block, and `doctor` reports any still missing.
 - System files the admin steps change (`/etc/hosts`, `/etc/pam.d`) are backed
-  up first, and `migrate undo` puts them back. A file changed again since is
-  kept unless you pass `--force`. When several runs changed the same file and
-  your version cannot be saved first, undo leaves that file alone in every run.
+  up first, and `migrate undo` puts them back. A file changed again since (its
+  content or its permissions) is kept unless you pass `--force`. When several
+  runs changed the same file and your version cannot be saved first, undo
+  leaves that file alone in every run.
   A change that cannot be recorded for undo is put back at once, and plain
   `migrate undo` takes the newest run by time, whether a restore or an admin
   run. A warning from the admin steps (MacPorts unable to update its port list,
   for example) ends `provision` with exit 3, listed as "admin". A step whose
-  validation already passes has its admin steps left out of the batch.
+  validation already passes has its admin steps left out of the batch. An admin
+  run in which every change failed leaves nothing behind for undo to trip over.
 - Touch ID for sudo goes before the first rule in `/etc/pam.d/sudo_local` that
   decides, so lines you already have there, such as `pam_reattach`, keep
   working.
