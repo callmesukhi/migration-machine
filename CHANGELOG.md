@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
 ### Added
 - `migrate finish`: the steps only you can do on the new Mac, one at a time.
   Capture now records which apps had Full Disk Access, Accessibility, Screen
