@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- The one-line installer and the Homebrew formula install v0.4.0, so a fresh
+  install asks for your password once and can undo the system files it changes.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

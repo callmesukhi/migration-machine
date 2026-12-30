@@ -33,9 +33,9 @@ REPO="callmesukhi/migration-machine"
 # From v0.2.0 on, pin the release asset, which also holds the prebuilt transfer
 # helper (bin/mm-link), and copy its sha256 from the .sha256 file next to it:
 #   https://github.com/callmesukhi/migration-machine/releases/download/<tag>/migration-machine-<tag>.tar.gz
-PINNED_REF="v0.3.0"
+PINNED_REF="v0.4.0"
 PINNED_URL="https://github.com/$REPO/releases/download/$PINNED_REF/migration-machine-$PINNED_REF.tar.gz"
-PINNED_SHA256="4a9f557d8c58730a32e5b62c103dc3a4c547e178253f6c2751aec563e721976d"
+PINNED_SHA256="feabd1bcb52ee2d869aca8fcc6d29ba4bbcf3afe902b212111e1193419dab7df"
 
 REF="${MIGRATION_MACHINE_REF:-$PINNED_REF}"
 DEST="${MIGRATION_MACHINE_HOME:-$HOME/.migration-machine}"
