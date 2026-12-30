@@ -378,8 +378,8 @@
           <h3>The installer is pinned and verified.</h3>
           <p>The one-liner installs a specific release, not the moving <code>main</code> branch, and refuses anything whose sha256 doesn't match. A mismatch installs nothing.</p>
           <div class="sheet"><pre><span class="t-p">$</span> MIGRATION_MACHINE_SHA256=0000…0000 bash install.sh
-&gt;_ Downloading migration-machine (v0.4.0) into /tmp/mm-inst
-<span class="t-bad">error:</span> checksum mismatch for v0.4.0 (expected 0000…0000, got feabd1bc…b7df). Nothing was installed.</pre></div>
+&gt;_ Downloading migration-machine (v0.5.0) into /tmp/mm-inst
+<span class="t-bad">error:</span> checksum mismatch for v0.5.0 (expected 0000…0000, got 579a7368…21b7). Nothing was installed.</pre></div>
           <p class="cap">Real output with a wrong checksum supplied on purpose. Hashes shortened here.</p>
         </article>
         <article class="h-proof rv">
