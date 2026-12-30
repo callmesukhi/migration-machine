@@ -264,6 +264,30 @@ func TestScanICloudAndDropbox(t *testing.T) {
 	if it := itemAt(t, m, "Desktop"); it.Measured || it.Bytes != 0 {
 		t.Errorf("Desktop in iCloud was opened: %+v", it)
 	}
+
+	// A folder Dropbox syncs deeper in home is never opened either, even when the
+	// folder around it is moved by choice.
+	put(t, home, "Documents/Sync/big", 50000)
+	info = `{"personal": {"path": "` + filepath.Join(home, "Dropbox") + `"}, "business": {"path": "` + filepath.Join(home, "Documents/Sync") + `"}}`
+	if err := os.WriteFile(filepath.Join(home, ".dropbox/info.json"), []byte(info), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	choices := filepath.Join(t.TempDir(), "c.txt")
+	if err := os.WriteFile(choices, []byte("move\tDocuments\nskip\tDocuments/Sync/big\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = scanHome(t, home, func(o *scanOptions) { o.choices = choices })
+	docs := itemAt(t, m, "Documents")
+	p := partAt(docs, "Documents/Sync")
+	if p == nil || p.Label != Cloud || p.Rule != "dropbox-live" || p.Files != 0 {
+		t.Fatalf("nested Dropbox folder: %+v", p)
+	}
+	if docs.Files != 1 || docs.Size != 10 {
+		t.Errorf("the nested Dropbox folder was opened: %d files, %d bytes", docs.Files, docs.Size)
+	}
+	if out, _ := report(m); !strings.Contains(out, "~/Documents/Sync") {
+		t.Errorf("nested Dropbox folder not in the report:\n%s", out)
+	}
 }
 
 func TestScanParts(t *testing.T) {
@@ -381,6 +405,41 @@ func TestScanChoices(t *testing.T) {
 	}
 }
 
+// A choice covers everything inside its folder: the rules for parts do not apply
+// there, so nothing inside a moved folder is left to decide or made again.
+func TestScanChoiceCoversInside(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "code/app/package.json", 10)
+	put(t, home, "code/app/node_modules/x", 100)
+	put(t, home, "code/web/package.json", 10)
+	put(t, home, "code/web/node_modules/y", 100)
+	put(t, home, "Pictures/Old.photoslibrary/db", 100)
+	put(t, home, "Archive/proj/package.json", 10)
+	put(t, home, "Archive/proj/node_modules/z", 100)
+	choices := filepath.Join(t.TempDir(), "c.txt")
+	body := "move\tcode\nskip\tcode/web/node_modules\nmove\tPictures\nmove\tArchive/proj\n"
+	if err := os.WriteFile(choices, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := scanHome(t, home, func(o *scanOptions) { o.choices = choices })
+	code := itemAt(t, m, "code")
+	if p := partAt(code, "code/app/node_modules"); p != nil {
+		t.Errorf("a rule applied inside a moved folder: %+v", p)
+	}
+	if p := partAt(code, "code/web/node_modules"); p == nil || p.Rule != "choice" || p.Label != Leave {
+		t.Errorf("a choice inside a moved folder: %+v", p)
+	}
+	if p := partAt(itemAt(t, m, "Pictures"), "Pictures/Old.photoslibrary"); p != nil {
+		t.Errorf("a photo library inside a moved folder is still asked about: %+v", p)
+	}
+	if p := partAt(itemAt(t, m, "Archive"), "Archive/proj/node_modules"); p != nil {
+		t.Errorf("a rule applied inside a moved part: %+v", p)
+	}
+	if out, exit := report(m); exit != 0 {
+		t.Errorf("exit %d, report:\n%s", exit, out)
+	}
+}
+
 func TestReadChoicesRefusesBadLines(t *testing.T) {
 	dir := t.TempDir()
 	for _, line := range []string{"copy\tx", "move\t/etc/passwd", "move\t../x", "move\ta/../b", "move x", "move\t", "skip\t.", "move\ta//b", "move\ta/"} {
@@ -452,6 +511,15 @@ func TestScanUnreadableContainer(t *testing.T) {
 	}
 	if _, exit := report(m); exit != 3 {
 		t.Errorf("exit %d", exit)
+	}
+
+	choices := filepath.Join(t.TempDir(), "c.txt")
+	if err := os.WriteFile(choices, []byte("skip\tLibrary/Containers\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = scanHome(t, home, func(o *scanOptions) { o.choices = choices })
+	if _, exit := report(m); exit != 0 || m.ProblemsCopy != 0 || m.ProblemsTotal != 1 {
+		t.Errorf("skipping the unreadable container should settle it: exit %d, %d of %d, %+v", exit, m.ProblemsCopy, m.ProblemsTotal, m.Problems)
 	}
 }
 

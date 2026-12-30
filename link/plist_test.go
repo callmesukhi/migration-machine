@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,45 @@ func bplistOf(top int, objects ...[]byte) []byte {
 	binary.BigEndian.PutUint64(t[24:], uint64(table))
 	b.Write(t)
 	return b.Bytes()
+}
+
+// A small file that refers to one big string many times must not cost memory for
+// each reference: the string is decoded once.
+func TestPlistRepeatedReferencesAreShared(t *testing.T) {
+	const refs, size = 400, 256 << 10
+	var b bytes.Buffer
+	b.WriteString("bplist00")
+	offs := []uint32{uint32(b.Len())}
+	b.Write([]byte{0xAF, 0x11, byte(refs >> 8), byte(refs & 0xFF)}) // an array of refs values
+	b.Write(bytes.Repeat([]byte{0x01}, refs))                       // each one is object 1
+	offs = append(offs, uint32(b.Len()))
+	b.Write([]byte{0x5F, 0x12, 0, 0, 0, 0})
+	binary.BigEndian.PutUint32(b.Bytes()[b.Len()-4:], size)
+	b.Write(bytes.Repeat([]byte{'x'}, size))
+	table := b.Len()
+	for _, o := range offs {
+		b.Write(binary.BigEndian.AppendUint32(nil, o))
+	}
+	tr := make([]byte, 32)
+	tr[6], tr[7] = 4, 1
+	binary.BigEndian.PutUint64(tr[8:], uint64(len(offs)))
+	binary.BigEndian.PutUint64(tr[24:], uint64(table))
+	b.Write(tr)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	v, err := parsePlist(b.Bytes())
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, ok := v.([]any)
+	if !ok || len(list) != refs || list[refs-1] != strings.Repeat("x", size) {
+		t.Fatalf("decoded %T of %d", v, len(list))
+	}
+	if used := after.TotalAlloc - before.TotalAlloc; used > 8<<20 {
+		t.Errorf("decoding a %d-byte file allocated %d bytes", b.Len(), used)
+	}
 }
 
 func TestPlistHostileBinaries(t *testing.T) {

@@ -153,6 +153,8 @@ type scanner struct {
 	rootDev  uint64
 	parts    *partIndex
 	choiceAt map[string]string // choices for paths inside an item
+	dropbox  map[string]bool   // folders the Dropbox app syncs, anywhere in home
+	unitErrs []unitErr         // folders that could not be listed, recorded once labels are known
 	own      map[string]*rule  // migration-machine's own folders inside home
 	seenMu   sync.Mutex
 	seen     map[[2]uint64]bool
@@ -163,6 +165,12 @@ type scanner struct {
 	ncopy    int
 	files    atomic.Int64
 	bytes    atomic.Int64
+}
+
+// unitErr is a folder listUnits could not (fully) list.
+type unitErr struct {
+	rel string
+	err error
 }
 
 func buildMap(o scanOptions) (*Map, error) {
@@ -213,6 +221,11 @@ func buildMap(o scanOptions) (*Map, error) {
 	m.Items = s.listUnits("", home)
 	s.classify(m.Items)
 	s.applyChoices(m.Items, m.Choices)
+	// A folder that could not be listed counts as a problem only if it would be
+	// copied, which is known now that rules and choices are applied.
+	for _, u := range s.unitErrs {
+		s.problem(u.rel, u.err, labelAt(u.rel, m.Items, m.Choices))
+	}
 
 	stop := s.startProgress()
 	var wg sync.WaitGroup
@@ -248,18 +261,14 @@ func buildMap(o scanOptions) (*Map, error) {
 // children of a container folder are listed in its place.
 func (s *scanner) listUnits(rel, abs string) []*Item {
 	ents, err := readDir(abs)
+	if err != nil {
+		s.unitErrs = append(s.unitErrs, unitErr{rel, err})
+	}
 	if err != nil && len(ents) == 0 {
 		if rel == "" {
-			s.problem(rel, err, Move)
 			return nil
 		}
-		it := &Item{Path: rel, unreadable: true}
-		s.problem(rel, err, Move)
-		it.Problems++
-		return []*Item{it}
-	}
-	if err != nil {
-		s.problem(rel, err, Move)
+		return []*Item{{Path: rel, unreadable: true, Problems: 1}}
 	}
 	var out []*Item
 	for _, e := range ents {
@@ -292,7 +301,7 @@ func (s *scanner) abs(rel string) string {
 // its app still syncs, and links.
 func (s *scanner) classify(items []*Item) {
 	icloudDesk, icloudDocs := s.icloudFolders()
-	dropbox := s.dropboxFolders()
+	s.dropbox = s.dropboxFolders()
 	for _, it := range items {
 		r := s.ownRule(it.Path)
 		if r == nil {
@@ -326,9 +335,9 @@ func (s *scanner) classify(items []*Item) {
 		case (it.Path == "Desktop" && icloudDesk) || (it.Path == "Documents" && icloudDocs):
 			it.Suggested, it.Kind, it.Measured, it.Rule = Cloud, kindCloud, false, "icloud-desktop-documents"
 			it.Why = it.Path + " is in iCloud Drive (Desktop and Documents Folders is on): the new Mac downloads it"
-		case dropbox[it.Path]:
+		case s.inDropbox(it.Path):
 			it.Suggested, it.Measured, it.Rule = Cloud, false, "dropbox-live"
-			it.Why = "Dropbox keeps it in the cloud: the new Mac downloads it after you sign in"
+			it.Why = whyDropbox
 		}
 		it.Label = it.Suggested
 	}
@@ -450,7 +459,7 @@ func (s *scanner) icloudFolders() (desktop, documents bool) {
 	return desktop, documents
 }
 
-// dropboxFolders returns the home items the Dropbox app says it syncs.
+// dropboxFolders returns the folders in home the Dropbox app says it syncs.
 func (s *scanner) dropboxFolders() map[string]bool {
 	out := map[string]bool{}
 	f, err := os.Open(s.abs(".dropbox/info.json"))
@@ -465,11 +474,41 @@ func (s *scanner) dropboxFolders() map[string]bool {
 		return out
 	}
 	for _, a := range info {
-		if rel, ok := relInside(s.o.home, filepath.Clean(a.Path)); ok && !strings.Contains(rel, "/") {
+		if rel, ok := relInside(s.o.home, filepath.Clean(a.Path)); ok && rel != "" {
 			out[rel] = true
 		}
 	}
 	return out
+}
+
+// inDropbox reports whether rel is a folder Dropbox syncs, or inside one.
+func (s *scanner) inDropbox(rel string) bool {
+	for r := range s.dropbox {
+		if rel == r || strings.HasPrefix(rel, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+const whyDropbox = "Dropbox keeps it in the cloud: the new Mac downloads it after you sign in"
+
+// labelAt returns the label of the item at rel, or else of the closest choice at or
+// above rel, or else Move: for a folder that could not be listed, what is inside is
+// not known, so it may need copying.
+func labelAt(rel string, items []*Item, choices []Choice) Label {
+	for _, it := range items {
+		if it.Path == rel {
+			return it.Label
+		}
+	}
+	best, l := -1, Move
+	for _, c := range choices {
+		if !c.Missing && (rel == c.Path || strings.HasPrefix(rel, c.Path+"/")) && len(c.Path) > best {
+			best, l = len(c.Path), choiceLabel(c.Choice)
+		}
+	}
+	return l
 }
 
 // applyChoices sets each item's label from the user's closest choice above or at it,
@@ -616,12 +655,18 @@ func (s *scanner) walk(it *Item, abs, rel string, cur *Part, depth int) {
 			continue
 		}
 		dir := fi.IsDir()
+		if dir && s.dropbox[crel] {
+			// A folder Dropbox syncs is never opened, whatever the choices say.
+			it.part(crel, "dropbox-live", Cloud, kindCloud, whyDropbox, "")
+			continue
+		}
 		target := cur
 		if r := s.own[crel]; r != nil {
 			target = it.part(crel, r.ID, r.Label, r.Kind, r.Why, "")
 		} else if c, ok := s.choiceAt[crel]; ok {
 			target = it.part(crel, "choice", choiceLabel(c), kindOf(it, cur), "your choice", c)
-		} else if (cur == nil && it.partsAllowed()) || (cur != nil && cur.Rule == "choice" && cur.Label == Move) {
+		} else if cur == nil && it.Choice == "" && it.partsAllowed() {
+			// Inside a choice, the choice covers everything: rules do not apply.
 			if r := s.parts.find(crel, name, !dir, s.exists); r != nil {
 				target = it.part(crel, r.ID, r.Label, r.Kind, r.Why, "")
 			}
@@ -672,7 +717,7 @@ func (s *scanner) exists(rel string) bool {
 // the others are grouped by rule.
 func (it *Item) part(rel, ruleID string, l Label, kind, why, choice string) *Part {
 	key := ruleID
-	if l == Ask || ruleID == "choice" {
+	if l == Ask || l == Cloud || ruleID == "choice" {
 		key = ruleID + "\x00" + rel
 	}
 	it.mu.Lock()

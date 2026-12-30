@@ -132,7 +132,7 @@ func describeApp(p, parent string, casks map[string]string) App {
 		set("homebrew", Rebuild, "Homebrew installs it again (brew install --cask "+a.Cask+")")
 	case strings.HasPrefix(a.ID, "com.apple.Safari.WebApp"):
 		set("web-app", Move, "a web app you added from Safari: moved")
-	case strings.HasPrefix(a.ID, "com.apple."):
+	case a.ID == "com.apple.Safari" || inSystem(p):
 		set("apple", Leave, "comes with macOS")
 	case filepath.Base(parent) == "Setapp":
 		set("setapp", Rebuild, "install it again from Setapp")
@@ -144,6 +144,16 @@ func describeApp(p, parent string, casks map[string]string) App {
 		set("by-hand", Move, "installed by dragging it in: moved as it is")
 	}
 	return a
+}
+
+// systemRoots is where the apps that come with macOS live. In /Applications they are
+// links into it (Safari, the Utilities); an Apple app installed separately, such as
+// Xcode, is a folder of its own and is described like any other app.
+var systemRoots = []string{"/System/"}
+
+func inSystem(app string) bool {
+	t, err := filepath.EvalSymlinks(app)
+	return err == nil && hasAnyPrefix(t, systemRoots)
 }
 
 func hasAnyPrefix(s string, prefixes []string) bool {

@@ -13,7 +13,7 @@ Run it on the old Mac:
 1. Scan lists every file and folder at the top of your home folder. For a few big folders it lists what is inside instead, one entry each: `~/Library`, `~/Library/Application Support`, `~/Library/Containers`, `~/Library/Group Containers`, `~/Library/CloudStorage` and `~/.config`.
 2. Each entry gets a label from a built-in list of more than a hundred rules, for shells, editors, SDKs, coding agents, browsers, Apple apps, cloud folders and more.
 3. It adds up the size of everything it would copy, and looks inside for parts that need another label: a `node_modules` folder inside your code is made again, not copied.
-4. It lists your apps and where each one came from (the App Store, Homebrew, an installer, dragged in by hand).
+4. It lists your apps and where each one came from (the App Store, Homebrew, an installer, dragged in by hand). Only the apps that are part of macOS are left behind. An Apple app you installed yourself, like Xcode from Apple's developer site, is treated like any other app.
 5. It prints a report, and saves the whole map as JSON.
 
 Some things only you can decide, like an old OneDrive folder that no longer syncs. Scan asks about those and remembers what you said.
@@ -34,7 +34,7 @@ Cloud folders are recognised by what the cloud app itself says, not by their nam
 
 - a folder in `~/Library/CloudStorage` counts as in a cloud only while its app still syncs it (macOS puts a File Provider attribute on it). Without that attribute it is an old copy, and scan asks you about it;
 - Desktop and Documents count as in iCloud only when "Desktop and Documents Folders" is on;
-- a Dropbox folder counts only when the Dropbox app lists it.
+- a Dropbox folder counts only when the Dropbox app lists it, wherever it is in your home folder.
 
 Scan never walks into a cloud folder, so it never makes macOS download a file.
 
@@ -48,8 +48,9 @@ Scan never walks into a cloud folder, so it never makes macOS download a file.
 ./migrate scan                             # see the map with your choices
 ```
 
-- A choice covers everything inside the folder, unless you choose differently for something inside it.
+- A choice covers everything inside the folder, unless you choose differently for something inside it. Scan's rules do not apply inside a choice: `--move ~/code` copies the `node_modules` folders in it too. Your code is moved anyway, so record a choice only where you want to overrule scan.
 - A choice always beats a rule, so `--skip` works on anything, and `--move` works on caches too.
+- A folder in a cloud is never opened, whatever you choose.
 - `--move`, `--skip` and `--reset` only record the choice. They can be repeated in one command, and if any path is refused, none is recorded.
 - The path must be a file or folder inside your home folder (not the home folder itself), and must exist.
 - A choice for a path that no longer exists is shown with "(it no longer exists)", so you can forget it.

@@ -93,6 +93,10 @@ type bplist struct {
 	refSize  int
 	nodes    int
 	visiting map[uint64]bool
+	// Text and data are decoded once and shared: a file may refer to one big
+	// string many times, and decoding it again each time could use far more
+	// memory than the file's size.
+	leaves map[uint64]any
 }
 
 func parseBinaryPlist(b []byte) (any, error) {
@@ -112,7 +116,7 @@ func parseBinaryPlist(b []byte) (any, error) {
 		num > (end-tableAt)/uint64(offSize) {
 		return nil, plistErr("bad trailer")
 	}
-	p := &bplist{b: b, refSize: refSize, visiting: map[uint64]bool{}}
+	p := &bplist{b: b, refSize: refSize, visiting: map[uint64]bool{}, leaves: map[uint64]any{}}
 	p.offsets = make([]uint64, num)
 	for i := range p.offsets {
 		at := tableAt + uint64(i*offSize)
@@ -184,6 +188,9 @@ func (p *bplist) object(idx uint64, depth int) (any, error) {
 	if p.visiting[idx] {
 		return nil, plistErr("an object contains itself")
 	}
+	if v, ok := p.leaves[idx]; ok {
+		return v, nil
+	}
 	off := p.offsets[idx]
 	m, err := p.take(off, 1)
 	if err != nil {
@@ -252,17 +259,21 @@ func (p *bplist) object(idx uint64, depth int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		var leaf any
 		switch kind {
 		case 0x4:
-			return bytes.Clone(v), nil
+			leaf = bytes.Clone(v)
 		case 0x5:
-			return string(v), nil
+			leaf = string(v)
+		default:
+			u := make([]uint16, n)
+			for i := range u {
+				u[i] = binary.BigEndian.Uint16(v[2*i:])
+			}
+			leaf = string(utf16.Decode(u))
 		}
-		u := make([]uint16, n)
-		for i := range u {
-			u[i] = binary.BigEndian.Uint16(v[2*i:])
-		}
-		return string(utf16.Decode(u)), nil
+		p.leaves[idx] = leaf
+		return leaf, nil
 	case 0x8:
 		v, err := p.take(off+1, uint64(nib)+1)
 		if err != nil {

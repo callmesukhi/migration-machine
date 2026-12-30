@@ -100,6 +100,8 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 				undecided = append(undecided, reportEntry{path: p.Paths[0], bytes: p.Bytes, why: p.Why})
 			case p.Rule == "choice":
 				groups[p.Label] = append(groups[p.Label], reportEntry{path: p.Paths[0], bytes: p.Bytes, why: "your choice: " + p.Choice})
+			case p.Label == Cloud:
+				groups[Cloud] = append(groups[Cloud], reportEntry{path: p.Paths[0], why: p.Why})
 			default:
 				key := string(p.Label) + "\x00" + p.Rule
 				g := grouped[key]

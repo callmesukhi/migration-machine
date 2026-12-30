@@ -195,7 +195,18 @@ func TestFindApps(t *testing.T) {
 	plist("Renamed.app/Contents/Info.plist", "com.example.renamed")
 	plist("Ruby.app/Contents/Info.plist", "com.example.ruby")
 	plist("Docs.app/Contents/Info.plist", "com.apple.Safari.WebApp.1234")
-	plist("Notes.app/Contents/Info.plist", "com.apple.Notes")
+	sys := t.TempDir()
+	writeAt(t, sys, "Notes.app/Contents/Info.plist", []byte(`<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.apple.Notes</string></dict></plist>`))
+	link(t, filepath.Join(sys, "Notes.app"), apps, "Notes.app")
+	root, err := filepath.EvalSymlinks(sys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := systemRoots
+	systemRoots = []string{root + "/"}
+	t.Cleanup(func() { systemRoots = old })
+	plist("Xcode.app/Contents/Info.plist", "com.apple.dt.Xcode")
+	plist("Safari.app/Contents/Info.plist", "com.apple.Safari")
 	plist("Setapp/Tool.app/Contents/Info.plist", "com.example.tool")
 	plist("Adobe Photoshop 2025/Adobe Photoshop 2025.app/Contents/Info.plist", "com.adobe.Photoshop")
 	plist("Gmail.app/Contents/Info.plist", "com.google.Chrome.app.abcdef")
@@ -232,14 +243,14 @@ func TestFindApps(t *testing.T) {
 	for name, want := range map[string]string{
 		"Store": "app-store", "Phone": "iphone-app", "Brewed": "homebrew", "Renamed": "homebrew", "Ruby": "homebrew",
 		"Docs": "web-app", "Notes": "apple", "Tool": "setapp", "Adobe Photoshop 2025": "adobe", "Gmail": "web-app",
-		"Packaged": "installer", "Bare": "by-hand", "Binary": "by-hand",
+		"Packaged": "installer", "Bare": "by-hand", "Binary": "by-hand", "Xcode": "by-hand", "Safari": "apple",
 	} {
 		if got[name].Source != want {
 			t.Errorf("%s: source %q, want %q", name, got[name].Source, want)
 		}
 	}
-	if len(found) != 13 {
-		t.Errorf("found %d apps, want 13 (hidden folders and loose files are not apps)", len(found))
+	if len(found) != 15 {
+		t.Errorf("found %d apps, want 15 (hidden folders and loose files are not apps)", len(found))
 	}
 	if a := got["Brewed"]; a.Cask != "brewed" || a.Label != Rebuild || a.ID != "com.example.brewed" || a.Version != "1.2" {
 		t.Errorf("Brewed: %+v", a)
@@ -253,8 +264,11 @@ func TestFindApps(t *testing.T) {
 	if got["Docs"].Label != Move || got["Gmail"].Label != Rebuild || got["Notes"].Label != Leave {
 		t.Errorf("web app labels: %+v %+v", got["Docs"], got["Gmail"])
 	}
+	if a := got["Xcode"]; a.Label != Move || a.ID != "com.apple.dt.Xcode" {
+		t.Errorf("an Apple app installed separately does not come with macOS: %+v", a)
+	}
 	for _, n := range asked {
-		if n != "Packaged.app" && n != "Bare.app" && n != "Binary.app" {
+		if n != "Packaged.app" && n != "Bare.app" && n != "Binary.app" && n != "Xcode.app" {
 			t.Errorf("the installer database was asked about %s, which was already explained", n)
 		}
 	}
