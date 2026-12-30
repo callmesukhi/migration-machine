@@ -7,9 +7,15 @@
 #   migrate send      (OLD Mac) capture, verify, then send the data folder
 #
 # Usage:
-#   migrate receive [--no-bonjour] [--port N] [--wait 30m]
+#   migrate receive [--install] [--no-bonjour] [--port N] [--wait 30m]
 #   migrate send    [--to HOST:PORT] [--skip-capture] [--wait 2m]
 #
+#   --install         install apps and tools while the files arrive: the Command
+#                     Line Tools and Homebrew first (your password is asked once,
+#                     before anything arrives), then everything in the Brewfile,
+#                     which is sent first. Nothing asks for a password after
+#                     that; what needs one is left for migrate restore. Leave it
+#                     out if the old Mac used MacPorts instead of Homebrew.
 #   --to HOST:PORT    connect to this address instead of looking for the new Mac
 #                     (the new Mac prints it; use it when the Macs cannot see each
 #                     other, for example on a guest or office network)
@@ -191,11 +197,158 @@ send_main() {
   esac
 }
 
+# ----------------------------------------------------------------------------
+# receive --install: install apps and tools while the files arrive.
+#
+# A worker in the background does two things, in order:
+#   1. The Command Line Tools and Homebrew, when missing (admin.sh). Your password is
+#      asked once, before the old Mac is paired; after that admin.sh writes to its
+#      log instead of the terminal (receive needs it for the codes), and it forgets
+#      the password when it is done.
+#   2. brew bundle, once that is done and a Brewfile can be used: mm-link asks for
+#      it before the rest and hands it over as soon as it is proven to be the old
+#      Mac's (see docs/TRANSFER.md), or else the one in the data folder is used once
+#      that is checked. It runs without a terminal (mm-link detach), so nothing can
+#      ask for a password in the middle; what needs one is left for migrate restore.
+# Nothing the worker starts outlives receive: stopping receive stops it.
+# ----------------------------------------------------------------------------
+INSTALL_PID=""
+INSTALL_DIR=""
+INSTALL_STEPS=""
+ADMIN_LOG=""
+BREW_LOG=""
+WCHILD=""
+
+# install_worker: runs in the background. Writes $INSTALL_DIR/admin.rc when the admin
+# steps end, then $INSTALL_DIR/brew.rc: brew bundle's exit code, nobrew or nobrewfile.
+install_worker() {
+  local w="$INSTALL_DIR" rc=0 bf=""
+  trap 'if [ -n "$WCHILD" ]; then kill -TERM "$WCHILD" 2>/dev/null; wait "$WCHILD"; fi; exit 143' TERM
+  if [ -n "$INSTALL_STEPS" ]; then
+    # shellcheck disable=SC2086  # fixed step names
+    /bin/bash "$LIB_DIR/admin.sh" --quiet-after "$ADMIN_LOG" $INSTALL_STEPS &
+    WCHILD=$!; wait "$WCHILD"; rc=$?; WCHILD=""
+  fi
+  echo "$rc" > "$w/admin.rc"
+  while [ -z "$bf" ]; do
+    if [ -f "$w/early/manifest/Brewfile" ]; then
+      bf="$w/early/manifest/Brewfile"
+    elif [ "$(cat "$w/transfer" 2>/dev/null)" = checked ]; then
+      [ -f "$MIGRATION_DATA/manifest/Brewfile" ] || { echo nobrewfile > "$w/brew.rc"; exit 0; }
+      bf="$MIGRATION_DATA/manifest/Brewfile"
+    else
+      sleep 1
+    fi
+  done
+  brew_env
+  has_cmd brew || { echo nobrew > "$w/brew.rc"; exit 0; }
+  # Make sure sudo remembers no password while brew bundle runs.
+  /bin/bash "$LIB_DIR/admin.sh" --forget >/dev/null 2>&1
+  "$LINK_BIN" detach -- "$(command -v brew)" bundle install --file="$bf" > "$BREW_LOG" 2>&1 &
+  WCHILD=$!; wait "$WCHILD"; rc=$?; WCHILD=""
+  echo "$rc" > "$w/brew.rc"
+}
+
+# install_start TMP: start the worker. When admin steps are needed, wait until the
+# password is given (or refused) before the terminal is used for anything else.
+install_start() {
+  local logs a stamp
+  logs="$(state_dir)/logs"
+  ensure_private_state
+  { mkdir -p "$logs" && chmod 700 "$logs"; } || { fail "cannot create $(tilde "$logs")"; return 1; }
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  ADMIN_LOG="$logs/receive-$stamp-admin.log"
+  BREW_LOG="$logs/receive-$stamp-brew.log"
+  rm -f "$ADMIN_LOG" "$BREW_LOG"
+  INSTALL_DIR="$1/install"
+  mkdir -p "$INSTALL_DIR/early" || { fail "cannot create a temporary folder"; return 1; }
+  for a in command-line-tools homebrew; do
+    /bin/bash "$LIB_DIR/admin.sh" --check "$a" >/dev/null 2>&1 || INSTALL_STEPS="${INSTALL_STEPS:+$INSTALL_STEPS }$a"
+  done
+  [ -n "$INSTALL_STEPS" ] || log "The Command Line Tools and Homebrew are already installed, so no password is needed."
+  install_worker &
+  INSTALL_PID=$!
+  [ -n "$INSTALL_STEPS" ] || return 0
+  while [ ! -e "$ADMIN_LOG" ] && [ ! -e "$INSTALL_DIR/admin.rc" ] && kill -0 "$INSTALL_PID" 2>/dev/null; do
+    sleep 0.2
+  done
+  if [ -e "$ADMIN_LOG" ]; then
+    log ""
+    log "They install in the background now, while the files arrive (details: $(tilde "$ADMIN_LOG"))."
+  else
+    warn "the Command Line Tools and Homebrew were not installed (see above). The files are still received; migrate restore installs them later."
+  fi
+}
+
+# install_finish: show how the installs are getting on until they end, then report.
+install_finish() {
+  local a_rc b_rc bf total=0 n last="" tick=0 said=0 failed
+  while kill -0 "$INSTALL_PID" 2>/dev/null; do
+    if [ ! -e "$INSTALL_DIR/admin.rc" ]; then
+      [ "$said" -ge 1 ] || log "Waiting for the Command Line Tools and Homebrew to finish installing (details: $(tilde "$ADMIN_LOG"))..."
+      said=1
+    elif [ -e "$BREW_LOG" ]; then
+      if [ "$said" -lt 2 ]; then
+        bf="$INSTALL_DIR/early/manifest/Brewfile"
+        [ -f "$bf" ] || bf="$MIGRATION_DATA/manifest/Brewfile"
+        total="$(grep -cE '^(tap|brew|cask|mas|vscode|whalebrew) ' "$bf" 2>/dev/null)"
+        log "Installing what the Brewfile lists, ${total:-0} entries (details: $(tilde "$BREW_LOG"))..."
+        said=2
+      fi
+      tick=$((tick + 1))
+      if [ $((tick % 10)) -eq 0 ]; then
+        n="$(grep -cE '^(Using|Installing|Tapping|Upgrading) [^ ]+$' "$BREW_LOG")"
+        [ "$n" != "$last" ] && log "  $n of ${total:-0} handled so far"
+        last="$n"
+      fi
+    fi
+    sleep 0.5
+  done
+  wait "$INSTALL_PID" 2>/dev/null
+  INSTALL_PID=""
+  a_rc="$(cat "$INSTALL_DIR/admin.rc" 2>/dev/null)"
+  b_rc="$(cat "$INSTALL_DIR/brew.rc" 2>/dev/null)"
+  if [ -n "$INSTALL_STEPS" ] && [ -e "$ADMIN_LOG" ]; then
+    if [ "$a_rc" = 0 ]; then
+      log "The Command Line Tools and Homebrew are installed."
+    else
+      warn "not every admin step finished (details: $(tilde "$ADMIN_LOG")). migrate restore tries again."
+    fi
+  fi
+  case "$b_rc" in
+    0) log "Everything in the Brewfile is installed." ;;
+    nobrewfile) log "The data folder has no Brewfile, so there was nothing to install with Homebrew." ;;
+    nobrew) warn "Homebrew is not installed, so nothing from the Brewfile was installed. migrate restore installs it." ;;
+    "") warn "the installs did not finish. migrate restore installs what is missing." ;;
+    *)
+      failed="$(sed -n 's/^Installing \(.*\) has failed!$/\1/p' "$BREW_LOG" 2>/dev/null | head -n 6 | LC_ALL=C tr -cd '[:print:]\n' | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+      warn "brew bundle did not install everything${failed:+ (not installed: $failed)}. Anything that needs your password is left out on purpose. migrate restore installs the rest (details: $(tilde "$BREW_LOG"))." ;;
+  esac
+}
+
+# install_stop: on the way out, stop the worker and what it runs.
+install_stop() {
+  local i=0
+  [ -n "$INSTALL_PID" ] || return 0
+  if kill -0 "$INSTALL_PID" 2>/dev/null; then
+    kill -TERM "$INSTALL_PID" 2>/dev/null
+    while kill -0 "$INSTALL_PID" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    if kill -0 "$INSTALL_PID" 2>/dev/null; then
+      hint "An install that had already started finishes on its own first (an installer is not stopped half-way); your password is forgotten when it ends."
+    else
+      wait "$INSTALL_PID" 2>/dev/null
+    fi
+    hint "The background installs were stopped too. What they finished stays installed; migrate restore installs the rest."
+  fi
+  INSTALL_PID=""
+}
+
 receive_main() {
-  local port="" nobonjour=0 wait="" rc=0 tmp fp next
+  local port="" nobonjour=0 wait="" install=0 rc=0 tmp fp next n=0 total=3
   local args=()
   while [ $# -gt 0 ]; do
     case "$1" in
+      --install)    install=1 ;;
       --port)       need_value "$1" "${2:-}"; port="$2"; shift ;;
       --no-bonjour) nobonjour=1 ;;
       --wait)       need_value "$1" "${2:-}"; wait="$2"; shift ;;
@@ -219,10 +372,18 @@ receive_main() {
   fi
   find_link || exit "$EXIT_FAIL"
   install_traps
+  trap 'install_stop; cleanup_all' EXIT
   make_private_tmp tmp miglink || { fail "cannot create a temporary folder"; exit "$EXIT_FAIL"; }
 
-  section "Step 1 of 3: receive the data folder from the old Mac"
+  if [ "$install" = "1" ]; then
+    total=5; n=1
+    section "Step 1 of $total: start installing the Command Line Tools and Homebrew"
+    install_start "$tmp" || exit "$EXIT_FAIL"
+  fi
+  n=$((n + 1))
+  section "Step $n of $total: receive the data folder from the old Mac"
   args=(receive --dir "$MIGRATION_DATA" --name "$(mac_name)" --fingerprint-out "$tmp/fingerprint")
+  [ "$install" = "1" ] && args+=(--early "$INSTALL_DIR/early" --first manifest/Brewfile)
   [ -n "$port" ] && args+=(--port "$port")
   [ "$nobonjour" = "1" ] && args+=(--no-bonjour)
   [ -n "$wait" ] && args+=(--wait "$wait")
@@ -235,7 +396,8 @@ receive_main() {
 
   # The fingerprint came over the paired, encrypted connection, so this proves the
   # folder here is the one the old Mac checked, file for file.
-  section "Step 2 of 3: check what arrived"
+  n=$((n + 1))
+  section "Step $n of $total: check what arrived"
   rc=0
   MIGRATE_NO_NEXT=1 /bin/bash "$LIB_DIR/verify.sh" --fingerprint "$fp" || rc=$?
   if [ "$rc" -eq "$EXIT_FAIL" ] || [ "$rc" -eq "$EXIT_USAGE" ]; then
@@ -243,12 +405,21 @@ receive_main() {
     exit "$EXIT_FAIL"
   fi
   next="migrate $(data_flag)restore"
-  section "Step 3 of 3: preview the restore (nothing is changed yet)"
+  if [ "$install" = "1" ]; then
+    echo checked > "$INSTALL_DIR/transfer"
+    n=$((n + 1))
+    section "Step $n of $total: finish installing the apps and tools"
+    install_finish
+    n=$((n + 1))
+    section "Step $n of $total: preview the rest of the restore (this step changes nothing)"
+  else
+    section "Step 3 of 3: preview the restore (nothing is changed yet)"
+  fi
   MIGRATE_VERIFIED=1 /bin/bash "$LIB_DIR/restore.sh" --plan || true
   section "Next"
   log "The data folder is here and checked. Read the plan above, then run:"
   log "  $next"
-  [ "$rc" -eq "$EXIT_WARN" ] && exit "$EXIT_WARN"
+  if [ "$rc" -eq "$EXIT_WARN" ] || [ "$N_WARN" -gt 0 ]; then exit "$EXIT_WARN"; fi
   exit "$EXIT_OK"
 }
 

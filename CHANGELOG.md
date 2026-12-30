@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- `migrate receive --install`: installs while the files arrive. The new Mac
+  installs the Command Line Tools and Homebrew in the background (your password
+  is asked once, before the Macs pair), asks the old Mac for the Brewfile before
+  everything else, and runs `brew bundle` with it as soon as it is proven to be
+  the old Mac's, while the rest of the data folder is still arriving. `brew
+  bundle` runs only after the password is forgotten, and with no terminal, so
+  nothing it installs can ask for the password; a package that needs it is named
+  at the end and left for `migrate restore`. Stopping `receive` stops the
+  installs. It works with an older `migrate send`, since the new Mac picks the
+  order. Leave it out if the old Mac used MacPorts.
+- `mm-link detach -- COMMAND` runs a command on its own, with no terminal.
+- `lib/admin.sh --quiet-after FILE` sends the admin steps' output to FILE once
+  the password is given.
+
 ### Changed
 - The one-line installer and the Homebrew formula install v0.4.0, so a fresh
   install asks for your password once and can undo the system files it changes.

@@ -600,9 +600,14 @@ func TestReceiverRejectsDataThatDoesNotMatch(t *testing.T) {
 // fakeSender plays the old Mac against runReceive: it lists entries, sends whatever
 // is asked for (with the same timeouts as runSend) and waits for the result.
 func fakeSender(ca *channel, entries []entry, data map[string][]byte, fp string) <-chan error {
+	return fakeSenderHook(ca, entries, data, fp, nil)
+}
+
+// fakeSenderHook is fakeSender, calling before (when set) ahead of each file it sends.
+func fakeSenderHook(ca *channel, entries []entry, data map[string][]byte, fp string, before func(n needItem) error) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		done <- func() error {
+		err := func() error {
 			ca.idle = idleTimeout
 			if err := ca.sendJSON(msgList, listMsg{Entries: entries}); err != nil {
 				return err
@@ -628,6 +633,11 @@ func fakeSender(ca *channel, entries []entry, data map[string][]byte, fp string)
 			}
 			ca.idle = idleTimeout
 			for _, n := range need {
+				if before != nil {
+					if err := before(n); err != nil {
+						return err
+					}
+				}
 				if err := ca.sendJSON(msgFile, fileMsg{I: n.I, Off: n.Off}); err != nil {
 					return err
 				}
@@ -643,6 +653,11 @@ func fakeSender(ca *channel, entries []entry, data map[string][]byte, fp string)
 			}
 			return ca.expect(msgResult, nil)
 		}()
+		if err != nil {
+			// Let the receiver hear at once that this side gave up.
+			ca.conn.Close()
+		}
+		done <- err
 	}()
 	return done
 }
@@ -830,5 +845,140 @@ func TestHumanBytes(t *testing.T) {
 		if got := humanBytes(n); got != want {
 			t.Errorf("humanBytes(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+// earlyFolder lists a data folder with a Brewfile and a SHA256SUMS like capture
+// writes, listing brewSum for the Brewfile ("" lists its real SHA-256).
+func earlyFolder(brewSum string) ([]entry, map[string][]byte, string) {
+	files := map[string][]byte{
+		"manifest/Brewfile": []byte("brew \"jq\"\n"),
+		"payload/a":         []byte("first\n"),
+		"payload/b":         []byte("second\n"),
+	}
+	hexOf := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+	if brewSum == "" {
+		brewSum = hexOf(files["manifest/Brewfile"])
+	}
+	sums := []byte(brewSum + "  manifest/Brewfile\n" + hexOf(files["payload/a"]) + "  payload/a\n" + hexOf(files["payload/b"]) + "  payload/b\n")
+	fp := hexOf(sums)
+	data := map[string][]byte{sumsName: sums}
+	entries := []entry{{Path: "manifest", Type: "d", Mode: 0o700}, {Path: "payload", Type: "d", Mode: 0o700}}
+	for _, p := range []string{"manifest/Brewfile", "payload/a", "payload/b"} {
+		entries = append(entries, entry{Path: p, Type: "f", Mode: 0o600, Size: int64(len(files[p])), SHA256: hexOf(files[p])})
+		data[p] = files[p]
+	}
+	entries = append(entries, entry{Path: sumsName, Type: "f", Mode: 0o600, Size: int64(len(sums)), SHA256: fp})
+	return entries, data, fp
+}
+
+func earlyStage(t *testing.T) (*stage, string, string) {
+	t.Helper()
+	dst := filepath.Join(t.TempDir(), "migration-data")
+	st, err := openStage(dst)
+	must(t, err)
+	t.Cleanup(func() { unlock(incomingDir(dst)); unlock(dst) })
+	st.first = []string{"manifest/Brewfile"}
+	st.early = filepath.Join(t.TempDir(), "early")
+	return st, dst, filepath.Join(st.early, "manifest", "Brewfile")
+}
+
+// With --first, SHA256SUMS and the Brewfile are asked for before the rest, and the
+// Brewfile is handed over before anything else is sent.
+func TestEarlyFilesComeFirstAndAreHandedOverBeforeTheRest(t *testing.T) {
+	entries, data, fp := earlyFolder("")
+	st, dst, early := earlyStage(t)
+	var order []string
+	before := func(n needItem) error {
+		p := entries[n.I].Path
+		if len(order) == 2 {
+			// The new Mac handles each file before it reads the next one.
+			for i := 0; ; i++ {
+				if _, err := os.Stat(early); err == nil {
+					break
+				}
+				if i > 200 {
+					return fmt.Errorf("the Brewfile was not handed over before %s was sent", p)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		order = append(order, p)
+		return nil
+	}
+	ca, cb := channels(t)
+	var out bytes.Buffer
+	sent := fakeSenderHook(ca, entries, data, fp, before)
+	if _, err := runReceive(cb, st, newUI(strings.NewReader(""), &out)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{sumsName, "manifest/Brewfile", "payload/a", "payload/b"}; strings.Join(order, " ") != strings.Join(want, " ") {
+		t.Errorf("asked for %v, want %v", order, want)
+	}
+	got, err := os.ReadFile(early)
+	if err != nil || !bytes.Equal(got, data["manifest/Brewfile"]) {
+		t.Fatalf("the early Brewfile is %q (%v)", got, err)
+	}
+	if fi, _ := os.Stat(early); fi.Mode().Perm() != 0o600 {
+		t.Errorf("the early copy should be private (0600), is %o", fi.Mode().Perm())
+	}
+	if !strings.Contains(out.String(), "manifest/Brewfile is here and checked") {
+		t.Errorf("the hand-over is not reported:\n%s", out.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, "payload", "b")); err != nil || string(b) != "second\n" {
+		t.Errorf("the rest did not arrive: %q %v", b, err)
+	}
+}
+
+// A Brewfile that SHA256SUMS does not list with its SHA-256 is not the one the
+// fingerprint covers, so it is not handed over (verify would refuse it too).
+func TestEarlyFileNeedsSHA256SUMSToAgree(t *testing.T) {
+	entries, data, fp := earlyFolder(strings.Repeat("0", 64))
+	st, _, early := earlyStage(t)
+	ca, cb := channels(t)
+	var out bytes.Buffer
+	sent := fakeSender(ca, entries, data, fp)
+	if _, err := runReceive(cb, st, newUI(strings.NewReader(""), &out)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(early); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a Brewfile SHA256SUMS does not vouch for was handed over: %v", err)
+	}
+	if strings.Contains(out.String(), "is here and checked") {
+		t.Errorf("a hand-over was reported:\n%s", out.String())
+	}
+}
+
+// When an earlier run already brought SHA256SUMS and the Brewfile, they are handed
+// over at once, before any other file is sent.
+func TestEarlyFileFromAnEarlierRunIsHandedOverAtOnce(t *testing.T) {
+	entries, data, fp := earlyFolder("")
+	st, dst, early := earlyStage(t)
+	st.fp = fp
+	must(t, st.writeState())
+	for _, p := range []string{sumsName, "manifest/Brewfile"} {
+		full := filepath.Join(incomingDir(dst), "tree", filepath.FromSlash(p))
+		must(t, os.MkdirAll(filepath.Dir(full), 0o700))
+		must(t, os.WriteFile(full, data[p], 0o600))
+	}
+	ca, cb := channels(t)
+	before := func(n needItem) error {
+		if _, err := os.Stat(early); err != nil {
+			return fmt.Errorf("%s was sent before the Brewfile was handed over", entries[n.I].Path)
+		}
+		return nil
+	}
+	sent := fakeSenderHook(ca, entries, data, fp, before)
+	if _, err := runReceive(cb, st, newUI(strings.NewReader(""), io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
 	}
 }

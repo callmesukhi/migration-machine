@@ -397,15 +397,6 @@ import_domain() {
 # ----------------------------------------------------------------------------
 # PHASE: Homebrew + Brewfile
 # ----------------------------------------------------------------------------
-brew_env() {
-  # Tests set MIGRATE_BREW_PATHS="" so they can never reach a real Homebrew.
-  has_cmd brew && return 0
-  local b
-  for b in ${MIGRATE_BREW_PATHS-/opt/homebrew/bin/brew /usr/local/bin/brew}; do
-    [ -x "$b" ] && eval "$("$b" shellenv)"
-  done
-  return 0
-}
 
 phase_brew() {
   should_run brew || return 0

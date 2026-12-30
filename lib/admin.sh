@@ -21,6 +21,9 @@
 #   migrate admin --plan STEP...       # what would run as root; changes nothing, asks nothing
 #   migrate admin STEP...              # do them: one password, forgotten at the end
 #   migrate admin --macports-pkg URL macports   # the MacPorts installer to use (https)
+#   admin.sh --quiet-after FILE STEP...  # (for migrate receive --install) once the
+#                                        # password is given, write to FILE instead
+#                                        # of the terminal, which is then free again
 #
 # STEP is one of:
 #   command-line-tools   Apple's Command Line Tools (git, compilers)
@@ -312,6 +315,7 @@ status() {
 SESSION=0
 KA_PID=""
 KA_DIR=""
+QUIET_AFTER=""
 
 has_tty() {
   if [ -n "$SYS" ]; then [ "${MIGRATE_TEST_NO_TTY:-0}" != "1" ]; return; fi
@@ -357,6 +361,10 @@ session_begin() {
     return 1
   fi
   SESSION=1
+  if [ -n "$QUIET_AFTER" ]; then
+    # Creating the file tells the caller the password was given.
+    exec >>"$QUIET_AFTER" 2>&1 </dev/null
+  fi
   keepalive_start
   return 0
 }
@@ -910,6 +918,8 @@ main() {
       --plan)          mode=plan ;;
       --dry-run)       dry=1; [ "$mode" = undo ] || mode=plan ;;
       --macports-pkg)  shift; export CFG_MACPORTSPKGURL="${1:-}" ;;
+      --quiet-after)   shift; QUIET_AFTER="${1:-}"
+                       [ -n "$QUIET_AFTER" ] || { echo "--quiet-after needs a file" >&2; exit "$EXIT_USAGE"; } ;;
       --check)         mode=check ;;
       --status)        mode=status ;;
       --step)          mode=step ;;

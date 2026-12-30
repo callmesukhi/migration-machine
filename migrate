@@ -10,7 +10,8 @@
 #   capture      Export this Mac's config, keys and git work into the data
 #                directory.                                                 (OLD Mac)
 #   receive      Wait for the old Mac and receive its data folder over the
-#                network: no drive needed. Start this first.                (NEW Mac)
+#                network: no drive needed. Start this first. Add --install
+#                to install apps and tools while it arrives.                (NEW Mac)
 #   send         Capture, verify, and send the data folder to the new Mac.  (OLD Mac)
 #   verify       Check the data directory is complete and untampered.
 #   provision    Provision a fresh Mac from a manifest + data.              (NEW Mac)

@@ -173,6 +173,17 @@ cleanup_all() {
   done
 }
 
+# brew_env -> puts Homebrew on PATH when it is installed but not there yet (a fresh
+# install). Tests set MIGRATE_BREW_PATHS="" so they can never reach a real Homebrew.
+brew_env() {
+  has_cmd brew && return 0
+  local b
+  for b in ${MIGRATE_BREW_PATHS-/opt/homebrew/bin/brew /usr/local/bin/brew}; do
+    [ -x "$b" ] && eval "$("$b" shellenv)"
+  done
+  return 0
+}
+
 install_traps() {
   trap cleanup_all EXIT
   trap 'exit 130' INT

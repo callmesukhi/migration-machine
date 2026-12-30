@@ -37,9 +37,20 @@ const usage = `mm-link moves a migration-machine data folder to another Mac on t
 Usage:
   mm-link receive --dir DIR [--name NAME] [--port N] [--bind IP] [--no-bonjour]
                   [--wait 30m] [--reconnect 5m] [--port-file FILE] [--fingerprint-out FILE]
+                  [--early DIR --first PATH...]
   mm-link send    --dir DIR [--to HOST:PORT] [--fingerprint HEX] [--name NAME]
                   [--wait 2m] [--reconnect 5m]
+  mm-link detach  -- COMMAND [ARG...]
   mm-link version
+
+receive --first PATH (repeatable) asks for that file of the data folder (like
+manifest/Brewfile) before the rest, and --early DIR gets a copy of it as soon as
+it is proven to match the fingerprint, while the rest is still arriving.
+
+detach runs COMMAND away from this terminal, in a session of its own: it cannot
+read what you type or ask for a password, and Ctrl-C there does not reach it.
+INT, TERM and HUP sent to mm-link are passed on to it. It exits with COMMAND's
+exit code ("migrate receive --install" runs brew bundle this way).
 
 Exit codes: 0 done, 1 failed, 2 refused (nothing was done), 3 sent but not
 confirmed by the new Mac, 130 stopped with Ctrl-C.
@@ -72,6 +83,9 @@ func runCleanups() {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "detach" {
+		os.Exit(detach(os.Args[2:], os.Stderr))
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -195,6 +209,8 @@ type recvOpts struct {
 	port                             int
 	noBonjour                        bool
 	wait, reconnect                  time.Duration
+	early                            string
+	first                            []string
 }
 
 func cmdReceive(args []string, in io.Reader, out, errw io.Writer) error {
@@ -209,11 +225,31 @@ func cmdReceive(args []string, in io.Reader, out, errw io.Writer) error {
 	fs.DurationVar(&o.reconnect, "reconnect", 5*time.Minute, "how long to wait for a lost connection to come back")
 	fs.StringVar(&o.portFile, "port-file", "", "write the port here once listening")
 	fs.StringVar(&o.fpOut, "fingerprint-out", "", "write the received fingerprint here")
+	fs.StringVar(&o.early, "early", "", "copy the --first files here as soon as they are proven")
+	fs.Func("first", "ask for this file before the rest (repeatable)", func(p string) error {
+		o.first = append(o.first, p)
+		return nil
+	})
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if o.dir == "" {
 		return refusef("receive needs --dir")
+	}
+	if (o.early == "") != (len(o.first) == 0) {
+		return refusef("--early and --first go together")
+	}
+	for _, p := range o.first {
+		if checkPath(p) != nil || p == sumsName || !isTop(strings.SplitN(p, "/", 2)[0]) || !strings.Contains(p, "/") {
+			return refusef("--first needs a file inside the data folder, like manifest/Brewfile (not %q)", p)
+		}
+	}
+	if o.early != "" {
+		abs, err := filepath.Abs(o.early)
+		if err != nil {
+			return refusef("bad --early folder: %v", err)
+		}
+		o.early = abs
 	}
 	if o.port < 0 || o.port > 65535 {
 		return refusef("--port must be between 0 and 65535")
@@ -337,6 +373,7 @@ func doReceive(o recvOpts, u *ui, errw io.Writer) error {
 				conn.Close()
 				return err
 			}
+			st.first, st.early = o.first, o.early
 		} else {
 			u.say("The old Mac reconnected.")
 		}

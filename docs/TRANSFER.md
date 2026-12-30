@@ -10,7 +10,9 @@
 4. The data folder is sent, encrypted with that key. If the connection drops, it continues where it stopped.
 5. The new Mac checks every file against the old Mac's fingerprint, and only then moves the folder into place. It then runs `migrate verify` and `migrate restore --plan`, which changes nothing.
 
-There is no server, no account and no internet connection involved. The two Macs talk directly, and nothing runs as root.
+There is no server, no account and no internet connection involved. The two Macs talk directly, and the transfer runs nothing as root.
+
+With `migrate receive --install`, the new Mac also installs your apps and tools while the files arrive. See [Installing while the files arrive](#installing-while-the-files-arrive).
 
 ## The pieces
 
@@ -19,6 +21,7 @@ There is no server, no account and no internet connection involved. The two Macs
   - A release download ships it prebuilt for Apple silicon and Intel in `bin/mm-link`, with a provenance attestation (`gh attestation verify bin/mm-link -R callmesukhi/migration-machine`).
   - In a `git clone`, the first `send` or `receive` builds it into `bin/` with the Go toolchain on your Mac (Go 1.25 or newer). It is rebuilt only when the source changes: `bin/mm-link.src` records a hash of the source it was built from.
   - `MIGRATE_LINK_BIN=/path/to/mm-link` uses a helper you built yourself.
+  - `mm-link detach -- COMMAND` runs a command on its own, with no terminal: `receive --install` uses it for `brew bundle`.
 
 ## What is sent
 
@@ -36,6 +39,30 @@ Not sent: `logs/`, `backups/`, other files at the top of the data folder, `.DS_S
 - Before any file is sent, the new Mac also refuses two names its disk would store as one: an old Mac with a case-sensitive disk can hold both `Foo` and `foo`, a new Mac with the default disk cannot. This is checked again before the folder is put in place, so one file never silently replaces another.
 - Only when every file is there and checked is the folder renamed into place, in one step. Until then, `restore` sees no data folder at all.
 - An interrupted transfer leaves `<folder>.incoming/`. The next `receive` into the same folder keeps every file that is already complete and checked, asks only for the rest, and continues a half-sent file from where it stopped. Kept files still get the permissions and modification times the old Mac lists in that run.
+
+## Installing while the files arrive
+
+`migrate receive --install` does not wait for the whole folder before it installs anything. It runs five steps:
+
+1. **Start installing the Command Line Tools and Homebrew**, if they are missing. They need your password, so it is asked now, once, before the old Mac is paired (the codes need the terminal afterwards). They then install in the background and write to a log instead of the screen. When they finish, the password is forgotten (`sudo -k`), as with `migrate admin`.
+2. **Receive the data folder.** The new Mac asks for `SHA256SUMS` and `manifest/Brewfile` before everything else. As soon as the Brewfile is here and proven to be the old Mac's (see below), `brew bundle` starts with it, while the rest is still arriving.
+3. **Check what arrived**, as without `--install`.
+4. **Finish installing.** It shows how far `brew bundle` is, waits for it, and names anything that did not install.
+5. **Preview the rest of the restore**, which changes nothing.
+
+How the Brewfile is proven before the rest arrives: a file is used early only when it landed matching its SHA-256, `SHA256SUMS` landed matching the fingerprint the old Mac sent over the paired connection, and `SHA256SUMS` lists that same SHA-256 for the file. That is the same proof `verify` gives at the end, just for one file. The proven copy goes to a private folder of its own; the files in `<folder>.incoming/` are not touched, and the folder is still only put in place when everything is there and checked.
+
+The order is the new Mac's choice: it asks for files in the order it wants them, and the old Mac sends them in that order. So an older `send` works with it too. After an interrupted transfer, a Brewfile that already arrived is used at once.
+
+Your password is never in reach of the Brewfile:
+
+- `brew bundle` starts only after the admin steps ended, and sudo is told to forget the password once more just before it starts.
+- It runs with no terminal at all (`mm-link detach`), so nothing it starts can ask for a password. A package that needs one (some casks do) fails instead, is named at the end, and is left for `migrate restore`, which installs the rest in your terminal.
+- Stopping `receive` (Ctrl-C, or a failed transfer) stops `brew bundle` too. An installer the admin steps had already started finishes first, because an installer is not stopped half-way.
+
+The logs are kept in `~/.migration-machine-state/logs/` (`receive-...-admin.log` and `receive-...-brew.log`).
+
+`--install` is for Homebrew. If the old Mac used MacPorts, leave it out and let `migrate provision` install your ports.
 
 ## Pairing and encryption
 
@@ -92,5 +119,5 @@ While a transfer runs, both Macs are kept awake (`caffeinate`).
 | 0 | the new Mac received and checked everything | received, checked and previewed |
 | 1 | failed (no Mac found, codes did not match, the connection did not come back) | failed (same, or what arrived did not check out) |
 | 2 | refused (bad option, the folder is not a finished capture, or it changed) | refused (the folder already exists, not enough space) |
-| 3 | everything was sent but the new Mac's confirmation was lost, or capture warned | received and checked, but `verify` printed warnings to read |
+| 3 | everything was sent but the new Mac's confirmation was lost, or capture warned | received and checked, but `verify` printed warnings to read, or `--install` did not install everything |
 | 130 | stopped with Ctrl-C | stopped with Ctrl-C; what arrived is kept |
