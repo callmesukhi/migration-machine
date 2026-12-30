@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 - Your password, once. The steps that need admin rights (Command Line Tools,
   Homebrew or MacPorts and its ports, Touch ID for sudo, `/etc/hosts` entries)
