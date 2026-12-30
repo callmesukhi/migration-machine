@@ -27,7 +27,8 @@ All notable changes to this project are documented here. The format is based on
   A change that cannot be recorded for undo is put back at once, and plain
   `migrate undo` takes the newest run by time, whether a restore or an admin
   run. A warning from the admin steps (MacPorts unable to update its port list,
-  for example) ends `provision` with exit 3, listed as "admin".
+  for example) ends `provision` with exit 3, listed as "admin". A step whose
+  validation already passes has its admin steps left out of the batch.
 - Touch ID for sudo goes before the first rule in `/etc/pam.d/sudo_local` that
   decides, so lines you already have there, such as `pam_reattach`, keep
   working.

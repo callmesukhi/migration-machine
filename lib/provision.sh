@@ -238,7 +238,12 @@ admin_acts=""
 admin_req=""
 for ((j = 0; j < n; j++)); do
   if [ -n "$ONLY" ] && [ "$ONLY" != "${S_ID[$j]}" ]; then continue; fi
-  for a in $(/bin/bash "$ADMIN" --actions-for "${S_RUN[$j]}"); do
+  acts="$(/bin/bash "$ADMIN" --actions-for "${S_RUN[$j]}")"
+  [ -n "$acts" ] || continue
+  # A step whose validation already passes is skipped below ("Already set"), so
+  # its admin steps are not asked for or done either.
+  validate "${S_VAL[$j]}" && continue
+  for a in $acts; do
     admin_acts="$admin_acts $a"
     [ "${S_REQ[$j]}" = "1" ] && admin_req="$admin_req $a"
   done

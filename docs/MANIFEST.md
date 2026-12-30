@@ -87,7 +87,7 @@ Five shipped steps need admin rights: `xcode-clt`, `package-manager`, `packages`
 
 Before the first step, `provision`:
 
-1. Collects the admin steps of every step it is about to run (with `--only`, just that step's).
+1. Collects the admin steps of every step it is about to run (with `--only`, just that step's). A step whose `validation` already passes is skipped as "Already set", so its admin steps are left out too.
 2. Lists them with what each one will change, downloads the installer packages and checks their signatures. A package that fails the check is refused before you are asked for anything.
 3. Asks for your password once, runs them, and forgets the password again (`sudo -k`), even on failure or Ctrl-C. Every other step then runs without admin rights, and an admin step that worked shows as "Already set".
 

@@ -2492,6 +2492,11 @@ run "" provision -m "$D/custom.json" --ui cli --skip-verify
 check "A7 a step never asks for the password in the middle of a run" test "$(asked)" = 0
 check "A7 it says how to do it instead" out_has "To try again: migrate admin hosts"
 check "A7 and /etc/hosts is not changed" test "$before" = "$(snap "$SYS")"
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"touchid-sudo","title":"Touch ID","run":"steps/touchid-sudo.sh","validation":"true","required":false}]}' > "$D/valid.json"
+run "" provision -m "$D/valid.json" --ui cli --skip-verify
+check "A7 a step whose validation already passes asks for no password" test "$(asked)" = 0
+check "A7 and its admin step is not done" test "$before" = "$(snap "$SYS")"
+check "A7 it is reported as already set" out_has "Already set"
 XENV=(MARKER_DIR="$SB/markers" FAKE_SUDO_DENY=1)
 run "" provision -m "$D/prov.json" --ui cli --skip-verify
 check "A7 a refused password stops provision (exit 1)" rc_is 1
