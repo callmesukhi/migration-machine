@@ -392,6 +392,18 @@ run_dir() {
   RUN="$root/$name"
 }
 
+# unreplace DEST ORIGIN BACKUP MODE -> undo a replace_file right away: put BACKUP back
+# (ORIGIN CHG) or remove DEST (ORIGIN NEW). 0 when DEST is as it was.
+unreplace() {
+  local dest="$1" tmp="$1.migration-machine.$$"
+  if [ "$2" = "NEW" ]; then as_root /bin/rm -f "$dest"; [ ! -e "$dest" ]; return; fi
+  if as_root /bin/cp "$3" "$tmp" && as_root /bin/chmod "$4" "$tmp" && as_root /bin/mv -f "$tmp" "$dest"; then
+    [ "$(sha256_of "$dest" 2>/dev/null)" = "$(sha256_of "$3")" ]; return
+  fi
+  as_root /bin/rm -f "$tmp" 2>/dev/null
+  return 1
+}
+
 # replace_file DEST NEW DEFAULT-MODE STEP -> put NEW in place of DEST as root, in one
 # step (a copy next to it, then a rename), after backing DEST up. Never follows a link.
 replace_file() {
@@ -408,7 +420,17 @@ replace_file() {
   after="$(sha256_of "$new")"
   tmp="$dest.migration-machine.$$"
   if as_root /bin/cp "$new" "$tmp" && as_root /bin/chmod "$mode" "$tmp" && as_root /bin/mv -f "$tmp" "$dest"; then
-    printf 'SYS\t%s\t%s\t%s\t%s\t%s\t%s\n' "$origin" "$dest" "$after" "$rel" "$bmode" "$step" >> "$RUN/journal.tsv"
+    # A change undo does not know about could not be undone, so it does not stay.
+    if ! { printf 'SYS\t%s\t%s\t%s\t%s\t%s\t%s\n' "$origin" "$dest" "$after" "$rel" "$bmode" "$step" >> "$RUN/journal.tsv"; } 2>>"$LOG"; then
+      if unreplace "$dest" "$origin" "$RUN/$rel" "$bmode"; then
+        fail "could not record the change to $(show "$dest") for undo (in $(tilde "$RUN")), so it was put back as it was"
+      elif [ "$origin" = "NEW" ]; then
+        fail "could not record the change to $(show "$dest") for undo, nor remove it again; remove it with: sudo rm $(show "$dest")"
+      else
+        fail "could not record the change to $(show "$dest") for undo, nor put the old one back; it is in $(tilde "$RUN/$rel")"
+      fi
+      return 1
+    fi
     if [ "$(sha256_of "$dest" 2>/dev/null)" != "$after" ]; then
       fail "$(show "$dest") does not hold what was written; check it (the old one is in $(tilde "$RUN"))"; return 1
     fi

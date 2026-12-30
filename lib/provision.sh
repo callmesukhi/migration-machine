@@ -281,6 +281,9 @@ if [ -n "$admin_acts" ]; then
       err "required admin step not done:$left"
       exit 1
     fi
+    # Something in the batch failed or warned (an optional step, MacPorts' selfupdate):
+    # the run ends with exit 3 and lists it, even when every step then looks done.
+    [ "$admin_rc" -ne 0 ] && admin_warn=1
   fi
 fi
 # From here on no step starts a password prompt of its own: the batch above was

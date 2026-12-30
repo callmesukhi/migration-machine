@@ -2598,6 +2598,33 @@ check "A12 undo reports the failure (exit 1)" rc_is 1
 check "A12 it could not save your version first" out_has "could not save the current /etc/hosts first"
 check "A12 so the older run leaves the file alone too" out_has "/etc/hosts is not as expected"
 check "A12 your edit is still there" file_has "$SYS/etc/hosts" "mine.internal"
+sandbox a12b; mkdir -p "$D/manifest" "$S/restores/restore-20000101-000000"
+: > "$S/restores/restore-20000101-000000/journal.tsv"
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+run "" admin hosts
+run "" undo --dry-run
+check "A12 plain undo picks the newest run, an admin run after an older restore" out_has "Would remove 0 file(s) and restore 1"
+
+# --- A13: a change undo could not know about does not stay ----------------------
+sandbox a13; mkdir -p "$D/manifest"
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+before="$(snap "$SYS")"
+XENV=(FAKE_SUDO_LOCK_RUN="$S/admin")
+run "" admin hosts
+chmod -R u+w "$S/admin"
+check "A13 when the undo journal cannot be written, the step fails (exit 1)" rc_is 1
+check "A13 and says so" out_has "could not record the change to /etc/hosts for undo"
+check "A13 /etc/hosts is put back as it was" test "$before" = "$(snap "$SYS")"
+
+# --- A14: a warning in the admin batch reaches provision's result ----------------
+sandbox a14; mkdir -p "$D/manifest"
+printf '%s\n' "{\"name\":\"t\",\"config\":{\"packageManager\":\"port\",\"macportsPkgUrl\":\"$MPKG\"},\"steps\":[
+ {\"id\":\"package-manager\",\"title\":\"PM\",\"run\":\"steps/package-manager.sh\",\"validation\":\"/bin/bash \\\"\$MIGRATE_ROOT/steps/package-manager.sh\\\" --check\",\"required\":true}]}" > "$D/prov.json"
+XENV=(FAKE_PORT_SELFUPDATE_FAILS=1)
+run "" provision -m "$D/prov.json" --ui cli --skip-verify
+check "A14 MacPorts is installed" exists "$SYS/opt/local/bin/port"
+check "A14 its selfupdate warning ends the run with exit 3" rc_is 3
+check "A14 and the summary lists it" out_has "to review: admin"
 
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"

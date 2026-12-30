@@ -6,6 +6,8 @@
 # absolute path in it is inside $FAKE_SUDO_JAIL (the test's temp folder); then file
 # commands run as the calling user, and installers run a fake (root-NAME, next to
 # this file). Without FAKE_SUDO_STATE and FAKE_SUDO_JAIL it refuses everything.
+# FAKE_SUDO_LOCK_RUN=DIR: just before the first /bin/mv it runs, the newest admin-*
+# folder in DIR is made read-only (so the undo journal cannot be written).
 st="${FAKE_SUDO_STATE:-}"
 jail="${FAKE_SUDO_JAIL:-}"
 note() { echo "sudo $*" >> "${FAKE_LOG:-/dev/null}"; }
@@ -47,6 +49,11 @@ for a in "$@"; do
     /*) case "$a" in "$jail"/*) ;; *) note "REFUSED path outside the test folder: $a"; exit 97 ;; esac ;;
   esac
 done
+if [ "$cmd" = /bin/mv ] && [ -n "${FAKE_SUDO_LOCK_RUN:-}" ] && [ ! -f "$st/locked-run" ]; then
+  : > "$st/locked-run"
+  last=""; for d in "$FAKE_SUDO_LOCK_RUN"/admin-*; do [ -d "$d" ] && last="$d"; done
+  [ -n "$last" ] && chmod 500 "$last"
+fi
 case "$cmd" in
   /bin/cp|/bin/mv|/bin/chmod|/bin/rm|/bin/mkdir) exec "$cmd" "$@" ;;
   /usr/sbin/softwareupdate|/usr/sbin/installer) exec "$(dirname "$0")/root-$(basename "$cmd")" "$@" ;;

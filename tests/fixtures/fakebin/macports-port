@@ -7,7 +7,9 @@ mkdir -p "$(dirname "$db")"; touch "$db"
 echo "port $*" >> "${FAKE_LOG:-/dev/null}"
 case "$*" in
   "-q installed") awk '{ v = ($2 == "-" ? "" : $2); print "  " $1 " @1.0_0" v ($3 == "active" ? " (active)" : "") }' "$db" ;;
-  "-v selfupdate") echo "MacPorts base is already the latest version" ;;
+  "-v selfupdate")
+    if [ "${FAKE_PORT_SELFUPDATE_FAILS:-0}" = 1 ]; then echo "Error: could not reach rsync.macports.org" >&2; exit 1; fi
+    echo "MacPorts base is already the latest version" ;;
   "-N install "*)
     shift 2
     name="$1"; shift

@@ -86,14 +86,15 @@ is_admin() { case "$1" in admin-*) return 0 ;; esac; return 1; }
 # say TAG TEXT [NOTE]
 say() { printf '  %-8s %s%s\n' "$1" "$2" "${3:+  $3}" | tee -a "$LOG"; }
 
-# list_runs -> every restore and admin run, oldest first (by time, then name).
+# list_runs [-r] -> every restore and admin run, oldest first (by time, then name);
+# with -r, newest first.
 list_runs() {
   local d n
   for d in "$ROOT"/restore-* "$ADMIN_ROOT"/admin-*; do
     [ -d "$d" ] || continue
     n="$(basename "$d")"
     printf '%s\n' "$n" | grep -qE "$RUN_RE" && printf '%s\t%s\n' "${n#*-}" "$n"
-  done | LC_ALL=C sort | cut -f2
+  done | LC_ALL=C sort ${1:+"$1"} | cut -f2
 }
 
 is_undone() { [ -f "$(run_dir "$1")/undone" ]; }
@@ -504,7 +505,7 @@ main() {
       targets+=("$r")
       [ "$ALL" = "1" ] || break
     done <<EOF
-$(list_runs | LC_ALL=C sort -r)
+$(list_runs -r)
 EOF
   fi
 

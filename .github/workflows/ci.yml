@@ -47,7 +47,9 @@ jobs:
         run: |
           for m in example-homebrew example-macports; do
             rc=0
-            ./migrate --data "$RUNNER_TEMP/migration-data" provision -m "$m" --dry-run --ui cli 2>&1 | tee "$RUNNER_TEMP/$m.out" || rc=$?
+            # Not piped into tee: without pipefail, rc would be tee's.
+            ./migrate --data "$RUNNER_TEMP/migration-data" provision -m "$m" --dry-run --ui cli > "$RUNNER_TEMP/$m.out" 2>&1 || rc=$?
+            cat "$RUNNER_TEMP/$m.out"
             echo "$m: exit $rc"
             case "$m:$rc" in
               example-homebrew:0) ;;
