@@ -66,6 +66,7 @@ migrate wizard</pre></div>
     <p>Both Macs awake, on the same Wi-Fi or joined by a Thunderbolt or USB-C cable. No drive, no cloud folder, no account. First do the two old-Mac steps below (Full Disk Access, then <code>audit</code>). Then, on the <b>new</b> Mac:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate receive">copy</button></div>
 <pre>./migrate receive      # waits for the old Mac and prints its address</pre></div>
+    <p>Using Homebrew? Run <code>./migrate receive --install</code> instead. It also installs the Command Line Tools, Homebrew and everything in your Brewfile while the files arrive. Your password is asked once, before the Macs pair, and the Brewfile is sent first. Leave it out if the old Mac used MacPorts.</p>
     <p>On the <b>old</b> Mac. It captures (set the secrets passphrase when asked), checks the capture, and finds the new Mac:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate send">copy</button></div>
 <pre>./migrate send         # or: ./migrate send --to 192.168.1.20:51234</pre></div>
@@ -147,6 +148,7 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
       <tr><th>Command</th><th>What it does</th></tr>
       <tr><td><code>migrate audit</code></td><td>Find what exists only on this Mac: unpushed git work, secret-looking files, hand-installed apps. Read-only (OLD Mac).</td></tr>
       <tr><td><code>migrate receive [--no-bonjour]</code></td><td>Wait for the old Mac, receive its data folder, check it, and preview the restore (NEW Mac, start it first).</td></tr>
+      <tr><td><code>migrate receive --install</code></td><td>The same, and install the Command Line Tools, Homebrew and your Brewfile while the files arrive. One password, asked before pairing.</td></tr>
       <tr><td><code>migrate send [--to HOST:PORT]</code></td><td>Capture, verify, and send the data folder to the new Mac over the local network (OLD Mac).</td></tr>
       <tr><td><code>migrate capture</code></td><td>Export this Mac's config into the data folder (run on the OLD Mac). Prints a fingerprint of the result.</td></tr>
       <tr><td><code>migrate verify [--secrets] [--fingerprint ID]</code></td><td>Check the data folder is complete and unchanged, and optionally that it is the capture you noted. <code>--secrets</code> also opens the bundle with your passphrase.</td></tr>

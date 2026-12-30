@@ -16,6 +16,8 @@ Use this when both Macs are awake and on the same Wi-Fi, or joined by a Thunderb
    ```
 
    It says `Waiting for the old Mac`, and prints the address to use if the old Mac cannot find it.
+
+   Using Homebrew? Run `./migrate receive --install` instead. It also installs the Command Line Tools, Homebrew and everything in the Brewfile while the files arrive. It asks your password once, now, before pairing; nothing asks for it after that. Leave `--install` out if the old Mac used MacPorts.
 3. On the **old** Mac, send:
 
    ```bash
@@ -24,7 +26,7 @@ Use this when both Macs are awake and on the same Wi-Fi, or joined by a Thunderb
 
    This runs the capture (set the secrets passphrase when asked, section 1 step 4), checks it, then looks for the new Mac. If more than one Mac is waiting, it asks which one.
 4. Pair. Each Mac shows `On the new Mac, type this code:  123 456` (or `old Mac`). Type the code from the other screen into each Mac. If the codes do not match after three tries, nothing is sent: stop both and start again. A mismatch you did not cause means some other device answered.
-5. The data folder moves, encrypted. The new Mac checks every file against the old Mac's fingerprint, then runs `verify` and shows `restore --plan`. Nothing on the new Mac changes yet.
+5. The data folder moves, encrypted. The new Mac checks every file against the old Mac's fingerprint, then runs `verify` and shows `restore --plan`. Nothing on the new Mac changes yet, apart from what `--install` installed: it waits for those installs to finish and names anything that did not install, which `restore` installs later.
 6. Continue with section 2, step 3. The data is in `~/migration-data`, the default, so you can leave out `--data`.
 
 If the connection drops (a lid closed, Wi-Fi changed), both Macs wait up to 5 minutes and continue where they stopped. If that is not enough, run `migrate receive` and `migrate send` again: what already arrived is kept and is not sent twice. While a transfer runs, neither Mac goes to sleep.

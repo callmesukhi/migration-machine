@@ -1829,6 +1829,59 @@ else
   check "X3 and says why" out_has "already exists"
   check "X3 and leaves it alone" file_has "$D/keep" keep
 
+  # --- X8: receive --install: the tools first, the Brewfile while files arrive ----
+  # install_side [VAR=VALUE...]: the new Mac runs receive --install against its own
+  # fake system folder, with the admin tests' fake sudo.
+  install_side() {
+    XENV=(MIGRATE_TEST_SYSTEM_ROOT="$SYS" MIGRATE_TEST_SUDO="$FAKEBIN/sudo" FAKE_SUDO_STATE="$SB/sudo" FAKE_SUDO_JAIL="$SB" "$@")
+    side new-plain; XENV=()
+    printf '#!%s\nexec %q "$@" --install\n' "$BASH" "$SB/new-plain.sh" > "$SB/new.sh"
+    chmod +x "$SB/new.sh"
+  }
+  check "X8 the old Mac's data folder has a Brewfile" exists "$OD/manifest/Brewfile"
+  # This new Mac has neither the Command Line Tools nor Homebrew yet.
+  sandbox l8new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"; install_side
+  pair right send --skip-capture
+  NFL="$NEWSB/fake.log"
+  check "X8 neither Mac hung" test "$PRC" = 0
+  check "X8 receive --install finishes (exit 0)" test "$NRC" = 0
+  check "X8 the password is asked once" test "$(grep -c ASKED "$NFL")" = 1
+  check "X8 before the old Mac is paired" bash -c 'printf "%s\n" "$1" | awk "/^Password for/ { p = NR } /type this code/ && !c { c = NR } END { exit !(p && c && p < c) }"' _ "$NOUT"
+  check "X8 the Command Line Tools and Homebrew are installed" \
+    bash -c '[ -d "$1/Library/Developer/CommandLineTools" ] && [ -x "$1/opt/homebrew/bin/brew" ]' _ "$NEWSB/sys"
+  check "X8 the Brewfile is handed over as soon as it is checked" has "$NOUT" "manifest/Brewfile is here and checked"
+  check "X8 and installed from that early copy" grep -q 'brew bundle install --file=.*/install/early/manifest/Brewfile' "$NFL"
+  check "X8 after the admin steps, once sudo forgot the password" \
+    bash -c 'awk "/^brew-installer/ { a = NR } /^brew bundle install/ { b = NR } /^brew bundle: sudo forgotten/ { f = NR } /^brew bundle: sudo remembered/ { r = NR } END { exit !(a && b && a < b && f && !r) }" "$1"' _ "$NFL"
+  check "X8 it reports the result" has "$NOUT" "Everything in the Brewfile is installed"
+  check "X8 in five steps" has "$NOUT" "Step 5 of 5: preview the rest of the restore"
+  check "X8 the data folder still arrives whole" bash -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$(tree_of "$OD")" "$(tree_of "$ND")"
+  check "X8 the install logs are kept" bash -c 'grep -q "Using jq" "$1"/logs/receive-*-brew.log' _ "$NEWSB/state"
+  check "X8 sudo remembers nothing afterwards" absent "$NEWSB/sudo/cached"
+
+  # --- X9: tools already there, so no password; a package that fails is named -----
+  sandbox l9new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"
+  mkdir -p "$SYS/Library/Developer/CommandLineTools" "$SYS/opt/homebrew/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$SYS/opt/homebrew/bin/brew"; chmod 755 "$SYS/opt/homebrew/bin/brew"
+  install_side FAKE_BREW_INSTALL_FAIL=1
+  pair right send --skip-capture
+  check "X9 neither Mac hung" test "$PRC" = 0
+  check "X9 with the tools already installed, no password is asked" test "$(grep -c ASKED "$NEWSB/fake.log")" = 0
+  check "X9 and it says so" has "$NOUT" "no password is needed"
+  check "X9 a package that did not install means exit 3" test "$NRC" = 3
+  check "X9 it is named" has "$NOUT" "not installed: jq"
+  check "X9 with what to run next" has "$NOUT" "migrate restore installs the rest"
+  check "X9 the data folder still arrives" exists "$ND/manifest/Brewfile"
+
+  # --- X10: a refused password does not stop the transfer --------------------------
+  sandbox l10new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"; install_side FAKE_SUDO_DENY=1
+  pair right send --skip-capture
+  check "X10 neither Mac hung" test "$PRC" = 0
+  check "X10 the files still arrive" bash -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$(tree_of "$OD")" "$(tree_of "$ND")"
+  check "X10 with a warning (exit 3)" test "$NRC" = 3
+  check "X10 that says the tools were not installed" has "$NOUT" "were not installed"
+  check "X10 and nothing ran as root" bash -c '! grep -q "^sudo RUN" "$1"' _ "$NEWSB/fake.log"
+
   # --- X4/X5: an unfinished capture is not sent; a changed helper is rebuilt -----
   touch "$OD/.capture-in-progress"
   lrun "$OLDSB/old.sh" send --skip-capture --to 127.0.0.1:9

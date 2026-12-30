@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -314,6 +315,12 @@ type stage struct {
 	fp       string
 	verified map[string]string    // path -> sha256 of files checked by this process
 	prefix   map[string]hash.Hash // path -> hash of the part already here, for parts being continued
+
+	// --first and --early: files asked for before the rest, and the folder each is
+	// copied to as soon as it is proven (see publishEarly).
+	first     []string
+	early     string
+	published map[string]bool
 }
 
 type stageState struct {
@@ -350,7 +357,7 @@ func openStage(target string) (*stage, error) {
 	if err != nil {
 		return nil, refusef("cannot open %s: %v", dir, err)
 	}
-	s := &stage{target: target, dir: dir, root: root, verified: map[string]string{}, prefix: map[string]hash.Hash{}}
+	s := &stage{target: target, dir: dir, root: root, verified: map[string]string{}, prefix: map[string]hash.Hash{}, published: map[string]bool{}}
 	for _, d := range []string{"tree", "parts"} {
 		if err := root.MkdirAll(d, 0o700); err != nil {
 			return nil, refusef("cannot prepare %s: %v", dir, err)
@@ -589,6 +596,163 @@ func (s *stage) hashPart(pn string, n int64) (hash.Hash, error) {
 	}
 	defer f.Close()
 	return hashPrefix(f, n)
+}
+
+// ----------------------------------------------------------------------------
+// Files needed early (migrate receive --install).
+//
+// The old Mac sends files in the order the new Mac asks for them, so the new Mac can
+// ask for SHA256SUMS and the --first files before the rest without the old Mac
+// knowing. Each --first file is copied to the --early folder once it is proven to
+// be the old Mac's: it arrived matching its listed SHA-256, SHA256SUMS arrived
+// matching the fingerprint, and SHA256SUMS lists the file with that same SHA-256.
+// That is the check verify makes once everything is here, done for one file.
+
+func (s *stage) isFirst(p string) bool {
+	for _, f := range s.first {
+		if f == p {
+			return true
+		}
+	}
+	return false
+}
+
+// order puts SHA256SUMS first, then the --first files in the order given, then the
+// rest as listed.
+func (s *stage) order(entries []entry, need []needItem) []needItem {
+	if s.early == "" {
+		return need
+	}
+	rank := map[string]int{sumsName: 0}
+	for i, p := range s.first {
+		if _, ok := rank[p]; !ok {
+			rank[p] = i + 1
+		}
+	}
+	sort.SliceStable(need, func(a, b int) bool {
+		ra, oka := rank[entries[need[a].I].Path]
+		rb, okb := rank[entries[need[b].I].Path]
+		if oka != okb {
+			return oka
+		}
+		return oka && ra < rb
+	})
+	return need
+}
+
+// publishEarly copies the --first files that are proven, and not copied yet, to the
+// early folder. It returns the paths it copied.
+func (s *stage) publishEarly(entries []entry) ([]string, error) {
+	if s.early == "" || s.verified[sumsName] == "" || s.verified[sumsName] != s.fp {
+		return nil, nil
+	}
+	want := map[string]string{}
+	for _, e := range entries {
+		if e.Type == "f" && s.isFirst(e.Path) && !s.published[e.Path] && s.verified[e.Path] == e.SHA256 {
+			want[e.Path] = e.SHA256
+		}
+	}
+	if len(want) == 0 {
+		return nil, nil
+	}
+	listed, err := s.sumsLines(want)
+	if err != nil {
+		return nil, err
+	}
+	var done []string
+	for _, p := range s.first {
+		sum, ok := want[p]
+		if !ok || listed[p] != sum {
+			continue
+		}
+		if err := s.copyEarly(p, sum); err != nil {
+			return done, err
+		}
+		s.published[p] = true
+		done = append(done, p)
+	}
+	return done, nil
+}
+
+// sumsLines reads the SHA-256 that SHA256SUMS lists for each path in want. A path
+// listed twice with different sums gets "", so it is never used early.
+func (s *stage) sumsLines(want map[string]string) (map[string]string, error) {
+	f, err := s.root.Open(treePath(sumsName))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	got := map[string]string{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		if len(line) < 67 || line[64:66] != "  " || !isHex64(line[:64]) {
+			continue
+		}
+		p := line[66:]
+		if _, ok := want[p]; !ok {
+			continue
+		}
+		if prev, dup := got[p]; dup && prev != line[:64] {
+			got[p] = ""
+			continue
+		}
+		got[p] = line[:64]
+	}
+	return got, sc.Err()
+}
+
+// copyEarly copies tree/P to the early folder, checking its SHA-256 again on the way,
+// and renames it into place only when it is whole.
+func (s *stage) copyEarly(p, sum string) error {
+	src, err := s.root.Open(treePath(p))
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if err := os.MkdirAll(s.early, 0o700); err != nil {
+		return err
+	}
+	dst, err := os.OpenRoot(s.early)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	if err := dst.MkdirAll(path.Dir(p), 0o700); err != nil {
+		return err
+	}
+	tmp := path.Join(path.Dir(p), ".early-"+path.Base(p))
+	out, err := dst.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, h), src)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && hex.EncodeToString(h.Sum(nil)) != sum {
+		err = fmt.Errorf("it changed while it was copied")
+	}
+	if err != nil {
+		_ = dst.Remove(tmp)
+		return err
+	}
+	return dst.Rename(tmp, p)
+}
+
+// handOver publishes what it can, and says so. A failure only costs the head start:
+// the shell then uses the file from the data folder once everything is checked.
+func (s *stage) handOver(entries []entry, u *ui) {
+	done, err := s.publishEarly(entries)
+	for _, p := range done {
+		u.say("%s is here and checked, so it can be used while the rest arrives.", p)
+	}
+	if err != nil {
+		u.say("WARN: could not hand over the files needed early (%v); they are used once everything has arrived.", err)
+		s.early = ""
+	}
 }
 
 // receiveFile writes one file's data into its part, checks its SHA-256 and moves it
@@ -962,6 +1126,9 @@ func runReceive(ch *channel, s *stage, u *ui) (*resultMsg, error) {
 	if err != nil {
 		return nil, fatalf("could not prepare %s: %v", s.dir, err)
 	}
+	need = s.order(entries, need)
+	// After a stop, the files needed early may already be here.
+	s.handOver(entries, u)
 	if free, ok := freeBytes(s.dir); ok && bytes+freeMargin > free {
 		return nil, refusef("this Mac needs %s free for the data folder but has %s; free some space and run it again", humanBytes(bytes+freeMargin), humanBytes(free))
 	}
@@ -1006,6 +1173,9 @@ func runReceive(ch *channel, s *stage, u *ui) (*resultMsg, error) {
 				return nil, err
 			}
 			delete(pending, fm.I)
+			if p := entries[fm.I].Path; s.early != "" && (p == sumsName || s.isFirst(p)) {
+				s.handOver(entries, u)
+			}
 		case msgDone:
 			if len(pending) != 0 {
 				return nil, fatalf("the old Mac stopped before sending everything")

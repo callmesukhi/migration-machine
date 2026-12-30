@@ -33,7 +33,15 @@ case "$1" in
         fi
         exit "${FAKE_BREW_CHECK_RC:-0}" ;;
       install)
-        if [ -n "${FAKE_BREW_INSTALL_FAIL:-}" ]; then echo "Error: jq failed to install" >&2; exit 1; fi
+        # With the admin tests' fake sudo: was a password remembered while this ran?
+        if [ -n "${FAKE_SUDO_STATE:-}" ]; then
+          if [ -f "$FAKE_SUDO_STATE/cached" ]; then echo "brew bundle: sudo remembered" >> "$log"
+          else echo "brew bundle: sudo forgotten" >> "$log"; fi
+        fi
+        if [ -n "${FAKE_BREW_INSTALL_FAIL:-}" ]; then
+          echo "Installing jq has failed!"
+          echo "Error: jq failed to install" >&2; exit 1
+        fi
         echo "Using jq"
         ;;
     esac

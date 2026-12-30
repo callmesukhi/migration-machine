@@ -52,7 +52,7 @@ What is tested, on every push and pull request, on Linux and on real macOS (Appl
 
 - `tests/run.sh`: the engine's control flow (manifest parsing, validation skip/confirm, dry-run, `--only`, optional vs. required failure, abort), the manifest safety checks (step scripts can't escape the install folder, bad config keys are rejected, manifests from outside the install or data folder need `--trust`), the installer's checksum verification, and that the `osascript` JSON parser used on a bare Mac gives the same result as the `python3` one.
 - `link/` (`go test -race ./...`): the transfer helper behind `migrate send` and `receive`. Pairing codes, a middleman relaying the pairing, tampered and replayed records, a dropped connection resuming where it stopped, a file changed mid-send, and the receiver refusing anything that does not match the capture.
-- `tests/lifecycle.sh`: the whole data path in throwaway home folders. Capture, restore, `verify`, `audit`, `doctor` and `undo`, including the failure cases (Homebrew dropping a flag, a wrong passphrase, a tampered or half-synced data folder, Ctrl-C at the passphrase prompt, a file edited after restore, and two "Macs" sending a capture to each other over localhost, with right and wrong codes). On macOS it uses the real `hdiutil` to encrypt, mount and open the secrets bundle. Homebrew, `defaults`, `code`, `pyenv` and `crontab` are fakes, so the suite can never touch your real Mac's packages or preferences.
+- `tests/lifecycle.sh`: the whole data path in throwaway home folders. Capture, restore, `verify`, `audit`, `doctor` and `undo`, including the failure cases (Homebrew dropping a flag, a wrong passphrase, a tampered or half-synced data folder, Ctrl-C at the passphrase prompt, a file edited after restore, and two "Macs" sending a capture to each other over localhost, with right and wrong codes, and installing the Brewfile while the files arrive). On macOS it uses the real `hdiutil` to encrypt, mount and open the secrets bundle. Homebrew, `defaults`, `code`, `pyenv` and `crontab` are fakes, so the suite can never touch your real Mac's packages or preferences.
 - The admin steps (the ones that need your password) run in the same suite against a fake system folder, with a fake `sudo` that refuses any file outside the sandbox: one password per batch and forgotten afterwards, an installer package with the wrong signer refused before the password is asked, backups of `/etc/hosts` and `/etc/pam.d`, and `migrate undo` putting them back byte for byte. `tests/run.sh` also fails if any file other than `lib/admin.sh` calls `sudo`.
 
 What is NOT yet verified: a real package install, the Xcode CLT install, MacPorts, the `pam_tid` sudo edit, the `/etc/hosts` edit and the swiftDialog UI have not been exercised end to end with a real `sudo`. `tests/e2e-macos.sh` runs capture, verify, restore, doctor and undo with the real Homebrew and `defaults` on macOS CI runners (`.github/workflows/e2e.yml`); it is new, so treat a green run as a first data point, not a guarantee. Always run `migrate restore --plan` or `--dry-run` first, and treat your first real run as a rehearsal on a spare Mac or VM.
@@ -75,6 +75,7 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 - **Checks the result** with `doctor` instead of trusting that "it finished" means "it works".
 - **Undoes** a restore from its journal (`migrate undo`).
 - Provisions a fresh Mac: Xcode Command Line Tools, a package manager (Homebrew or MacPorts), your packages, your dotfiles repo, macOS settings, captured app config, Touch ID for sudo and the old Mac's own `/etc/hosts` entries; each step runs only if it is not already satisfied, with progress in swiftDialog when a GUI session exists and a clean CLI list otherwise.
+- **Installs while it copies.** With `migrate receive --install`, the new Mac sets up the Command Line Tools, Homebrew and everything in your Brewfile while the rest of the data folder is still arriving.
 - **Asks for your password once, and forgets it.** The steps that need admin rights run first, together: they are listed, installer packages are checked, then you type your password one time. When they finish the password is forgotten (`sudo -k`). A system file is backed up before it changes, and `migrate undo` puts it back.
 
 ## A safe migration, start to finish
@@ -151,7 +152,11 @@ cd migration-machine
 ./migrate send
 ```
 
-The data lands in `~/migration-data` on the new Mac (choose another folder with `--data`). Then, on the new Mac:
+The data lands in `~/migration-data` on the new Mac (choose another folder with `--data`).
+
+Using Homebrew? Start the new Mac with `./migrate receive --install` instead. It installs the Command Line Tools, Homebrew and everything in the Brewfile while the files arrive: your password is asked once, before the Macs pair, and the Brewfile is sent first. Leave `--install` out if the old Mac used MacPorts.
+
+Then, on the new Mac:
 
 ```bash
 cp manifests/example-homebrew.json manifests/local-mymac.json   # then edit it
@@ -168,6 +173,7 @@ cp manifests/example-homebrew.json manifests/local-mymac.json   # then edit it
 ```
 migrate [--data DIR] audit [--root DIR]       old Mac: find what a capture would miss (read-only)
 migrate [--data DIR] receive [--no-bonjour]   NEW Mac: wait for the old Mac and receive its data
+migrate [--data DIR] receive --install        ...and install apps and tools while it arrives
 migrate [--data DIR] send [--to HOST:PORT]    OLD Mac: capture, verify, and send to the new Mac
 migrate [--data DIR] capture                  export this Mac's config (OLD Mac)
 migrate [--data DIR] verify [--secrets]       check the data folder is complete and untampered
