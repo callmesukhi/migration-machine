@@ -35,7 +35,7 @@ How it works and what it protects against: [TRANSFER.md](TRANSFER.md).
 
 ## 1. On the OLD Mac
 
-1. Give your terminal Full Disk Access (System Settings > Privacy & Security > Full Disk Access). Some files (Safari bookmarks, protected folders) are unreadable otherwise and will silently skip.
+1. Give your terminal Full Disk Access (System Settings > Privacy & Security > Full Disk Access). Some files (Safari bookmarks, protected folders) are unreadable otherwise and will silently skip. It also lets capture read which apps had Full Disk Access, Accessibility, Screen Recording and Input Monitoring, so `migrate finish` can list them on the new Mac.
 2. Clone the repo and **audit** first. It changes nothing; it lists work that exists only on this Mac:
 
    ```bash
@@ -133,13 +133,23 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
    ```
 
    `doctor` exits 0 when this Mac matches the capture, 3 when it works but needs a look, 1 when something is wrong (for example a private key that other users can read).
-6. Changed your mind about a restore? `./migrate undo --list` shows every run, `--dry-run` shows what undoing would do, `./migrate undo` rolls back the newest one. A file you edited after the restore (its content or its permissions) is kept unless you add `--force` (your version is saved first). A restored repository is never deleted: undo moves it to that run's `undone-repos/` folder, and keeps one you changed since unless you add `--force`. Undo reverses files, preferences and repositories, not the Homebrew packages, editor extensions or language versions the restore installed. It also reverses admin runs: `/etc/hosts` and `/etc/pam.d` go back to the backup taken before the change (it asks for your password once for that), but the Command Line Tools, Homebrew, MacPorts and swiftDialog stay installed.
+6. **Finish what only you can do.** Apple lets only you turn app permissions back on and sign in again, so no script can. `finish` takes you through each one the old Mac had:
+
+   ```bash
+   ./migrate finish                # one item at a time: Enter = do it, s = skip, q = stop for now
+   ./migrate finish --list         # just the list, and what is done
+   ```
+
+   For an app permission it opens the right page of System Settings (Full Disk Access, Accessibility, Screen Recording, Input Monitoring); for a sign-in it runs the tool's own login (`gh auth login`, `aws sso login`, `docker login`). It shows each command before it runs it, then checks that it worked. For a GitHub CLI sign-in that means asking GitHub whether the saved sign-in still works, since a token can expire (`--offline` skips that, and `doctor` asks only with `--online`). iCloud and the App Store are on the list too. What finish cannot check itself, it asks you about. An app that is not installed yet waits for it. Stop whenever you like: running `finish` again picks up where you left off, and `doctor` shows the same items. At the end it saves a report of what moved, what you skipped and what is still to do (`~/.migration-machine-state/finish-report.txt`). After you turn on Full Disk Access for your terminal, open a new terminal window so finish can see it.
+7. Changed your mind about a restore? `./migrate undo --list` shows every run, `--dry-run` shows what undoing would do, `./migrate undo` rolls back the newest one. A file you edited after the restore (its content or its permissions) is kept unless you add `--force` (your version is saved first). A restored repository is never deleted: undo moves it to that run's `undone-repos/` folder, and keeps one you changed since unless you add `--force`. Undo reverses files, preferences and repositories, not the Homebrew packages, editor extensions or language versions the restore installed. It also reverses admin runs: `/etc/hosts` and `/etc/pam.d` go back to the backup taken before the change (it asks for your password once for that), but the Command Line Tools, Homebrew, MacPorts and swiftDialog stay installed.
 
 Run from a Terminal, not a pure GUI launch: secrets restore prompts for the passphrase and the admin steps ask for your password.
 
-## 3. The manual checklist (no script does these)
+## 3. The manual checklist (what finish does not cover)
 
-- [ ] Re-grant per-app permissions: Full Disk Access, Accessibility, Screen Recording, Input Monitoring, Automation. These live in macOS's TCC database and are deliberately not transferable. Window managers, launchers, clipboard tools, and screen recorders will each need this.
+`migrate finish` covers Full Disk Access, Accessibility, Screen Recording and Input Monitoring for each app the old Mac allowed, the GitHub CLI, AWS SSO and Docker sign-ins, iCloud and the App Store. These are still yours:
+
+- [ ] Automation and other permissions (Camera, Microphone, Files and Folders): macOS asks again the first time an app needs one. Say yes to the apps you trust.
 - [ ] Sign back into apps (Slack, 1Password, browsers, Spotify, Zoom). Preferences restore; sessions do not.
 - [ ] Re-enter license keys for paid, non-subscription apps.
 - [ ] Keychain. Passwords, Wi-Fi, and certificates do not move with these scripts. Turn on iCloud Keychain on both Macs and let it sync, or export specific items from Keychain Access. Much of "why is this not working" traces back to a missing Keychain entry.
@@ -170,6 +180,8 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - `provision` stops before any step with "A required step cannot be done": an admin step that a required step needs is blocked (the line above says why, for example no MacPorts URL, or a bad line in `manifest/hosts.txt` or the port list). Nothing was changed. Fix it, or make the step optional, and run again. `--dry-run` shows the same thing and exits 3.
 - A step says "not done ... To try again: migrate admin STEP": its admin step did not finish in the batch (a wrong password, Ctrl-C, or an installer failure, shown above). Run the command it names, then `provision` again.
 - `sudo` asks for your password again during `brew bundle`: a cask that installs a `.pkg` asks for it itself. That prompt is Homebrew's, not this tool's.
+- `finish` says it cannot read this Mac's permission list yet: your terminal does not have Full Disk Access, so finish cannot check the permissions itself and takes your word for each one. Turn it on (it is usually the first item), open a new terminal window, and run `finish` again: what it finds then wins over what you said. On the old Mac the same thing means capture could not list the permissions; finish then sends you to Privacy & Security to check them yourself.
+- `finish` says `manifest/finish-list.tsv` changed after the capture: the list is not the one capture wrote, so finish runs nothing from it. Run `migrate verify` to see what else changed, and capture again on the old Mac if you did not change it yourself.
 - `doctor` says `/etc/hosts` is missing entries from the old Mac: run `./migrate admin hosts`.
 - `undo` keeps `/etc/hosts` or a `/etc/pam.d` file: it changed after the admin run (by you or another tool). `./migrate undo --force RUN_ID` puts the backup back anyway, after saving the current file in that run's `undo-overwritten/` folder.
 - VS Code extensions did not install: enable the `code` CLI in VS Code (Shell Command: Install 'code' command in PATH), then `./migrate restore --only editors`.

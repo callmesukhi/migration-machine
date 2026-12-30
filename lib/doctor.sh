@@ -5,11 +5,13 @@
 # After a restore, "it finished" is not the same as "it works". doctor compares
 # the machine with the capture and says, for each area, whether you are done:
 # packages, dotfiles, editor extensions, language toolchains, keys and their
-# permissions, your git repositories, your shell. It changes nothing.
+# permissions, your git repositories, your shell, and the steps only you can do
+# (app permissions and sign-ins, see migrate finish). It changes nothing.
 #
 # Usage:
 #   migrate doctor              # everything that can be checked offline
-#   migrate doctor --online     # also test your SSH login to GitHub (uses the network)
+#   migrate doctor --online     # also test your SSH login to GitHub, and that GitHub still
+#                               # accepts the GitHub CLI sign-ins (uses the network)
 #
 # Exit codes: 0 all good | 1 something is wrong | 3 works, but review the warnings
 #
@@ -298,11 +300,30 @@ doctor_repos() {
   fi
 }
 
-doctor_manual() {
-  section "Still to do by hand"
-  check_info "- System Settings > Privacy & Security: Full Disk Access, Accessibility and Screen Recording per app"
-  check_info "- Sign in to the App Store, iCloud, browsers and chat apps"
-  check_info "- Open a new terminal window so shell and PATH changes take effect"
+doctor_finish() {
+  local out st label note skipped=0 net=--offline
+  section "Only you can do these (migrate finish)"
+  if [ "$HAVE_DATA" = "1" ]; then
+    # finish.sh --status only reads: this Mac's permissions, gh's sign-in, its own marks.
+    # With --online it also asks GitHub whether a saved gh sign-in still works.
+    [ "$ONLINE" = "1" ] && net=--online
+    out="$(/bin/bash "$LIB_DIR/finish.sh" --status "$net" 2>/dev/null)"
+    while IFS="$TAB" read -r st label note; do
+      case "$st" in
+        done)    check_pass "$label${note:+ ($note)}" ;;
+        todo)    check_warn "$label: not done yet${note:+ ($note)}. Run: migrate finish" ;;
+        ask)     if [ -n "$note" ]; then check_info "$label: $note"
+                 else check_info "$label: finish cannot check this one; it asks you. Run: migrate finish"; fi ;;
+        wait)    check_info "$label: $note" ;;
+        skipped) skipped=$((skipped + 1)) ;;
+        error)   check_fail "$label" ;;
+      esac
+    done <<EOF
+$out
+EOF
+    [ "$skipped" -gt 0 ] && check_info "$skipped item(s) you marked as not needed (migrate finish --reset brings them back)"
+  fi
+  check_info "Open a new terminal window so shell and PATH changes take effect"
 }
 
 main() {
@@ -318,7 +339,8 @@ main() {
   fi
   doctor_secrets
   [ "$HAVE_DATA" = "1" ] && doctor_repos
-  doctor_manual
+  # finish runs doctor for its report, without this section.
+  [ "${MIGRATE_NO_FINISH:-0}" = "1" ] || doctor_finish
 
   section "Result"
   log "  $CHK_PASS ok, $CHK_WARN warning(s), $CHK_FAIL failure(s)"

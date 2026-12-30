@@ -382,7 +382,7 @@ done
 # Exit 0 only when every step really worked; 3 when it finished but something
 # needs your attention (an optional step failed, or a step reported warnings).
 if [ "$fails" -eq 0 ] && [ "$warns" -eq 0 ]; then
-  ui_finish "All done. Open a fresh terminal, then finish the manual checklist in the README."
+  ui_finish "All done. Open a fresh terminal. Coming from another Mac? Run migrate finish next."
   print_summary
   exit 0
 fi

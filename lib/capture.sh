@@ -73,6 +73,8 @@ mkdir -p "$BASE" "$LOGS" || { echo "ERROR: cannot create $BASE" >&2; exit 1; }
 . "$LIB_DIR/integrity.sh"
 # shellcheck source=repos.sh
 . "$LIB_DIR/repos.sh"
+# shellcheck source=checklist.sh
+. "$LIB_DIR/checklist.sh"
 
 install_traps
 
@@ -611,6 +613,29 @@ capture_browser() {
   fi
   # Safari bookmarks need Full Disk Access for Terminal; skipped silently without it.
   copy_file "$HOME/Library/Safari/Bookmarks.plist" "browser/safari"
+  return 0
+}
+
+# ----------------------------------------------------------------------------
+# WHAT ONLY YOU CAN DO ON THE NEW MAC (app permissions, Keychain sign-ins)
+# ----------------------------------------------------------------------------
+capture_finish_list() {
+  section "What only you can do on the new Mac"
+  local f="$S_MANIFEST/finish-list.tsv" np ns
+  if ! cl_write_list "$f"; then
+    warn "could not write the finish list; on the new Mac, migrate finish will only cover iCloud and the App Store"
+    rm -f "$f"
+    return 0
+  fi
+  np="$(grep -c '^perm' "$f")"; ns="$(grep -c '^signin' "$f")"
+  if grep -q "^note${TAB}permissions-unread" "$f"; then
+    log "  app permissions: the list could not be read (that needs Full Disk Access for this terminal)."
+    log "  On the new Mac, finish sends you to Privacy & Security to check them yourself."
+  else
+    log "  $np app permission(s) to turn on again$( [ "$np" -gt 0 ] && printf ': %s' "$(awk -F'\t' '$1 == "perm" { print $5 }' "$f" | LC_ALL=C sort -u | head -8 | paste -sd, - | sed 's/,/, /g')")"
+  fi
+  log "  $ns sign-in(s) kept in the Keychain or to renew$( [ "$ns" -gt 0 ] && printf ': %s' "$(awk -F'\t' '$1 == "signin" { print $2 " " $3 }' "$f" | head -8 | paste -sd, - | sed 's/,/, /g')")"
+  log "  On the new Mac, migrate finish walks you through each one and checks it."
   return 0
 }
 
@@ -1155,6 +1180,7 @@ main() {
   [ "$CAPTURE_APPS" = "1" ]    && capture_apps
   [ "$CAPTURE_MACOS" = "1" ]   && capture_macos
   [ "$CAPTURE_BROWSER" = "1" ] && capture_browser
+  capture_finish_list
   [ "$CAPTURE_SECRETS" = "1" ] && capture_secrets
   [ "$CAPTURE_REPOS" = "1" ]   && capture_repos
 

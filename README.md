@@ -73,6 +73,7 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 - **Verifies** the data folder before you trust it: complete, unchanged (`SHA256SUMS` plus a short fingerprint you note down), bundle encrypted, no plaintext credentials.
 - **Restores** without destroying anything: `--plan` shows every file it would add or change, an overwritten file is backed up on the new Mac first, and identical files are left alone.
 - **Checks the result** with `doctor` instead of trusting that "it finished" means "it works".
+- **Walks you through the rest.** Apple lets only you turn app permissions back on and sign in again. `migrate finish` lists exactly what the old Mac had (Full Disk Access, Accessibility, Screen Recording and Input Monitoring per app, GitHub CLI, AWS SSO and Docker sign-ins kept in the Keychain, iCloud, the App Store), opens the right System Settings page or runs the sign-in command, checks that it worked, and saves a final report.
 - **Undoes** a restore from its journal (`migrate undo`).
 - Provisions a fresh Mac: Xcode Command Line Tools, a package manager (Homebrew or MacPorts), your packages, your dotfiles repo, macOS settings, captured app config, Touch ID for sudo and the old Mac's own `/etc/hosts` entries; each step runs only if it is not already satisfied, with progress in swiftDialog when a GUI session exists and a clean CLI list otherwise.
 - **Installs while it copies.** With `migrate receive --install`, the new Mac sets up the Command Line Tools, Homebrew and everything in your Brewfile while the rest of the data folder is still arriving.
@@ -96,6 +97,7 @@ Both Macs on the same Wi-Fi (or joined by a Thunderbolt or USB-C cable):
 # NEW Mac: receive already checked the data and showed the plan
 ./migrate restore                                # backs up whatever it replaces
 ./migrate doctor                                 # does the machine match the capture?
+./migrate finish                                 # the permissions and sign-ins only you can do
 ./migrate undo --dry-run                         # changed your mind? see what undo would do
 ```
 
@@ -110,6 +112,7 @@ No shared network? Carry the folder instead:
 ./migrate --data /Volumes/USB/migration verify --fingerprint 3fa9c2d1e07b44aa   # the one you noted
 ./migrate --data /Volumes/USB/migration restore --plan  # look first; changes nothing
 ./migrate --data /Volumes/USB/migration restore
+./migrate --data /Volumes/USB/migration finish          # permissions and sign-ins
 ```
 
 How the transfer works and why it is safe: [docs/TRANSFER.md](docs/TRANSFER.md).
@@ -183,6 +186,8 @@ migrate [--data DIR] restore [--yes]          restore captured config (backs up 
 migrate [--data DIR] restore --only PHASE     one phase: brew dotfiles config editors apps macos
                                               browser fonts extras toolchains secrets repos
 migrate [--data DIR] doctor [--online]        NEW Mac: compare this machine with the capture
+migrate [--data DIR] finish [--list|--reset]  NEW Mac: the permissions and sign-ins only you can do
+migrate [--data DIR] finish --offline         ...without asking GitHub if a gh sign-in still works
 migrate undo [--list|--dry-run|--all|--force] roll a restore or admin run back from its journal
 migrate [--data DIR] provision -m MANIFEST    provision from a manifest (NEW Mac)
 migrate [--data DIR] provision --list         list available manifests
@@ -216,14 +221,14 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 - Your password is asked once per run, after the list of what it is for, and forgotten when those steps end, even on failure or Ctrl-C. Nothing saves it and no background service keeps it. `provision` also makes `sudo` forget a password it remembered from before, so the rest of the run (dotfiles installer, Brewfile, manifest checks) never runs with admin rights.
 - The MacPorts and swiftDialog installers are downloaded and checked before you are asked for the password: they run only if Apple confirms who signed them (the MacPorts project, swiftDialog's developer) and that they are notarized. Homebrew comes from its official installer over HTTPS.
 - Known exceptions: Homebrew's installer and MacPorts' `port` call `sudo` themselves, using the password from that same batch. `brew bundle` may ask for your password on its own for a cask that installs a `.pkg`; that prompt is Homebrew's.
+- The finish list (`manifest/finish-list.tsv`) names apps, hosts and accounts, never a token or password. `migrate finish` builds each command itself from a fixed set (open a System Settings page, `gh auth login`, `aws sso login`, `docker login`), shows it before running it, and refuses a list that changed after the capture.
 - A new capture replaces `payload/` and `manifest/` as a whole, so a file from an earlier capture is never sent or restored by mistake.
 
 ## What it does not do
 
-- Re-grant app permissions (Full Disk Access, Accessibility, Screen Recording), app sign-ins, license keys and Keychain. See [docs/RUNBOOK.md](docs/RUNBOOK.md) for the manual checklist.
+- Turn app permissions back on or sign you in by itself: Apple allows only you to do that. `migrate finish` takes you to each one and checks it. License keys, browser and other app sign-ins and the login Keychain stay manual: see [docs/RUNBOOK.md](docs/RUNBOOK.md).
 - Move your data (Documents, Photos) or databases and Docker volumes. Repositories move, but not their git-ignored build output and caches (`node_modules`, `.venv`, `dist`: rebuild them), the uncommitted changes inside linked worktrees and submodules (or a submodule's unpushed commits), bare repositories, or the Git LFS file contents their remote already has (`git lfs pull` fetches them again; contents only the old Mac has do travel). `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
 - Undo what it installed: `migrate undo` reverses files, preferences and the system files the admin steps changed (`/etc/hosts`, `/etc/pam.d`), but not Homebrew packages, editor extensions, language versions, or the Command Line Tools, Homebrew, MacPorts and swiftDialog themselves.
-- Grant Full Disk Access or other privacy permissions. Apple allows only you to do that, in System Settings.
 
 ## Credit
 

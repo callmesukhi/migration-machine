@@ -419,6 +419,8 @@ receive_main() {
   section "Next"
   log "The data folder is here and checked. Read the plan above, then run:"
   log "  $next"
+  log "and after it, for the steps only you can do (app permissions, sign-ins):"
+  log "  migrate $(data_flag)finish"
   if [ "$rc" -eq "$EXIT_WARN" ] || [ "$N_WARN" -gt 0 ]; then exit "$EXIT_WARN"; fi
   exit "$EXIT_OK"
 }

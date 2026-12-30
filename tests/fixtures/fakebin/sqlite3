@@ -1,0 +1,24 @@
+#!/bin/bash
+# Fake sqlite3 for the finish-line tests. It only reads a fake permission database:
+# the rows kept next to it in DB.rows ("service<TAB>client_type<TAB>client"). It
+# refuses to open anything without -readonly, the way the code must always ask.
+# FAKE_TCC_DENY=1: every database is unreadable (no Full Disk Access).
+# A file DB.old: the database is from before macOS 11 (no auth_value column).
+echo "sqlite3 $*" >> "${FAKE_LOG:-/dev/null}"
+ro=0 db="" sql=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -readonly) ro=1 ;;
+    -separator) shift ;;
+    -*) ;;
+    *) if [ -z "$db" ]; then db="$1"; else sql="$1"; fi ;;
+  esac
+  shift
+done
+if [ "$ro" != 1 ]; then echo "fake sqlite3: refusing to open $db without -readonly" >&2; exit 1; fi
+if [ -n "${FAKE_TCC_DENY:-}" ] || [ ! -f "$db" ]; then
+  echo "Error: unable to open database \"$db\": unable to open database file" >&2; exit 1
+fi
+case "$sql" in *auth_value*) if [ -f "$db.old" ]; then echo 'Parse error: no such column: auth_value' >&2; exit 1; fi ;; esac
+if [ -f "$db.rows" ]; then cat "$db.rows"; fi
+exit 0

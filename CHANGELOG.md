@@ -6,7 +6,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- `migrate finish`: the steps only you can do on the new Mac, one at a time.
+  Capture now records which apps had Full Disk Access, Accessibility, Screen
+  Recording and Input Monitoring, and which GitHub CLI, AWS SSO and Docker
+  sign-ins live in the Keychain (names only, never a token), in
+  `manifest/finish-list.tsv`. On the new Mac, `finish` opens the right System
+  Settings page or runs the tool's own login, shows the command first, then
+  checks that it worked. iCloud and the App Store are on the list too. It
+  remembers what you did or skipped, waits for apps that are not installed yet,
+  and saves a report of what moved, what you skipped and what is still to do.
+  `finish --list` only shows the list. A GitHub CLI sign-in counts as done
+  only when GitHub still accepts it (`--offline` skips that check). A list
+  that changed after the capture is refused.
+- `doctor` shows the same items in a new section, "Only you can do these".
+  `doctor --online` also asks GitHub whether the GitHub CLI sign-ins work.
+
 ### Changed
+- `restore`, `receive` and `provision` end by pointing to `migrate finish`
+  instead of the manual checklist, which now covers only what finish does not.
 - The one-line installer and the Homebrew formula install v0.5.0, so a fresh
   install can use `migrate receive --install` to install your tools while the
   files arrive from the old Mac.

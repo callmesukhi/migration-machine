@@ -1805,6 +1805,7 @@ else
   check "X1 the new Mac checks it against the fingerprint that came with it" has "$NOUT" "fingerprint matches the capture you noted"
   check "X1 the new Mac shows the restore plan" has "$NOUT" "PLAN ONLY"
   check "X1 and the command to run next, quoted for a path with a space" has "$NOUT" 'migrate --data ~/Migration\ Data restore'
+  check "X1 and then finish, with the same folder" has "$NOUT" 'migrate --data ~/Migration\ Data finish'
   check "X1 which a shell reads back as the received folder" env HOME="$H" "$BASH" -c \
     'want="$2"; line="$(printf "%s\n" "$1" | grep -F "migrate --data" | tail -1)"; eval "set -- $line"; [ "$3" = "$want" ]' _ "$NOUT" "$ND"
   check "X1 nothing is restored by receive" absent "$NEWSB/home/.zshrc"
@@ -2734,6 +2735,248 @@ check "A16 and the older run leaves it alone" file_has "$SYS/etc/hosts" "one.int
 run "" undo --yes --force "$(ls "$S/admin" | sort | head -n 1)"
 check "A16 --force puts the original back" cmp -s "$SB/hosts.orig" "$SYS/etc/hosts"
 check "A16 with its permissions" test "$(perm_of "$SYS/etc/hosts")" = 644
+
+printf '\n== finish (the steps only you can do) ==\n'
+
+# fake_app FOLDER NAME BUNDLE_ID: an app whose Info.plist names its bundle id.
+fake_app() {
+  mkdir -p "$1/$2.app/Contents"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>CFBundleName</key>\n\t<string>%s</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>%s</string>\n</dict>\n</plist>\n' "$2" "$3" > "$1/$2.app/Contents/Info.plist"
+}
+# tcc DB ROW...: a fake permission database; the fake sqlite3 prints its rows.
+tcc() {
+  local db="$1" r; shift
+  mkdir -p "$(dirname "$db")"; : > "$db"; : > "$db.rows"
+  for r in "$@"; do printf '%b\n' "$r" >> "$db.rows"; done
+}
+TCCDB='Library/Application Support/com.apple.TCC/TCC.db'
+opens() { grep -c '^open ' "$FL"; }
+
+# The old Mac: four apps and programs with permissions, three command-line sign-ins.
+sandbox f1; seed_home
+fake_app "$SYS/Applications" Rectangle com.knollsoft.Rectangle
+fake_app "$SYS/System/Applications/Utilities" Terminal com.apple.Terminal
+fake_app "$SYS/Applications/Setapp" CleanShot com.getcleanshot.app-setapp
+mkdir -p "$H/bin"; printf '#!/bin/sh\n' > "$H/bin/tool"; chmod 755 "$H/bin/tool"
+tcc "$H/$TCCDB" 'kTCCServiceScreenCapture\t0\tcom.getcleanshot.app-setapp' "kTCCServiceSystemPolicyAllFiles\t1\t$H/bin/tool" \
+  'kTCCServiceAccessibility\t0\tcom.apple.sharingd' 'kTCCServiceCamera\t0\tcom.knollsoft.Rectangle'
+tcc "$SYS/$TCCDB" 'kTCCServiceSystemPolicyAllFiles\t0\tcom.apple.Terminal' 'kTCCServiceAccessibility\t0\tcom.knollsoft.Rectangle' \
+  'kTCCServiceSystemPolicyAllFiles\t1\t/usr/sbin/cron' 'kTCCServiceAccessibility\t0\tcom.knollsoft.Rectangle'
+: > "$SYS/$TCCDB.old"
+mkdir -p "$H/.config/gh" "$H/.aws" "$H/.docker"
+printf 'github.com:\n    users:\n        octocat:\n            oauth_token: %s\n    git_protocol: https\n    oauth_token: %s\n    user: octocat\nghe.example.com:\n    user: mona\n' \
+  "$FAKE_TOKEN" "$FAKE_TOKEN" > "$H/.config/gh/hosts.yml"
+printf '[default]\nregion = us-east-1\n\n[profile dev]\nsso_session = corp\nsso_account_id = 111122223333\n\n[sso-session corp]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = us-east-1\n\n[profile legacy]\nsso_start_url = https://legacy.awsapps.com/start#/\nsso_region = eu-west-1\n' > "$H/.aws/config"
+printf '{\n  "auths": {\n    "https://index.docker.io/v1/": {},\n    "ghcr.io": {}\n  },\n  "credsStore": "desktop",\n  "currentContext": "desktop-linux"\n}\n' > "$H/.docker/config.json"
+XENV=(CAPTURE_SECRETS=0 FAKE_BREW_DUMP_MAS=1)
+run "" capture
+FLIST="$D/manifest/finish-list.tsv"
+check "F1 capture finishes" test "$RC" -ne 1
+check "F1 the finish list is written" test -f "$FLIST"
+check "F1 and sealed in SHA256SUMS" grep -qF 'manifest/finish-list.tsv' "$D/SHA256SUMS"
+check "F1 Full Disk Access for Terminal is listed" file_has "$FLIST" "$(printf 'perm\tkTCCServiceSystemPolicyAllFiles\t0\tcom.apple.Terminal\tTerminal')"
+check "F1 (read from a database older than macOS 11 too)" grep -q 'allowed = 1' "$FL"
+check "F1 an app one folder down in /Applications is found" file_has "$FLIST" "$(printf 'perm\tkTCCServiceScreenCapture\t0\tcom.getcleanshot.app-setapp\tCleanShot')"
+check "F1 a program in the home folder is kept relative to it" file_has "$FLIST" "$(printf 'perm\tkTCCServiceSystemPolicyAllFiles\t1\t~/bin/tool\ttool')"
+check "F1 a permission found twice is listed once" test "$(grep -c 'com.knollsoft.Rectangle' "$FLIST")" = 1
+check "F1 a macOS helper without an app is left out" bash -c '! grep -q sharingd "$1"' _ "$FLIST"
+check "F1 a macOS program is left out" bash -c '! grep -q /usr/sbin/cron "$1"' _ "$FLIST"
+check "F1 permissions finish does not handle are left out" bash -c '! grep -q kTCCServiceCamera "$1"' _ "$FLIST"
+check "F1 the permission databases are only opened read-only" bash -c '! grep "^sqlite3 " "$1" | grep -qv -- -readonly' _ "$FL"
+check "F1 each GitHub CLI host is listed with its user" file_has "$FLIST" "$(printf 'signin\tgh\tgithub.com\toctocat')"
+check "F1 (every host)" file_has "$FLIST" "$(printf 'signin\tgh\tghe.example.com\tmona')"
+check "F1 no token ever reaches the list" bash -c '! grep -qF "$2" "$1"' _ "$FLIST" "$FAKE_TOKEN"
+check "F1 the AWS SSO session is listed" file_has "$FLIST" "$(printf 'signin\taws\tsso-session:corp\thttps://corp.awsapps.com/start')"
+check "F1 a profile with its own SSO start URL is listed" file_has "$FLIST" "$(printf 'signin\taws\tprofile:legacy\thttps://legacy.awsapps.com/start#/')"
+check "F1 a profile that uses the session is not listed again" bash -c '! grep -q "profile:dev" "$1"' _ "$FLIST"
+check "F1 Docker logins kept in the Keychain are listed" file_has "$FLIST" "$(printf 'signin\tdocker\tghcr.io')"
+check "F1 (Docker Hub too)" file_has "$FLIST" "$(printf 'signin\tdocker\thttps://index.docker.io/v1/')"
+check "F1 capture says what finish will cover" out_has "4 app permission(s) to turn on again"
+check "F1 (and the sign-ins)" out_has "6 sign-in(s)"
+
+# Without Full Disk Access the old Mac's permission list cannot be read: noted, not a warning.
+sandbox f2; seed_home
+tcc "$H/$TCCDB" 'kTCCServiceAccessibility\t0\tcom.knollsoft.Rectangle'
+mkdir -p "$H/.docker"; printf '{"auths": {"ghcr.io": {"auth": "Zm9vOmJhcg=="}}}\n' > "$H/.docker/config.json"
+XENV=(CAPTURE_SECRETS=0 FAKE_TCC_DENY=1)
+run "" capture
+check "F2 an unreadable permission list is noted in the finish list" file_has "$D/manifest/finish-list.tsv" "$(printf 'note\tpermissions-unread')"
+check "F2 and explained" out_has "the list could not be read (that needs Full Disk Access for this terminal)"
+check "F2 it is not a warning" bash -c '! printf "%s\n" "$1" | grep -q "^WARN: .*finish list"' _ "$OUT"
+check "F2 Docker logins kept in config.json move with it, so they are not listed" bash -c '! grep -q docker "$1"' _ "$D/manifest/finish-list.tsv"
+
+# The new Mac: Terminal is allowed already, Rectangle is installed but not allowed,
+# CleanShot is not installed yet, and the program is in the new home folder.
+sandbox f3; seed_home
+cp -R "$T/f1/sys/." "$SYS/"; rm -rf "$D"; cp -R "$T/f1/data" "$D"
+newhome_for_restore
+rm -rf "$SYS/Applications/Setapp"; rm -f "$SYS/$TCCDB.old"
+tcc "$SYS/$TCCDB" 'kTCCServiceSystemPolicyAllFiles\t0\tcom.apple.Terminal'
+tcc "$H/$TCCDB"
+mkdir -p "$H/bin"; printf '#!/bin/sh\n' > "$H/bin/tool"
+XENV=(FAKE_GH_STATE="$SB/gh")
+before_s="$(snap "$S")"; n_open="$(opens)"
+run "" finish --list
+check "F3 --list exits 3 while items are open" rc_is 3
+check "F3 a permission that is on is confirmed" out_has "[ ok ] Full Disk Access for Terminal"
+check "F3 one that is not on yet is to do" out_has "[todo] Accessibility for Rectangle"
+check "F3 an app that is not installed yet waits for it" out_has "[wait] Screen Recording for CleanShot"
+check "F3 (and says how to get it)" out_has "CleanShot is not installed on this Mac yet"
+check "F3 a program in the old home folder is found in the new one" out_has "[todo] Full Disk Access for tool"
+check "F3 iCloud is always on the list" out_has "[todo] iCloud: sign in with your Apple Account"
+check "F3 the App Store is listed for the Brewfile's App Store app" out_has "App Store: sign in (1 app(s) in your Brewfile come from it)"
+check "F3 a GitHub CLI host that is not signed in is to do" out_has "[todo] GitHub CLI: sign in to github.com as octocat"
+check "F3 AWS and Docker are listed" bash -c 'printf "%s" "$1" | grep -qF "AWS: sign in to SSO session corp" && printf "%s" "$1" | grep -qF "Docker: sign in to Docker Hub"' _ "$OUT"
+check "F3 --list changes nothing" test "$before_s" = "$(snap "$S")"
+check "F3 --list opens and runs nothing" bash -c '[ "$(grep -c "^open " "$1")" = "$2" ] && ! grep -q "auth login" "$1"' _ "$FL" "$n_open"
+
+# Enter opens the page, Enter again checks it: still off, so it is not ticked.
+run "\n\nq\n" finish
+check "F4 the first open item comes first, numbered" out_has "1 of 10: Full Disk Access for tool"
+check "F4 the command is shown before it runs" out_has "Command: open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'"
+check "F4 it opens the Full Disk Access page" grep -qF "open x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" "$FL"
+check "F4 it checks, and says it is not on yet" out_has "Not done yet: finish checked"
+check "F4 q stops, and says how to go on" out_has "Stopped. Run migrate finish again"
+check "F4 items are still open (exit 3)" rc_is 3
+check "F4 the report is saved" test -f "$S/finish-report.txt"
+check "F4 it names the old Mac" file_has "$S/finish-report.txt" "Old Mac:"
+check "F4 it lists what moved" file_has "$S/finish-report.txt" "files stored:"
+check "F4 and what still needs you" file_has "$S/finish-report.txt" "Full Disk Access for tool: run migrate finish"
+check "F4 the report is private" mode_is "$S/finish-report.txt" -rw-------
+
+# Once it is on, finish sees it. s skips; a sign-in command runs, then is checked.
+printf 'kTCCServiceSystemPolicyAllFiles\t1\t%s/bin/tool\n' "$H" >> "$SYS/$TCCDB.rows"
+run "s\ns\ns\n\nq\n" finish
+check "F5 a permission turned on since is not asked again" out_lacks "Full Disk Access for tool ----"
+check "F5 the sign-in runs gh's own login" grep -qF "gh auth login --hostname github.com" "$FL"
+check "F5 then checks it worked" out_has "[ ok ] GitHub CLI: sign in to github.com as octocat"
+check "F5 the token gh prints is never shown" out_lacks "gho_faketoken"
+check "F5 a skip is remembered" file_has "$S/finish.tsv" "$(printf 'perm:kTCCServiceAccessibility:com.knollsoft.Rectangle\tskipped')"
+run "" finish --list
+check "F5 --list shows what was skipped" out_has "[skip] Accessibility for Rectangle"
+check "F5 and what is done" out_has "[ ok ] GitHub CLI: sign in to github.com as octocat"
+check "F5 (checked on this Mac)" out_has "[ ok ] Full Disk Access for tool"
+
+XENV=(FAKE_GH_STATE="$SB/gh" FAKE_GH_LOGIN_FAIL=1)
+run "\nq\n" finish
+check "F6 a sign-in that fails says so" out_has "That did not work (exit 1)"
+check "F6 and is not ticked" bash -c '! grep -qF "$2" "$1"' _ "$S/finish.tsv" "$(printf 'gh:ghe.example.com\tdone')"
+
+XENV=(FAKE_GH_STATE="$SB/gh")
+run "s\n\n\n\n\n" finish
+check "F7 the AWS session signs in by its name" grep -qxF "aws sso login --sso-session corp" "$FL"
+check "F7 an SSO profile by its profile" grep -qxF "aws sso login --profile legacy" "$FL"
+check "F7 Docker Hub with a plain docker login" grep -qxF "docker login" "$FL"
+check "F7 another registry by its name" grep -qxF "docker login ghcr.io" "$FL"
+check "F7 what waits for an app is shown, not asked" out_has "[wait] Screen Recording for CleanShot"
+check "F7 it still counts as open (exit 3)" rc_is 3
+
+# The app arrives and is allowed: every item is done or skipped.
+fake_app "$SYS/Applications" CleanShot com.getcleanshot.app-setapp
+printf 'kTCCServiceScreenCapture\t0\tcom.getcleanshot.app-setapp\n' >> "$H/$TCCDB.rows"
+run "" finish --list
+check "F8 when everything is done or skipped, --list exits 0" rc_is 0
+check "F8 and counts it" out_has "8 of 12 done, 4 skipped, 0 still to do."
+run "" finish
+check "F8 finish says so" out_has "Everything on the list is done."
+check "F8 exit 0" rc_is 0
+check "F8 the report lists what was skipped" file_has "$S/finish-report.txt" "  - Accessibility for Rectangle"
+check "F8 and its result" file_has "$S/finish-report.txt" "Result: 8 of 12 item(s) done, 4 skipped, 0 still to do."
+
+# doctor shows the same items, and only reads.
+before_s="$(snap "$S")"
+run "" doctor
+check "F9 doctor confirms a finished item" out_has "[ ok ] Screen Recording for CleanShot"
+check "F9 doctor counts the skipped ones" out_has "4 item(s) you marked as not needed"
+check "F9 doctor changes no state" test "$before_s" = "$(snap "$S")"
+run "" finish --reset
+check "F9 --reset forgets the marks" absent "$S/finish.tsv"
+run "" doctor
+check "F9 an item finish can check and that is not done is a warning in doctor" out_has "[warn] Accessibility for Rectangle: not done yet. Run: migrate finish"
+check "F9 one it cannot check is a note" out_has "iCloud: sign in with your Apple Account: finish cannot check this one"
+XENV=(FAKE_GH_STATE="$SB/gh" MIGRATE_NO_FINISH=1)
+run "" doctor
+check "F9 finish's own doctor run leaves that section out" out_lacks "Only you can do these"
+
+# Without Full Disk Access here, Enter is your word; once finish can check, the check wins.
+XENV=(FAKE_GH_STATE="$SB/gh" FAKE_TCC_DENY=1)
+run "s\ns\n\n\nq\n" finish
+check "F10 finish says it cannot read the permissions yet" out_has "finish cannot read this Mac's permission list yet"
+check "F10 and takes your word" out_has "[ ok ] Accessibility for Rectangle (marked as done: finish cannot check this one itself)"
+XENV=(FAKE_GH_STATE="$SB/gh")
+run "" finish --list
+check "F10 once it can check, what it finds wins" out_has "[todo] Accessibility for Rectangle"
+
+# A list changed after the capture is refused: nothing in it is opened or run.
+FLIST="$D/manifest/finish-list.tsv"
+cp "$FLIST" "$SB/finish-list.orig"
+printf 'signin\tdocker\tevil.example\n' >> "$FLIST"
+n_open="$(opens)"
+run "\n\n\n" finish
+check "F11 a list changed after the capture is refused (exit 1)" rc_is 1
+check "F11 and says why" out_has "manifest/finish-list.tsv changed after the capture"
+check "F11 nothing was opened or run" bash -c '[ "$(grep -c "^open " "$1")" = "$2" ] && ! grep -q evil "$1"' _ "$FL" "$n_open"
+run "" doctor
+check "F11 doctor reports it as a failure" out_has "[FAIL] manifest/finish-list.tsv changed after the capture"
+# A sealed line that is not in the expected form is left out, never run.
+printf 'signin\tdocker\t--password=hunter2\n' >> "$SB/finish-list.orig"; cp "$SB/finish-list.orig" "$FLIST"; reseal
+run "" finish --list
+check "F11 a line in the wrong form is left out, with a warning" out_has "left out 1 line(s) of the finish list"
+check "F11 (it is not listed)" out_lacks "hunter2"
+
+# The other ways in.
+run "" restore --yes --skip-verify --only dotfiles
+check "F12 restore points to finish" out_has "Next: migrate finish"
+XENV=(MIGRATION_DATA="$SB/nodata")
+run "" finish
+check "F12 no data folder is an error that names --data" bash -c '[ "$1" = 1 ] && printf "%s" "$2" | grep -qF "migrate --data PATH finish"' _ "$RC" "$OUT"
+check "F12 finish does not create the data folder" absent "$SB/nodata"
+XENV=()
+run "" finish --bogus
+check "F12 an unknown flag is a usage error (exit 2)" rc_is 2
+
+# A saved GitHub sign-in is not proof that it works: finish asks GitHub. Here
+# github.com's token works and GitHub rejects ghe.example.com's.
+mkdir -p "$SB/gh" "$SB/bin"; printf 'revoked\n' > "$SB/gh/ghe.example.com"
+XENV=(FAKE_GH_STATE="$SB/gh")
+run "" finish --list
+check "F13 a sign-in GitHub accepts is done" out_has "[ ok ] GitHub CLI: sign in to github.com as octocat"
+check "F13 one it rejects is to do, though gh has a token for it" out_has "[todo] GitHub CLI: sign in to ghe.example.com as mona"
+check "F13 (and says why)" out_has "gh has a saved sign-in, but GitHub did not accept it (or could not be reached)"
+check "F13 it asks each host for its user" grep -qxF "gh api --hostname ghe.example.com user --silent" "$FL"
+n_api="$(grep -c '^gh api' "$FL")"
+run "" finish --list --offline
+check "F13 --offline does not ask GitHub" test "$(grep -c '^gh api' "$FL")" = "$n_api"
+check "F13 and does not say a saved sign-in works" out_has "gh has a saved sign-in, not checked with GitHub. To check it: migrate finish"
+check "F13 (none is ticked)" out_lacks "[ ok ] GitHub CLI"
+run "" doctor
+check "F13 doctor stays offline" test "$(grep -c '^gh api' "$FL")" = "$n_api"
+check "F13 (and says how to check)" out_has "gh has a saved sign-in, not checked with GitHub. To check it: migrate doctor --online"
+printf '#!/bin/sh\necho "Hi octocat! You have successfully authenticated, but GitHub does not provide shell access."\n' > "$SB/bin/ssh"; chmod 755 "$SB/bin/ssh"
+XENV=(FAKE_GH_STATE="$SB/gh" PATH="$SB/bin:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" doctor --online
+check "F13 doctor --online asks GitHub" test "$(grep -c '^gh api' "$FL")" -gt "$n_api"
+check "F13 and warns about the sign-in it rejects" out_has "[warn] GitHub CLI: sign in to ghe.example.com as mona: not done yet (gh has a saved sign-in, but GitHub did not accept it (or could not be reached)). Run: migrate finish"
+XENV=()
+
+# Capture reads each app's Info.plist once, however many permissions point at apps.
+sandbox f14; seed_home; mkdir -p "$SB/bin"
+for n in 1 2 3 4 5; do
+  mkdir -p "$SYS/Applications/Bin$n.app/Contents"
+  printf 'bplist00 com.example.bin%s\n' "$n" > "$SYS/Applications/Bin$n.app/Contents/Info.plist"
+done
+rows=""; for n in 1 2 3 4 5; do rows="$rows kTCCServiceAccessibility\\t0\\tcom.example.bin$n"; done
+# shellcheck disable=SC2086  # one row per word
+tcc "$H/$TCCDB" $rows
+printf '%s\n' '#!/bin/sh' 'echo "plutil $*" >> "$FAKE_LOG"' \
+  'case "$1 $2" in "-extract CFBundleIdentifier") for f; do :; done; sed -n "s/^bplist00 //p" "$f"; exit 0 ;; esac' \
+  'if [ -x /usr/bin/plutil ]; then exec /usr/bin/plutil "$@"; fi' 'exit 1' > "$SB/bin/plutil"
+chmod 755 "$SB/bin/plutil"
+XENV=(CAPTURE_SECRETS=0 PATH="$SB/bin:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" capture
+check "F14 an app with a binary Info.plist is found" file_has "$D/manifest/finish-list.tsv" "$(printf 'perm\tkTCCServiceAccessibility\t0\tcom.example.bin5\tBin5')"
+check "F14 each app's Info.plist is read once" test "$(grep -c '^plutil -extract CFBundleIdentifier' "$FL")" = 5
+XENV=()
 
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"

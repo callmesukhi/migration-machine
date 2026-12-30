@@ -1149,8 +1149,9 @@ main() {
       log "Undo this run with: migrate undo"
     fi
     log "Result: $(result_word)  ($N_WARN warning(s), $N_ERROR error(s))"
-    log "Manual checklist: Full Disk Access / Accessibility / Screen Recording per app, sign into apps,"
-    log "and open a fresh terminal so shell and brew changes take effect. See docs/RUNBOOK.md."
+    log "Next: migrate finish walks you through what only you can do here (app permissions"
+    log "      and sign-ins), and checks each one. Open a new terminal window so shell and"
+    log "      brew changes take effect."
   fi
   log "Full log: $LOG"
   finish_code

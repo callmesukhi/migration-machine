@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fake AWS CLI: logs the call. FAKE_AWS_FAIL=1: it fails.
+echo "aws $*" >> "${FAKE_LOG:-/dev/null}"
+[ -z "${FAKE_AWS_FAIL:-}" ]
