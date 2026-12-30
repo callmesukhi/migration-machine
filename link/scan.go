@@ -526,7 +526,7 @@ func (s *scanner) icloudFolders() (desktop, documents bool) {
 // dropboxFolders returns the folders in home the Dropbox app says it syncs.
 func (s *scanner) dropboxFolders() map[string]bool {
 	out := map[string]bool{}
-	f, err := os.Open(s.abs(".dropbox/info.json"))
+	f, err := openRegular(s.abs(".dropbox/info.json"))
 	if err != nil {
 		return out
 	}
@@ -672,7 +672,7 @@ func readChoices(file, home string) ([]Choice, error) {
 	if file == "" {
 		return nil, nil
 	}
-	f, err := os.Open(file)
+	f, err := openRegular(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -948,14 +948,40 @@ func (s *scanner) problemReason(rel, reason, msg string, l Label) {
 // copied reports whether things with label l are copied to the new Mac (or may be).
 func copied(l Label) bool { return l == Move || l == Ask }
 
-// readDir lists a folder without sorting it (the map is sorted at the end).
+// readDir lists a folder without sorting it (the map is sorted at the end). It
+// opens without waiting, so a FIFO put in the folder's place cannot hang the scan.
 func readDir(abs string) ([]fs.DirEntry, error) {
-	f, err := os.Open(abs)
+	f, err := os.OpenFile(abs, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	return f.ReadDir(-1)
+}
+
+var errNotRegular = errors.New("not a regular file")
+
+// openRegular opens path for reading only if it is a regular file. Anything else
+// (a FIFO, a device) is refused before it is opened, and the file is opened without
+// waiting and checked again, so one swapped in meanwhile cannot hang the scan.
+func openRegular(path string) (*os.File, error) {
+	if fi, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: errNotRegular}
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		if err == nil {
+			err = &fs.PathError{Op: "open", Path: path, Err: errNotRegular}
+		}
+		return nil, err
+	}
+	return f, nil
 }
 
 func (s *scanner) startProgress() func() {

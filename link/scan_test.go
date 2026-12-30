@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // put writes a file of n bytes at rel inside home, making its folders.
@@ -980,4 +983,56 @@ func TestListUnitsOtherDisk(t *testing.T) {
 			t.Errorf("home disk %d, .config disk %d: items %v, want %s", c.root, dev, got, c.want)
 		}
 	}
+}
+
+// A FIFO where scan expects a file or a folder must not make it wait forever.
+func TestScanFIFOsDoNotHang(t *testing.T) {
+	within := func(what string, f func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); f() }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: still waiting after 10s", what)
+		}
+	}
+	fifo := func(root, rel string) string {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	home, apps, casks := t.TempDir(), t.TempDir(), t.TempDir()
+	put(t, home, "notes", 10)
+	fifo(home, ".dropbox/info.json")
+	fifo(apps, "Piped.app/Contents/Info.plist")
+	fifo(casks, "piped/.metadata/1.0/20240101.1/Casks/piped.json")
+	choices := fifo(t.TempDir(), "choices.txt")
+	within("Dropbox info, Info.plist and cask file", func() {
+		m := scanHome(t, home, func(o *scanOptions) { o.appDirs, o.caskrooms = []string{apps}, []string{casks} })
+		if len(m.Apps) != 1 || m.Apps[0].ID != "" {
+			t.Errorf("apps: %+v", m.Apps)
+		}
+	})
+	within("choices file", func() {
+		if _, err := buildMap(scanOptions{home: home, choices: choices}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("a FIFO as the choices file: %v", err)
+		}
+	})
+	within("a FIFO listed as a folder", func() {
+		if _, err := readDir(fifo(home, "pipe")); err == nil {
+			t.Error("listed a FIFO")
+		}
+	})
+	within("a link to a FIFO", func() {
+		link(t, filepath.Join(home, "pipe"), home, "to-pipe")
+		if _, err := openRegular(filepath.Join(home, "to-pipe")); !errors.Is(err, errNotRegular) {
+			t.Errorf("opened a link to a FIFO: %v", err)
+		}
+	})
 }

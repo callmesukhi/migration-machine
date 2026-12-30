@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -36,12 +35,10 @@ func plistErr(format string, a ...any) error {
 // readPlistFile reads and decodes a property list of at most plistMaxFile bytes.
 func readPlistFile(path string) (any, error) {
 	// Only a regular file: opening a FIFO planted in an app bundle would hang.
-	if fi, err := os.Stat(path); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
+	f, err := openRegular(path)
+	if errors.Is(err, errNotRegular) {
 		return nil, plistErr("not a regular file")
 	}
-	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}

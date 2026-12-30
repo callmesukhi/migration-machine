@@ -204,7 +204,7 @@ func caskApps(roots []string) map[string]string {
 }
 
 func caskFileApps(file string) []string {
-	f, err := os.Open(file)
+	f, err := openRegular(file)
 	if err != nil {
 		return nil
 	}
