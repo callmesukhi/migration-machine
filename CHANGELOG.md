@@ -22,7 +22,20 @@ All notable changes to this project are documented here. The format is based on
   step adds them in a marked block, and `doctor` reports any still missing.
 - System files the admin steps change (`/etc/hosts`, `/etc/pam.d`) are backed
   up first, and `migrate undo` puts them back. A file changed again since is
-  kept unless you pass `--force`.
+  kept unless you pass `--force`. When several runs changed the same file and
+  your version cannot be saved first, undo leaves that file alone in every run.
+- Touch ID for sudo goes before the first rule in `/etc/pam.d/sudo_local` that
+  decides, so lines you already have there, such as `pam_reattach`, keep
+  working.
+- A port counts as installed only when it is active with the variants your port
+  list asks for, and the MacPorts step checks that again after installing.
+- A step never asks for your password in the middle of a run. If its admin step
+  was not in the batch at the start, it stops and prints the `migrate admin`
+  command to run. `--no-admin` holds however a step's path is written in the
+  manifest.
+- On a Mac without the Command Line Tools, the manifest is read with the
+  built-in `osascript`, because the `python3` there only offers to install
+  them.
 
 ### Changed
 - The one-line installer and the Homebrew formula install v0.3.0, so a fresh

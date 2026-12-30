@@ -108,8 +108,8 @@
       <tr><td><code>command-line-tools</code></td><td>installs Apple's Command Line Tools with <code>softwareupdate</code></td></tr>
       <tr><td><code>homebrew</code></td><td>runs Homebrew's official installer</td></tr>
       <tr><td><code>macports</code></td><td>installs <code>macportsPkgUrl</code>, only if Apple confirms the MacPorts project signed it</td></tr>
-      <tr><td><code>ports</code></td><td><code>port -N install</code> for each line of the port list</td></tr>
-      <tr><td><code>touchid-sudo</code></td><td>adds one line to <code>/etc/pam.d/sudo_local</code>, backed up first</td></tr>
+      <tr><td><code>ports</code></td><td><code>port -N install</code> for each port not yet active with the variants listed</td></tr>
+      <tr><td><code>touchid-sudo</code></td><td>adds one line to <code>/etc/pam.d/sudo_local</code>, before the first rule that decides, backed up first</td></tr>
       <tr><td><code>hosts</code></td><td>adds the old Mac's own <code>/etc/hosts</code> entries in a marked block, backed up first</td></tr>
       <tr><td><code>swiftdialog</code></td><td>installs swiftDialog for the guided window, only if Apple confirms its developer signed it</td></tr>
     </table></div>

@@ -66,7 +66,7 @@ resolve_dialog() {
 # ----------------------------------------------------------------------------
 build_manifest() {
   local base="$1" out="$2"
-  if has_cmd python3; then
+  if have_python3; then
     MM_PKG_MGR="${MM_PKG_MGR:-brew}" \
     MM_DOTFILES_REPO="${MM_DOTFILES_REPO:-}" \
     MM_MACPORTS_URL="${MM_MACPORTS_URL:-}" \
@@ -210,7 +210,7 @@ dialog_ask() {
 # Read one value out of the last dialog's JSON by its field label.
 json_get() {
   local key="$1"
-  if has_cmd python3; then
+  if have_python3; then
     python3 -c 'import json,sys
 try:
     d = json.load(open(sys.argv[1])) or {}

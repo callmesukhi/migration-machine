@@ -1,15 +1,19 @@
 #!/bin/bash
 # Fake MacPorts "port", copied into the test system folder by root-installer.
-# Installed ports are kept in a list next to it.
+# Installed ports are kept in a list next to it, one per line:
+#   NAME VARIANTS STATE     e.g. "git +doc active" ("-" when there are no variants)
 db="$(dirname "$0")/../var/installed.txt"
 mkdir -p "$(dirname "$db")"; touch "$db"
 echo "port $*" >> "${FAKE_LOG:-/dev/null}"
 case "$*" in
-  "-q installed") awk '{ print "  " $1 " @1.0_0 (active)" }' "$db" ;;
+  "-q installed") awk '{ v = ($2 == "-" ? "" : $2); print "  " $1 " @1.0_0" v ($3 == "active" ? " (active)" : "") }' "$db" ;;
   "-v selfupdate") echo "MacPorts base is already the latest version" ;;
   "-N install "*)
     shift 2
-    case " ${FAKE_PORT_FAILS:-} " in *" $1 "*) echo "Error: $1 failed" >&2; exit 1 ;; esac
-    echo "$1" >> "$db" ;;
+    name="$1"; shift
+    case " ${FAKE_PORT_FAILS:-} " in *" $name "*) echo "Error: $name failed" >&2; exit 1 ;; esac
+    v=""; for a in "$@"; do case "$a" in +*) v="$v$a" ;; esac; done
+    awk -v n="$name" '$1 == n { $3 = "inactive" } { print }' "$db" > "$db.tmp" && mv "$db.tmp" "$db"
+    echo "$name ${v:--} active" >> "$db" ;;
   *) exit 1 ;;
 esac

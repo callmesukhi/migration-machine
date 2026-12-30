@@ -283,6 +283,23 @@ else
   printf 'SKIP  S16 osascript parser check needs macOS with osascript and python3\n'
 fi
 
+# --- Scenario 16b: without the Command Line Tools, /usr/bin/python3 is not used ---
+# It is only a stub that opens Apple's install window, so bootstrap could never
+# read the manifest and get to installing the tools.
+if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
+  xs="$(mktemp -d "${TMPDIR:-/tmp}/mm-xsel.XXXXXX")"
+  printf '#!/bin/sh\necho "%s"\n' "$xs" > "$xs/ok"; chmod +x "$xs/ok"
+  without="$( PATH=/usr/bin:/bin; XCODE_SELECT=/usr/bin/false; have_python3 && echo used || echo skipped )"
+  with="$( PATH=/usr/bin:/bin; XCODE_SELECT="$xs/ok"; have_python3 && echo used || echo skipped )"
+  steps_n="$( PATH=/usr/bin:/bin; XCODE_SELECT=/usr/bin/false; emit_steps "$REPO/manifests/example-homebrew.json" | grep -c . )"
+  rm -rf "$xs"
+  [ "$without" = skipped ] && [ "$with" = used ] && [ "$steps_n" -gt 0 ] \
+    && ok "S16b a manifest is read without the Command Line Tools (osascript, not the python3 stub)" \
+    || no "S16b python3 stub: without=$without with=$with steps=$steps_n"
+else
+  printf 'SKIP  S16b needs macOS with /usr/bin/python3\n'
+fi
+
 # --- Scenario 17: only lib/admin.sh runs anything with sudo ---
 # The admin steps are a fixed list in lib/admin.sh, which asks for the password once
 # and forgets it. A `sudo` anywhere else would bypass that, so none is allowed.

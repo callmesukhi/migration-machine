@@ -268,7 +268,6 @@ if [ -n "$admin_acts" ]; then
     fi
     if [ "$NO_ADMIN" = "1" ]; then
       say_warn "the steps above that need your password were skipped (--no-admin); later steps that need them report it"
-      export MIGRATE_ADMIN_SKIPPED=1 MIGRATE_ADMIN_BATCH=1
     fi
   else
     admin_rc=0
@@ -282,9 +281,12 @@ if [ -n "$admin_acts" ]; then
       err "required admin step not done:$left"
       exit 1
     fi
-    export MIGRATE_ADMIN_BATCH=1
   fi
 fi
+# From here on no step starts a password prompt of its own: the batch above was
+# its one chance (and with --no-admin, there was none).
+export MIGRATE_ADMIN_BATCH=1
+[ "$NO_ADMIN" = "1" ] && export MIGRATE_ADMIN_SKIPPED=1
 
 # ----------------------------------------------------------------------------
 # Run

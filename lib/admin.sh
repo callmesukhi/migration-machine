@@ -205,10 +205,29 @@ ports_load() {
   return 0
 }
 
-# ports_missing -> the lines of PORT_LINES whose port is not installed yet.
+# ports_missing -> the lines of PORT_LINES whose port is not active yet with the
+# variants the line asks for. `port installed` lists inactive installations too
+# ("  git @2.43.0_0+doc+pcre (active)"); only the active one counts, and its
+# variants follow the _revision.
 ports_missing() {
   { "$PORT_BIN" -q installed 2>/dev/null; echo "@@end-of-installed@@"; printf '%s\n' "$PORT_LINES"; } \
-    | awk '!p { if ($0 == "@@end-of-installed@@") p = 1; else got[$1] = 1; next } NF > 0 && !($1 in got)'
+    | awk '
+      !p {
+        if ($0 == "@@end-of-installed@@") { p = 1; next }
+        if ($NF != "(active)") next
+        v = $2; vs = ""
+        if (match(v, /_[0-9]+[+].*$/)) { vs = substr(v, RSTART); sub(/^_[0-9]+/, "", vs) }
+        active[$1] = 1; vars[$1] = vs "+"
+        next
+      }
+      NF == 0 { next }
+      !($1 in active) { print; next }
+      {
+        for (i = 2; i <= NF; i++) {
+          w = substr($i, 2); has = index(vars[$1], "+" w "+") > 0
+          if ((substr($i, 1, 1) == "+" && !has) || (substr($i, 1, 1) == "-" && has)) { print; next }
+        }
+      }'
 }
 
 tid_active() { grep -Eq '^[[:space:]]*auth[[:space:]]+[^#[:space:]]+[[:space:]]+([^[:space:]]*/)?pam_tid\.so' "$1" 2>/dev/null; }
@@ -514,21 +533,26 @@ do_ports() {
 $(ports_missing)
 EOF
   if [ "$bad" -gt 0 ]; then fail "$bad port(s) did not install (see above)"; return 1; fi
+  line="$(ports_missing | awk '{ print $1 }' | tr '\n' ' ')"
+  if [ -n "${line% }" ]; then
+    fail "MacPorts finished, but these are still not active with the variants listed: ${line% }"; return 1
+  fi
   return 0
 }
 
 do_touchid_sudo() {
   local t new="$WORK/pam"
   t="$(tid_target)"
-  if [ "$t" = "$PAM_DIR/sudo_local" ]; then
-    if [ -f "$t" ]; then
-      { awk '{ print }' "$t"; printf '%s\n' "$TID_LINE"; } > "$new"
-    else
-      printf '# sudo_local: local config file which survives system update and is included for sudo\n# Added by migration-machine: use Touch ID for sudo.\n%s\n' "$TID_LINE" > "$new"
-    fi
+  if [ "$t" = "$PAM_DIR/sudo_local" ] && [ ! -f "$t" ]; then
+    printf '# sudo_local: local config file which survives system update and is included for sudo\n# Added by migration-machine: use Touch ID for sudo.\n%s\n' "$TID_LINE" > "$new"
   else
-    # Before the first rule, so Touch ID is tried first.
-    awk -v l="$TID_LINE" '!done && $0 !~ /^[[:space:]]*#/ && $0 !~ /^[[:space:]]*$/ { print l; done = 1 } { print } END { if (!done) print l }' "$t" > "$new"
+    # Before the first auth rule that can decide (a password rule that succeeds
+    # ends the chain, so Touch ID after it would never be asked). Optional rules
+    # such as pam_reattach stay in front of it.
+    awk -v l="$TID_LINE" '
+      !done && $1 == "auth" && $2 != "optional" { print l; done = 1 }
+      { print }
+      END { if (!done) print l }' "$t" > "$new"
   fi
   replace_file "$t" "$new" 444 touchid-sudo || return 1
   tid_active "$t" && return 0
@@ -692,7 +716,7 @@ save_current() {
 }
 
 undo_runs() {
-  local dry="$1" force="$2" r origin dest after rel bmode step cur bsha ops="" n=0 verb note run k
+  local dry="$1" force="$2" r origin dest after rel bmode step cur bsha ops="" n=0 verb note run k now
   local removed=0 restored=0 kept=0 same=0 failed=0
   shift 2
   for r in "$@"; do
@@ -743,6 +767,13 @@ EOF
     fi
     while IFS="$TAB" read -r verb run dest rel bmode cur after; do
       [ -n "$dest" ] || continue
+      # The plan for an older run assumed the newer runs' steps worked. If one did
+      # not (or the file changed meanwhile), this one is not safe to do either.
+      now=""; [ -e "$dest" ] && now="$(sha256_of "$dest")"
+      if [ -L "$dest" ] || [ "${now:--}" != "$cur" ]; then
+        fail "$(show "$dest") is not as expected (it changed, or putting back a newer run's version failed); it was not changed"
+        tally "$run" FAILED; continue
+      fi
       if [ "$cur" != "-" ] && [ "$cur" != "$after" ] && [ -e "$dest" ]; then
         if ! save_current "$dest" "$run" 2>>"$LOG"; then
           fail "could not save the current $(show "$dest") first; it was not changed"; tally "$run" FAILED; continue
@@ -787,13 +818,23 @@ EOF
 # ----------------------------------------------------------------------------
 # actions_for RUN -> the admin step a manifest step needs, from a fixed table keyed
 # by the step's script (and the package manager). A manifest cannot add to it.
+# RUN is resolved first, so "steps//hosts.sh", "./steps/hosts.sh" or a link to it
+# all count as steps/hosts.sh.
 actions_for() {
-  case "${1#./}" in
-    steps/xcode-clt.sh)       echo command-line-tools ;;
-    steps/package-manager.sh) case "${CFG_PACKAGEMANAGER:-brew}" in brew) echo homebrew ;; port) echo macports ;; esac ;;
-    steps/packages.sh)        [ "${CFG_PACKAGEMANAGER:-brew}" = port ] && echo ports ;;
-    steps/touchid-sudo.sh)    echo touchid-sudo ;;
-    steps/hosts.sh)           echo hosts ;;
+  local p root l i=0
+  root="$(cd -P "$LIB_DIR/.." && pwd)"
+  case "$1" in /*) p="$1" ;; *) p="$root/$1" ;; esac
+  while [ -L "$p" ] && [ "$i" -lt 40 ]; do
+    l="$(readlink "$p")"; i=$((i + 1))
+    case "$l" in /*) p="$l" ;; *) p="$(dirname "$p")/$l" ;; esac
+  done
+  [ "$(cd -P "$(dirname "$p")" 2>/dev/null && pwd)" = "$root/steps" ] || return 0
+  case "$(basename "$p")" in
+    xcode-clt.sh)       echo command-line-tools ;;
+    package-manager.sh) case "${CFG_PACKAGEMANAGER:-brew}" in brew) echo homebrew ;; port) echo macports ;; esac ;;
+    packages.sh)        [ "${CFG_PACKAGEMANAGER:-brew}" = port ] && echo ports ;;
+    touchid-sudo.sh)    echo touchid-sudo ;;
+    hosts.sh)           echo hosts ;;
   esac
   return 0
 }
@@ -869,7 +910,7 @@ main() {
         fail "$(title "$a") needs your password and was skipped (--no-admin). To do it later: migrate admin $a"; exit "$EXIT_FAIL"
       fi
       if [ "${MIGRATE_ADMIN_BATCH:-0}" = "1" ]; then
-        fail "$(title "$a") is not done. It needs your password, which this run asked for once at the start. To try again: migrate admin $a"
+        fail "$(title "$a") is not done. It needs your password, which a run asks for only once, at the start. To try again: migrate admin $a"
         exit "$EXIT_FAIL"
       fi
       batch "$a"; exit $? ;;

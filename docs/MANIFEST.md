@@ -80,8 +80,8 @@ Five shipped steps need admin rights: `xcode-clt`, `package-manager`, `packages`
 | `command-line-tools` | xcode-clt, `bootstrap` | installs Apple's Command Line Tools with `softwareupdate` | not undone |
 | `homebrew` | package-manager (`brew`) | runs Homebrew's official installer | not undone |
 | `macports` | package-manager (`port`) | installs the `macportsPkgUrl` package, only if Apple confirms the MacPorts project (team `QTA3A3B7F3`) signed it and it is notarized | not undone |
-| `ports` | packages (`port`) | `port -N install` for each line of the port list | not undone |
-| `touchid-sudo` | touchid-sudo | adds one line to `/etc/pam.d/sudo_local` (or `/etc/pam.d/sudo` on a macOS without `sudo_local`) | puts the file back |
+| `ports` | packages (`port`) | `port -N install` for each line of the port list that is not installed and active with the variants listed | not undone |
+| `touchid-sudo` | touchid-sudo | adds one line to `/etc/pam.d/sudo_local` (or `/etc/pam.d/sudo` on a macOS without `sudo_local`), before the first `auth` rule that decides, so optional rules such as `pam_reattach` keep working | puts the file back |
 | `hosts` | hosts | adds the old Mac's own entries to `/etc/hosts`, in a marked block | puts the file back |
 | `swiftdialog` | the guided setup window | installs swiftDialog, only if Apple confirms its developer (team `PWA5E9TQ59`) signed it | not undone |
 
@@ -93,9 +93,9 @@ Before the first step, `provision`:
 
 If a `required` step's admin step cannot be done as things are (for example `packageManager` is `port` and there is no `macportsPkgUrl`), nothing runs and `provision` exits `1`. With `--dry-run` it lists the admin steps, asks for nothing, and exits `3` with "a real run would stop here". With `--no-admin` it lists them and skips them: the steps that needed them report "skipped (--no-admin)" and every other step runs.
 
-To run admin steps on their own: `migrate admin` lists them and whether each is done, `migrate admin --plan STEP...` shows what would run, and `migrate admin STEP...` does them in one batch.
+To run admin steps on their own: `migrate admin` lists them and whether each is done, `migrate admin --plan STEP...` shows what would run, and `migrate admin STEP...` does them in one batch. A step never asks for the password in the middle of a run: one whose admin step was not in the batch (a custom step that calls an admin step, for example) stops and prints the `migrate admin` command to run.
 
-A system file is backed up before it changes, in `~/.migration-machine-state/admin/`, with a journal like a restore's. `migrate undo` puts it back, and if the file changed again after the admin run it keeps your newer version unless you pass `--force` (the newer version is then saved next to the backup).
+A system file is backed up before it changes, in `~/.migration-machine-state/admin/`, with a journal like a restore's. `migrate undo` puts it back, and if the file changed again after the admin run it keeps your newer version unless you pass `--force` (the newer version is then saved next to the backup). When several runs changed the same file and your version cannot be saved first, undo leaves the file alone in every run and says so.
 
 The validation for these steps is the step script's own check, which asks `lib/admin.sh` whether its admin steps are done:
 

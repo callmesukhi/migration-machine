@@ -2428,6 +2428,13 @@ check "A5 before the first auth rule" bash -c 'awk "/pam_tid/ { t = NR } /pam_sm
 check "A5 no sudo_local is created" absent "$SYS/etc/pam.d/sudo_local"
 run "" undo --yes
 check "A5 undo restores it exactly" cmp -s "$SB/sudo.orig" "$SYS/etc/pam.d/sudo"
+sandbox a5b
+printf 'auth       optional       /opt/homebrew/lib/pam/pam_reattach.so\nauth       sufficient     pam_opendirectory.so\n' > "$SYS/etc/pam.d/sudo_local"
+cp "$SYS/etc/pam.d/sudo_local" "$SB/local.orig"
+run "" admin touchid-sudo
+check "A5 with rules in sudo_local already, Touch ID goes before the first one that decides" bash -c 'awk "/pam_reattach/ { r = NR } /pam_tid/ { t = NR } /pam_opendirectory/ { o = NR } END { exit !(r && t && o && r < t && t < o) }" "$1"' _ "$SYS/etc/pam.d/sudo_local"
+run "" undo --yes
+check "A5 and undo restores sudo_local exactly" cmp -s "$SB/local.orig" "$SYS/etc/pam.d/sudo_local"
 
 # --- A6: provision does the admin steps first, then forgets the password -------
 admin_manifest() {   # admin_manifest FILE [packageManager]
@@ -2476,6 +2483,15 @@ run "" provision -m "$D/prov.json" --ui cli --skip-verify --no-admin
 check "A7 --no-admin stops at a required step that needs it (exit 1)" rc_is 1
 check "A7 and says it was skipped" out_has "was skipped (--no-admin)"
 check "A7 --no-admin asks for nothing" test "$(asked)" = 0
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"tid","title":"Touch ID","run":"steps//touchid-sudo.sh","validation":"","required":false}]}' > "$D/odd.json"
+run "" provision -m "$D/odd.json" --ui cli --skip-verify --no-admin
+check "A7 --no-admin holds however a step's path is written" test "$(asked)" = 0
+check "A7 so Touch ID is not turned on" absent "$SYS/etc/pam.d/sudo_local"
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"custom","title":"Custom","run":"tests/fixtures/steps/admin_hosts.sh","validation":"","required":false}]}' > "$D/custom.json"
+run "" provision -m "$D/custom.json" --ui cli --skip-verify
+check "A7 a step never asks for the password in the middle of a run" test "$(asked)" = 0
+check "A7 it says how to do it instead" out_has "To try again: migrate admin hosts"
+check "A7 and /etc/hosts is not changed" test "$before" = "$(snap "$SYS")"
 XENV=(MARKER_DIR="$SB/markers" FAKE_SUDO_DENY=1)
 run "" provision -m "$D/prov.json" --ui cli --skip-verify
 check "A7 a refused password stops provision (exit 1)" rc_is 1
@@ -2525,6 +2541,16 @@ check "A9 a properly signed package installs (exit 0)" rc_is 0
 check "A9 MacPorts is there" exists "$SYS/opt/local/bin/port"
 check "A9 each listed port is installed on its own" bash -c 'grep -qx "port -N install git +doc" "$1" && grep -qx "port -N install ripgrep" "$1"' _ "$FL"
 check "A9 MacPorts and the ports share one password" test "$(asked)" = 1
+PDB="$SYS/opt/local/var/installed.txt"
+awk '$1 == "git" { $3 = "inactive" } { print }' "$PDB" > "$PDB.t" && mv "$PDB.t" "$PDB"
+run "" admin --plan ports
+check "A9 a port that is installed but not active still needs installing" out_has "install 1 port(s) with MacPorts: git"
+printf 'git - active\nripgrep - active\n' > "$PDB"
+run "" admin --plan ports
+check "A9 so does one active without the variant the list asks for" out_has "install 1 port(s) with MacPorts: git"
+run "" admin ports
+check "A9 installing it again fixes that (exit 0)" rc_is 0
+check "A9 with the variant, active" file_has "$PDB" "git +doc active"
 XENV=(FAKE_SPCTL_REJECT=1)
 run "" admin swiftdialog
 check "A9 swiftDialog is checked the same way" out_has "refused the swiftDialog installer"
@@ -2556,6 +2582,22 @@ check "A11 and says how to add them" out_has "migrate admin hosts"
 run "" admin hosts
 run "" doctor
 check "A11 once added, doctor passes them" out_has "/etc/hosts: all 2 entries from the old Mac are there"
+
+# --- A12: undoing several runs never touches a file a newer run could not put back
+sandbox a12; mkdir -p "$D/manifest"
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+run "" admin hosts
+printf '10.0.0.6 two.internal\n' >> "$D/manifest/hosts.txt"
+run "" admin hosts
+n=0; for d in "$S"/admin/admin-*; do [ -d "$d" ] && n=$((n+1)); done
+check "A12 (two admin runs changed /etc/hosts)" test "$n" = 2
+echo '10.1.1.1 mine.internal' >> "$SYS/etc/hosts"
+: > "$S/admin/$(ls "$S/admin" | sort | tail -n 1)/undo-overwritten"
+run "" undo --yes --force --all
+check "A12 undo reports the failure (exit 1)" rc_is 1
+check "A12 it could not save your version first" out_has "could not save the current /etc/hosts first"
+check "A12 so the older run leaves the file alone too" out_has "/etc/hosts is not as expected"
+check "A12 your edit is still there" file_has "$SYS/etc/hosts" "mine.internal"
 
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
