@@ -187,6 +187,7 @@ migrate [--data DIR] restore --only PHASE     one phase: brew dotfiles config ed
                                               browser fonts extras toolchains secrets repos
 migrate [--data DIR] doctor [--online]        NEW Mac: compare this machine with the capture
 migrate [--data DIR] finish [--list|--reset]  NEW Mac: the permissions and sign-ins only you can do
+migrate [--data DIR] finish --offline         ...without asking GitHub if a gh sign-in still works
 migrate undo [--list|--dry-run|--all|--force] roll a restore or admin run back from its journal
 migrate [--data DIR] provision -m MANIFEST    provision from a manifest (NEW Mac)
 migrate [--data DIR] provision --list         list available manifests

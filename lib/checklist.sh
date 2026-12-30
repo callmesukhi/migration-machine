@@ -156,6 +156,7 @@ EOF
 }
 
 # cl_app_path BUNDLE_ID -> the installed app with that bundle id; 1 when there is none.
+# Call cl_app_index first in the calling shell, so a $(cl_app_path ...) reuses it.
 cl_app_path() {
   local p
   cl_app_index
@@ -204,6 +205,9 @@ cl_capture_perms() {
   local svc t client app name
   cl_tcc_load
   [ "$CL_TCC_OK" = 1 ] || return 1
+  # Build the app index here: cl_app_path runs in $(...) below, so an index it built
+  # there would be thrown away and built again for every permission.
+  cl_app_index
   while IFS="$TAB" read -r svc t client; do
     [ -n "$client" ] || continue
     if [ "$t" = 0 ]; then

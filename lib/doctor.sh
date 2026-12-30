@@ -10,7 +10,8 @@
 #
 # Usage:
 #   migrate doctor              # everything that can be checked offline
-#   migrate doctor --online     # also test your SSH login to GitHub (uses the network)
+#   migrate doctor --online     # also test your SSH login to GitHub, and that GitHub still
+#                               # accepts the GitHub CLI sign-ins (uses the network)
 #
 # Exit codes: 0 all good | 1 something is wrong | 3 works, but review the warnings
 #
@@ -300,16 +301,19 @@ doctor_repos() {
 }
 
 doctor_finish() {
-  local out st label note skipped=0
+  local out st label note skipped=0 net=--offline
   section "Only you can do these (migrate finish)"
   if [ "$HAVE_DATA" = "1" ]; then
     # finish.sh --status only reads: this Mac's permissions, gh's sign-in, its own marks.
-    out="$(/bin/bash "$LIB_DIR/finish.sh" --status 2>/dev/null)"
+    # With --online it also asks GitHub whether a saved gh sign-in still works.
+    [ "$ONLINE" = "1" ] && net=--online
+    out="$(/bin/bash "$LIB_DIR/finish.sh" --status "$net" 2>/dev/null)"
     while IFS="$TAB" read -r st label note; do
       case "$st" in
         done)    check_pass "$label${note:+ ($note)}" ;;
-        todo)    check_warn "$label: not done yet. Run: migrate finish" ;;
-        ask)     check_info "$label: finish cannot check this one; it asks you. Run: migrate finish" ;;
+        todo)    check_warn "$label: not done yet${note:+ ($note)}. Run: migrate finish" ;;
+        ask)     if [ -n "$note" ]; then check_info "$label: $note"
+                 else check_info "$label: finish cannot check this one; it asks you. Run: migrate finish"; fi ;;
         wait)    check_info "$label: $note" ;;
         skipped) skipped=$((skipped + 1)) ;;
         error)   check_fail "$label" ;;

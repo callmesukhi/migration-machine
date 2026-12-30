@@ -2935,6 +2935,49 @@ XENV=()
 run "" finish --bogus
 check "F12 an unknown flag is a usage error (exit 2)" rc_is 2
 
+# A saved GitHub sign-in is not proof that it works: finish asks GitHub. Here
+# github.com's token works and GitHub rejects ghe.example.com's.
+mkdir -p "$SB/gh" "$SB/bin"; printf 'revoked\n' > "$SB/gh/ghe.example.com"
+XENV=(FAKE_GH_STATE="$SB/gh")
+run "" finish --list
+check "F13 a sign-in GitHub accepts is done" out_has "[ ok ] GitHub CLI: sign in to github.com as octocat"
+check "F13 one it rejects is to do, though gh has a token for it" out_has "[todo] GitHub CLI: sign in to ghe.example.com as mona"
+check "F13 (and says why)" out_has "gh has a saved sign-in, but GitHub did not accept it (or could not be reached)"
+check "F13 it asks each host for its user" grep -qxF "gh api --hostname ghe.example.com user --silent" "$FL"
+n_api="$(grep -c '^gh api' "$FL")"
+run "" finish --list --offline
+check "F13 --offline does not ask GitHub" test "$(grep -c '^gh api' "$FL")" = "$n_api"
+check "F13 and does not say a saved sign-in works" out_has "gh has a saved sign-in, not checked with GitHub. To check it: migrate finish"
+check "F13 (none is ticked)" out_lacks "[ ok ] GitHub CLI"
+run "" doctor
+check "F13 doctor stays offline" test "$(grep -c '^gh api' "$FL")" = "$n_api"
+check "F13 (and says how to check)" out_has "gh has a saved sign-in, not checked with GitHub. To check it: migrate doctor --online"
+printf '#!/bin/sh\necho "Hi octocat! You have successfully authenticated, but GitHub does not provide shell access."\n' > "$SB/bin/ssh"; chmod 755 "$SB/bin/ssh"
+XENV=(FAKE_GH_STATE="$SB/gh" PATH="$SB/bin:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" doctor --online
+check "F13 doctor --online asks GitHub" test "$(grep -c '^gh api' "$FL")" -gt "$n_api"
+check "F13 and warns about the sign-in it rejects" out_has "[warn] GitHub CLI: sign in to ghe.example.com as mona: not done yet (gh has a saved sign-in, but GitHub did not accept it (or could not be reached)). Run: migrate finish"
+XENV=()
+
+# Capture reads each app's Info.plist once, however many permissions point at apps.
+sandbox f14; seed_home; mkdir -p "$SB/bin"
+for n in 1 2 3 4 5; do
+  mkdir -p "$SYS/Applications/Bin$n.app/Contents"
+  printf 'bplist00 com.example.bin%s\n' "$n" > "$SYS/Applications/Bin$n.app/Contents/Info.plist"
+done
+rows=""; for n in 1 2 3 4 5; do rows="$rows kTCCServiceAccessibility\\t0\\tcom.example.bin$n"; done
+# shellcheck disable=SC2086  # one row per word
+tcc "$H/$TCCDB" $rows
+printf '%s\n' '#!/bin/sh' 'echo "plutil $*" >> "$FAKE_LOG"' \
+  'case "$1 $2" in "-extract CFBundleIdentifier") for f; do :; done; sed -n "s/^bplist00 //p" "$f"; exit 0 ;; esac' \
+  'if [ -x /usr/bin/plutil ]; then exec /usr/bin/plutil "$@"; fi' 'exit 1' > "$SB/bin/plutil"
+chmod 755 "$SB/bin/plutil"
+XENV=(CAPTURE_SECRETS=0 PATH="$SB/bin:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+run "" capture
+check "F14 an app with a binary Info.plist is found" file_has "$D/manifest/finish-list.tsv" "$(printf 'perm\tkTCCServiceAccessibility\t0\tcom.example.bin5\tBin5')"
+check "F14 each app's Info.plist is read once" test "$(grep -c '^plutil -extract CFBundleIdentifier' "$FL")" = 5
+XENV=()
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do

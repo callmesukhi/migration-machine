@@ -166,7 +166,7 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
       <tr><td><code>migrate restore [--yes]</code></td><td>Restore captured config (no provisioning). Backs up whatever it replaces.</td></tr>
       <tr><td><code>migrate restore --only PHASE</code></td><td>One phase: brew, dotfiles, config, editors, apps, macos, browser, fonts, extras, toolchains, secrets, repos.</td></tr>
       <tr><td><code>migrate doctor [--online]</code></td><td>Compare this Mac with the capture: pass, warn or fail per area (NEW Mac).</td></tr>
-      <tr><td><code>migrate finish [--list|--reset]</code></td><td>Walk through the app permissions and sign-ins only you can do, check each one, and save a final report (NEW Mac).</td></tr>
+      <tr><td><code>migrate finish [--list|--reset] [--offline]</code></td><td>Walk through the app permissions and sign-ins only you can do, check each one, and save a final report (NEW Mac). <code>--offline</code> does not ask GitHub whether a saved sign-in still works.</td></tr>
       <tr><td><code>migrate undo [--list|--dry-run|--all|--force]</code></td><td>Roll a restore or admin run back from its journal.</td></tr>
       <tr><td><code>migrate bootstrap -m M</code></td><td>Ensure Xcode CLT, then provision (bare Mac).</td></tr>
       <tr><td><code>migrate admin</code></td><td>List the steps that need your password and which are done. Asks for nothing.</td></tr>

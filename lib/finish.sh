@@ -14,6 +14,7 @@
 #   migrate finish            # go through the open items, then write the report
 #   migrate finish --list     # only show the checklist (changes nothing)
 #   migrate finish --reset    # forget the items you marked as done or skipped
+#   migrate finish --offline  # do not ask GitHub whether a saved sign-in still works
 #
 # At each item: Enter = do it (or check it again), s = skip it (not needed on this
 # Mac), q = stop for now. Run it again any time: it picks up where you left off.
@@ -28,6 +29,7 @@ umask 077
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 MODE=walk
+ONLINE_CHECK=""
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 while [ $# -gt 0 ]; do
@@ -35,11 +37,18 @@ while [ $# -gt 0 ]; do
     --list)   MODE=list ;;
     --reset)  MODE=reset ;;
     --status) MODE=status ;;   # for doctor: one line per item, changes nothing
+    --offline) ONLINE_CHECK=0 ;;
+    --online)  ONLINE_CHECK=1 ;;  # for doctor --online
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
+# A saved GitHub sign-in is checked with GitHub itself (a token can be expired or
+# revoked). doctor stays offline unless you ask for doctor --online.
+if [ -z "$ONLINE_CHECK" ]; then
+  if [ "$MODE" = status ]; then ONLINE_CHECK=0; else ONLINE_CHECK=1; fi
+fi
 
 : "${MIGRATION_DATA:=$HOME/migration-data}"
 BASE="$MIGRATION_DATA"
@@ -336,7 +345,15 @@ item_status() {
       fi ;;
     gh)
       if ! has_cmd gh; then ST="wait"; ST_NOTE="install the GitHub CLI first (brew install gh)"; return 0; fi
-      if gh auth token --hostname "${IT_A[$i]}" >/dev/null 2>&1; then ST="done"; else ST="todo"; fi
+      if ! gh auth token --hostname "${IT_A[$i]}" >/dev/null 2>&1; then ST="todo"; return 0; fi
+      # gh auth token only shows that a token is saved, not that GitHub still accepts it.
+      if [ "$ONLINE_CHECK" = 1 ]; then
+        if gh api --hostname "${IT_A[$i]}" user --silent >/dev/null 2>&1; then ST="done"
+        else ST="todo"; ST_NOTE="gh has a saved sign-in, but GitHub did not accept it (or could not be reached)"; fi
+        return 0
+      fi
+      if [ "$m" = "done" ]; then ST="done"; ST_NOTE="marked as done before; not checked with GitHub this time"
+      else ST="ask"; ST_NOTE="gh has a saved sign-in, not checked with GitHub. To check it: $(online_hint)"; fi
       return 0 ;;
     aws)
       if ! has_cmd aws; then ST="wait"; ST_NOTE="install the AWS CLI first (brew install awscli)"; return 0; fi ;;
@@ -344,6 +361,10 @@ item_status() {
       if ! has_cmd docker; then ST="wait"; ST_NOTE="install Docker first"; return 0; fi ;;
   esac
   if [ "$m" = "done" ]; then ST="done"; ST_NOTE="you said so"; else ST="ask"; fi
+}
+
+online_hint() {
+  if [ "$MODE" = status ]; then echo "migrate doctor --online"; else echo "migrate finish"; fi
 }
 
 tag_of() {
@@ -389,7 +410,8 @@ check_item() {
     done) mark_set "${IT_ID[$i]}" "done" checked; say "  [ ok ] $(item_label "$i")"; return 0 ;;
     ask)  mark_set "${IT_ID[$i]}" "done" you; say "  [ ok ] $(item_label "$i") (marked as done: finish cannot check this one itself)"; return 0 ;;
     wait) say "  Not yet: $ST_NOTE." ;;
-    *)    say "  Not done yet: finish checked, and $(item_label "$i") is still not in place." ;;
+    *)    say "  Not done yet: finish checked, and $(item_label "$i") is still not in place."
+          [ -z "$ST_NOTE" ] || say "  ($ST_NOTE.)" ;;
   esac
   return 1
 }
@@ -507,8 +529,8 @@ print_list() {
     say "  $(tag_of "$ST") $(item_label "$i")"
     case "$ST" in
       wait) say "         $ST_NOTE" ;;
-      ask)  say "         finish cannot check this one; it asks you" ;;
-      done) [ -n "$ST_NOTE" ] && say "         $ST_NOTE" ;;
+      ask)  say "         ${ST_NOTE:-finish cannot check this one; it asks you}" ;;
+      done|todo) [ -n "$ST_NOTE" ] && say "         $ST_NOTE" ;;
     esac
   done
 }
