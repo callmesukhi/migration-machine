@@ -12,7 +12,7 @@ Run it on the old Mac:
 
 1. Scan lists every file and folder at the top of your home folder. For a few big folders it lists what is inside instead, one entry each: `~/Library`, `~/Library/Application Support`, `~/Library/Containers`, `~/Library/Group Containers`, `~/Library/CloudStorage` and `~/.config`.
 2. Each entry gets a label from a built-in list of more than a hundred rules, for shells, editors, SDKs, coding agents, browsers, Apple apps, cloud folders and more.
-3. It adds up the size of everything it would copy, and looks inside for parts that need another label: a `node_modules` folder inside your code is made again, not copied.
+3. It adds up the size of everything it would copy, and looks inside for parts that need another label: a `node_modules` folder inside your code is made again, not copied. The same rules also name whole entries, so a `~/.venv` is made again and a `~/Photos.photoslibrary` is yours to decide, just as they would be inside another folder.
 4. It lists your apps and where each one came from (the App Store, Homebrew, an installer, dragged in by hand). Only the apps that are part of macOS are left behind. An Apple app you installed yourself, like Xcode from Apple's developer site, is treated like any other app.
 5. It prints a report, and saves the whole map as JSON.
 
@@ -36,7 +36,7 @@ Cloud folders are recognised by what the cloud app itself says, not by their nam
 - Desktop and Documents count as in iCloud only when "Desktop and Documents Folders" is on;
 - a Dropbox folder counts only when the Dropbox app lists it, wherever it is in your home folder.
 
-Scan never walks into a cloud folder, so it never makes macOS download a file.
+Scan never walks into a cloud folder, so it never makes macOS download a file. That includes the list of apps: an apps folder in a cloud, or a link that leads into one, is not opened.
 
 ## Your choices
 

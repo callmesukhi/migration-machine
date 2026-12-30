@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -740,6 +741,86 @@ func TestScanHelpers(t *testing.T) {
 	for in, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567"} {
 		if got := groupDigits(in); got != want {
 			t.Errorf("groupDigits(%d) = %q", in, got)
+		}
+	}
+}
+
+// Folders the part rules name are recognised as items too, with nothing inside them
+// split off, and a choice still beats them.
+func TestScanPartRulesOnItems(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, ".venv/pyvenv.cfg", 10)
+	put(t, home, ".venv/lib/__pycache__/x", 10)
+	put(t, home, "Photos.photoslibrary/database/x", 10)
+	put(t, home, "Guest.utm/disk", 10)
+	put(t, home, "venv/no-config", 10)
+	m := scanHome(t, home, nil)
+	for rel, want := range map[string]struct {
+		rule  string
+		label Label
+	}{".venv": {"python-venv", Rebuild}, "Photos.photoslibrary": {"photos-library", Ask}, "Guest.utm": {"vm-bundles", Ask}, "venv": {"home-other", Move}} {
+		if it := itemAt(t, m, rel); it.Rule != want.rule || it.Label != want.label || len(it.Parts) != 0 {
+			t.Errorf("%s: %+v, want %s %s", rel, it, want.rule, want.label)
+		}
+	}
+	if _, exit := report(m); exit != 3 {
+		t.Errorf("exit %d with two Ask items", exit)
+	}
+	choices := filepath.Join(t.TempDir(), "c.txt")
+	if err := os.WriteFile(choices, []byte("skip\tPhotos.photoslibrary\nmove\tGuest.utm\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = scanHome(t, home, func(o *scanOptions) { o.choices = choices })
+	if it := itemAt(t, m, "Photos.photoslibrary"); it.Label != Leave || it.Suggested != Ask {
+		t.Errorf("choice on a Photos library: %+v", it)
+	}
+	if it := itemAt(t, m, "Guest.utm"); it.Label != Move {
+		t.Errorf("choice on a VM: %+v", it)
+	}
+}
+
+// The app inventory never opens a cloud folder, also when a link leads into one.
+func TestScanAppsSkipCloud(t *testing.T) {
+	home, extra := t.TempDir(), t.TempDir()
+	plist := func(root, rel, id string) {
+		writeAt(t, root, rel, []byte(`<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>`+id+`</string></dict></plist>`))
+	}
+	plist(home, "Applications/Remote.app/Contents/Info.plist", "com.example.remote")
+	plist(home, "Library/Mobile Documents/com~apple~CloudDocs/Linked.app/Contents/Info.plist", "com.example.linked")
+	plist(home, "Library/Mobile Documents/com~apple~CloudDocs/Kit/Inner.app/Contents/Info.plist", "com.example.inner")
+	plist(extra, "Local.app/Contents/Info.plist", "com.example.local")
+	link(t, filepath.Join(home, "Library/Mobile Documents/com~apple~CloudDocs/Linked.app"), extra, "Linked.app")
+	link(t, filepath.Join(home, "Library/Mobile Documents/com~apple~CloudDocs"), extra, "Drive")
+	plist(home, "Tools/Synced/Team.app/Contents/Info.plist", "com.example.team")
+	plist(home, "Tools/Mine.app/Contents/Info.plist", "com.example.mine")
+	writeAt(t, home, ".dropbox/info.json", []byte(`{"personal":{"path":"`+filepath.Join(home, "Applications")+
+		`"},"business":{"path":"`+filepath.Join(home, "Tools/Synced")+`"}}`))
+	var mu sync.Mutex
+	var listed []string
+	old := appListDir
+	appListDir = func(dir string) ([]os.DirEntry, error) {
+		mu.Lock()
+		listed = append(listed, dir)
+		mu.Unlock()
+		return old(dir)
+	}
+	t.Cleanup(func() { appListDir = old })
+	m := scanHome(t, home, func(o *scanOptions) {
+		o.appDirs = []string{filepath.Join(home, "Applications"), extra, filepath.Join(extra, "Drive"), filepath.Join(home, "Tools")}
+	})
+	if it := itemAt(t, m, "Applications"); it.Label != Cloud {
+		t.Fatalf("Applications in Dropbox: %+v", it)
+	}
+	var names []string
+	for _, a := range m.Apps {
+		names = append(names, a.Name)
+	}
+	if strings.Join(names, ",") != "Local,Mine" {
+		t.Errorf("apps %v, want Local and Mine", names)
+	}
+	for _, d := range listed {
+		if b := filepath.Base(d); b == "Applications" || b == "Drive" || b == "Synced" {
+			t.Errorf("listed the cloud folder %s", d)
 		}
 	}
 }

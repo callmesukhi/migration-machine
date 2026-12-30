@@ -39,21 +39,31 @@ var appSources = []struct{ key, name string }{
 
 var webAppPrefixes = []string{"com.google.Chrome.app.", "com.microsoft.edgemac.app.", "com.brave.Browser.app.", "org.chromium.Chromium.app.", "com.vivaldi.Vivaldi.app."}
 
+// appListDir lists a folder for the app inventory; tests watch it.
+var appListDir = os.ReadDir
+
 // findApps lists the apps in each folder, and one folder level below (Utilities,
-// Setapp, an Adobe app's folder), and says where each came from.
-func findApps(o scanOptions) []App {
+// Setapp, an Adobe app's folder), and says where each came from. It does not look
+// at anything inCloud reports, so a cloud folder is never opened.
+func findApps(o scanOptions, inCloud func(string) bool) []App {
+	if inCloud == nil {
+		inCloud = func(string) bool { return false }
+	}
 	casks := caskApps(o.caskrooms)
 	var apps []App
 	seen := map[string]bool{}
 	add := func(p, parent string) {
-		if seen[p] {
+		if seen[p] || inCloud(p) {
 			return
 		}
 		seen[p] = true
 		apps = append(apps, describeApp(p, parent, casks))
 	}
 	for _, dir := range o.appDirs {
-		ents, err := os.ReadDir(dir)
+		if inCloud(dir) {
+			continue
+		}
+		ents, err := appListDir(dir)
 		if err != nil {
 			continue
 		}
@@ -64,10 +74,10 @@ func findApps(o scanOptions) []App {
 				add(p, dir)
 				continue
 			}
-			if !e.IsDir() || strings.HasPrefix(name, ".") {
+			if !e.IsDir() || strings.HasPrefix(name, ".") || inCloud(p) {
 				continue
 			}
-			sub, err := os.ReadDir(p)
+			sub, err := appListDir(p)
 			if err != nil {
 				continue
 			}

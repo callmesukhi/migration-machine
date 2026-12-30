@@ -76,6 +76,7 @@ type Item struct {
 
 	parts      map[string]*Part
 	unreadable bool
+	whole      bool           // matched by a part rule itself (a virtual environment, a Photos library): no rules inside
 	mu         sync.Mutex     // guards the counts and parts while folders are walked in parallel
 	wg         sync.WaitGroup // folders of this item being walked by helpers
 }
@@ -152,6 +153,7 @@ type scanOptions struct {
 type scanner struct {
 	o        scanOptions
 	rootDev  uint64
+	realHome string // home with links resolved
 	parts    *partIndex
 	choiceAt map[string]string // choices for paths inside an item
 	dropbox  map[string]bool   // folders the Dropbox app syncs, anywhere in home
@@ -206,6 +208,9 @@ func buildMap(o scanOptions) (*Map, error) {
 		}
 	}
 	s.rootDev = statOf(fi).dev
+	if s.realHome, err = filepath.EvalSymlinks(home); err != nil {
+		s.realHome = home
+	}
 
 	m := &Map{Schema: scanSchema, Tool: "mm-link " + version, Created: time.Now().UTC().Format(time.RFC3339), Home: home}
 	if o.sysInfo != nil {
@@ -254,7 +259,7 @@ func buildMap(o scanOptions) (*Map, error) {
 	m.Totals = totalsOf(m.Items)
 	m.Problems, m.ProblemsTotal, m.ProblemsCopy = s.problems, s.nprob, s.ncopy
 	sort.SliceStable(m.Problems, func(i, j int) bool { return m.Problems[i].Path < m.Problems[j].Path })
-	m.Apps = findApps(o)
+	m.Apps = findApps(o, func(abs string) bool { return s.inCloud(abs, m.Items) })
 	return m, nil
 }
 
@@ -308,6 +313,13 @@ func (s *scanner) classify(items []*Item) {
 		if r == nil {
 			r = unitRule(it.Path)
 		}
+		if r == nil || r.Last {
+			// The rules for folders found inside items also name items of their own,
+			// such as ~/.venv or ~/Photos.photoslibrary.
+			if p := s.itemPartRule(it.Path); p != nil {
+				r, it.whole = p, true
+			}
+		}
 		if r == nil {
 			r = &rule{ID: "home-other", Label: Move, Kind: kindOther, Why: whyUnknown, Unknown: true}
 		}
@@ -359,6 +371,15 @@ func (s *scanner) ownRule(rel string) *rule {
 		}
 	}
 	return nil
+}
+
+// itemPartRule returns the part rule that matches the item at rel itself, if any.
+func (s *scanner) itemPartRule(rel string) *rule {
+	fi, err := os.Lstat(s.abs(rel))
+	if err != nil || fi.Mode()&fs.ModeSymlink != 0 {
+		return nil
+	}
+	return s.parts.find(rel, path.Base(rel), !fi.IsDir(), s.exists)
 }
 
 // isOwn reports whether a rule is one of migration-machine's own folders. Choices
@@ -500,6 +521,32 @@ func (s *scanner) inDropbox(rel string) bool {
 	for r := range s.dropbox {
 		if rel == r || strings.HasPrefix(rel, r+"/") {
 			return true
+		}
+	}
+	return false
+}
+
+// inCloud reports whether abs is in a place a cloud service keeps, which the scan
+// leaves unopened, also when a link leads there.
+func (s *scanner) inCloud(abs string, items []*Item) bool {
+	paths := []string{abs}
+	if real, err := filepath.EvalSymlinks(abs); err == nil && real != abs {
+		paths = append(paths, real)
+	}
+	for _, p := range paths {
+		for _, h := range []string{s.o.home, s.realHome} {
+			rel, ok := relInside(h, filepath.Clean(p))
+			if !ok {
+				continue
+			}
+			if s.inDropbox(rel) {
+				return true
+			}
+			for _, it := range items {
+				if it.Suggested == Cloud && (rel == it.Path || strings.HasPrefix(rel, it.Path+"/")) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -688,7 +735,7 @@ func (s *scanner) walk(it *Item, abs, rel string, cur *Part, depth int) {
 			// Inside migration-machine's own folders, nothing else applies.
 		} else if c, ok := s.choiceAt[crel]; ok {
 			target = it.part(crel, "choice", choiceLabel(c), kindOf(it, cur), "your choice", c)
-		} else if cur == nil && it.Choice == "" && it.partsAllowed() {
+		} else if cur == nil && it.Choice == "" && !it.whole && it.partsAllowed() {
 			// Inside a choice, the choice covers everything: rules do not apply.
 			if r := s.parts.find(crel, name, !dir, s.exists); r != nil {
 				target = it.part(crel, r.ID, r.Label, r.Kind, r.Why, "")

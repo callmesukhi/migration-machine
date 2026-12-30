@@ -1961,6 +1961,13 @@ else
   lrun "$SB/scan.sh" scan --reset '~/.zsh_history'
   check "Y3 a choice is forgotten" out_has "Forgot your choice for ~/.zsh_history"
   check "Y3 and only that one" bash -c 'grep -qF Documents/old "$1" && ! grep -qF zsh_history "$1"' _ "$S/scan/choices.txt"
+  mkdir -p "$H/01" "$H/1"
+  lrun "$SB/scan.sh" scan --skip '~/01' --move '~/1'
+  check "Y3 choices for ~/01 and ~/1 are both kept" bash -c \
+    'grep -qxF "$(printf "skip\t01")" "$1" && grep -qxF "$(printf "move\t1")" "$1"' _ "$S/scan/choices.txt"
+  lrun "$SB/scan.sh" scan --reset '~/1'
+  check "Y3 forgetting ~/1 keeps ~/01" bash -c \
+    'grep -qxF "$(printf "skip\t01")" "$1" && ! grep -qxF "$(printf "move\t1")" "$1"' _ "$S/scan/choices.txt"
   lrun "$SB/scan.sh" scan --reset all
   check "Y3 --reset all forgets every choice" absent "$S/scan/choices.txt"
 

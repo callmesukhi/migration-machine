@@ -75,6 +75,7 @@ type rule struct {
 	Why     string
 	NoWalk  bool // never open it (cloud folders: listing one can start a download)
 	Unknown bool // a catch-all: the item is shown as "not recognised yet"
+	Last    bool // only when nothing else fits: a part rule that matches the item comes first
 
 	segs []string
 	ord  int // position in the catalog, so the first match wins
@@ -233,9 +234,9 @@ var unitRules = compileRules([]rule{
 	{ID: "group-containers", Path: "Library/Group Containers/*", Label: Move, Kind: kindAppData, Why: "data an app family shares: moved"},
 
 	// Everything else is moved and shown, so nothing is dropped without a reason.
-	{ID: "library-other", Path: "Library/*", Label: Move, Kind: kindAppData, Why: "an app's folder: moved"},
-	{ID: "dot-other", Path: ".*", Label: Move, Kind: kindOther, Why: whyUnknown, Unknown: true},
-	{ID: "home-other", Path: "*", Label: Move, Kind: kindFiles, Why: "in your home folder: moved"},
+	{ID: "library-other", Path: "Library/*", Last: true, Label: Move, Kind: kindAppData, Why: "an app's folder: moved"},
+	{ID: "dot-other", Path: ".*", Last: true, Label: Move, Kind: kindOther, Why: whyUnknown, Unknown: true},
+	{ID: "home-other", Path: "*", Last: true, Label: Move, Kind: kindFiles, Why: "in your home folder: moved"},
 })
 
 var partRules = compileRules([]rule{

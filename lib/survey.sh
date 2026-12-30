@@ -106,7 +106,8 @@ set_choice() {
   if [ -f "$CHOICES" ]; then
     grep -qF -x -- "move$TAB$rel" "$CHOICES" && had=1
     grep -qF -x -- "skip$TAB$rel" "$CHOICES" && had=1
-    REL="$rel" awk -F'\t' '$2 != ENVIRON["REL"]' "$CHOICES" > "$tmp" || { rm -f "$tmp"; fail "cannot read $(tilde "$CHOICES")"; exit "$EXIT_FAIL"; }
+    # Compared as strings: as numbers, 01 and 1 would be the same path.
+    REL="$rel" awk -F'\t' '($2 "") != (ENVIRON["REL"] "")' "$CHOICES" > "$tmp" || { rm -f "$tmp"; fail "cannot read $(tilde "$CHOICES")"; exit "$EXIT_FAIL"; }
   fi
   [ -n "$what" ] && printf '%s\t%s\n' "$what" "$rel" >> "$tmp"
   mv -f "$tmp" "$CHOICES" || { rm -f "$tmp"; fail "cannot save $(tilde "$CHOICES")"; exit "$EXIT_FAIL"; }
