@@ -1812,7 +1812,7 @@ else
   check "X1 the received folder is private" mode_is "$ND" drwx------
   check "X1 no staging folder is left" absent "$ND.incoming"
   check "X1 the helper is built on first use" bash -c '[ -x "$1/bin/mm-link" ] && [ -s "$1/bin/mm-link.src" ]' _ "$LROOT"
-  check "X1 and only once" bash -c '[ "$(printf "%s\n%s\n" "$1" "$2" | grep -c "Building the transfer helper")" = 1 ]' _ "$NOUT" "$OOUT"
+  check "X1 and only once" bash -c '[ "$(printf "%s\n%s\n" "$1" "$2" | grep -c "Building the helper")" = 1 ]' _ "$NOUT" "$OOUT"
 
   # --- X2: a wrong code sends nothing ------------------------------------------
   sandbox l2new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"; side new
@@ -1888,16 +1888,16 @@ else
   lrun "$OLDSB/old.sh" send --skip-capture --to 127.0.0.1:9
   check "X4 send refuses an unfinished capture (exit 1)" rc_is 1
   check "X4 and says nothing was sent" out_has "nothing was sent"
-  check "X4 an up-to-date helper is not rebuilt" out_lacks "Building the transfer helper"
+  check "X4 an up-to-date helper is not rebuilt" out_lacks "Building the helper"
   # A release stamps its helper on a build machine; the Mac running it may use
   # another language setting, which sorts file names differently.
   sed 's/ LC_ALL=C / LC_ALL=en_US.UTF-8 /' "$OLDSB/old.sh" > "$OLDSB/old-en.sh"; chmod +x "$OLDSB/old-en.sh"
   lrun "$OLDSB/old-en.sh" send --skip-capture --to 127.0.0.1:9
-  check "X4 nor under another language setting" out_lacks "Building the transfer helper"
+  check "X4 nor under another language setting" out_lacks "Building the helper"
   rm -f "$OD/.capture-in-progress"
   printf '\n// changed\n' >> "$LROOT/link/main.go"
   lrun "$OLDSB/old.sh" send --skip-capture --to 127.0.0.1:9
-  check "X5 a helper built from older source is rebuilt" out_has "Building the transfer helper"
+  check "X5 a helper built from older source is rebuilt" out_has "Building the helper"
   check "X5 an unreachable new Mac is reported (exit 1)" rc_is 1
   check "X5 with what to check" out_has "could not connect to the new Mac"
 
@@ -1918,6 +1918,72 @@ else
   lrun "$SB/nogo.sh" send --to
   check "X7 --to without an address is refused (exit 2)" rc_is 2
   check "X7 and nothing is captured" absent "$D/payload"
+
+  # --- Y1: migrate scan maps the home folder and changes nothing ------------------
+  # X6 removed the helper. Scan builds it again on first use, in another home:
+  # Go keeps its own usage counters in the home it builds in.
+  sandbox y0; side scan
+  lrun "$SB/scan.sh" scan
+  check "Y1 scan builds the helper on first use" out_has "Building the helper"
+  sandbox y1; seed_home; side scan
+  mkdir -p "$H/code/app/node_modules/m" "$H/Documents/old" "$H/Library/Caches/c"
+  echo '{}' > "$H/code/app/package.json"; echo x > "$H/code/app/node_modules/m/i.js"
+  echo hist > "$H/.zsh_history"; echo note > "$H/Documents/old/a.txt"; echo c > "$H/Library/Caches/c/f"
+  before="$(snap "$H")"
+  lrun "$SB/scan.sh" scan
+  check "Y1 a scan with something to decide exits 3" rc_is 3
+  check "Y1 it says it only reads" out_has "Scanning this Mac (read-only)"
+  check "Y1 shell history is left for you to decide" out_has "Move it: migrate scan --move ~/.zsh_history"
+  check "Y1 node_modules is made again, not copied" out_has "~/code/app/node_modules"
+  check "Y1 caches are left behind" out_has "~/Library/Caches"
+  check "Y1 the home folder is unchanged" test "$before" = "$(snap "$H")"
+  check "Y1 the map is saved where only you can read it" mode_is "$S/scan/latest.json" -rw-------
+  check "Y1 in a private folder" mode_is "$S/scan" drwx------
+  check "Y1 the map is JSON" python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$S/scan/latest.json"
+
+  # --- Y2: choices are recorded, then followed ------------------------------------
+  lrun "$SB/scan.sh" scan --move '~/.zsh_history' --skip "$H/Documents/old"
+  check "Y2 recording choices exits 0" rc_is 0
+  check "Y2 and says what was recorded" out_has "Recorded: leave ~/Documents/old on this Mac"
+  check "Y2 without scanning" out_lacks "Scanning this Mac"
+  check "Y2 in a file only you can read" mode_is "$S/scan/choices.txt" -rw-------
+  lrun "$SB/scan.sh" scan --move "$H/.zsh_history"
+  check "Y2 a path is recorded once" test "$(grep -c zsh_history "$S/scan/choices.txt")" = 1
+  lrun "$SB/scan.sh" scan
+  check "Y2 with everything decided, the scan exits 0" rc_is 0
+  check "Y2 and lists your choices" out_has "skip ~/Documents/old"
+  JSON="$("$SB/scan.sh" scan --json 2>/dev/null)"
+  check "Y2 --json prints only JSON, with the choices" python3 -c \
+    'import json, sys; m = json.loads(sys.argv[1]); assert len(m["choices"]) == 2' "$JSON"
+  check "Y2 the home folder is still unchanged" test "$before" = "$(snap "$H")"
+
+  # --- Y3: choices can be forgotten -----------------------------------------------
+  lrun "$SB/scan.sh" scan --reset '~/.zsh_history'
+  check "Y3 a choice is forgotten" out_has "Forgot your choice for ~/.zsh_history"
+  check "Y3 and only that one" bash -c 'grep -qF Documents/old "$1" && ! grep -qF zsh_history "$1"' _ "$S/scan/choices.txt"
+  mkdir -p "$H/01" "$H/1"
+  lrun "$SB/scan.sh" scan --skip '~/01' --move '~/1'
+  check "Y3 choices for ~/01 and ~/1 are both kept" bash -c \
+    'grep -qxF "$(printf "skip\t01")" "$1" && grep -qxF "$(printf "move\t1")" "$1"' _ "$S/scan/choices.txt"
+  lrun "$SB/scan.sh" scan --reset '~/1'
+  check "Y3 forgetting ~/1 keeps ~/01" bash -c \
+    'grep -qxF "$(printf "skip\t01")" "$1" && ! grep -qxF "$(printf "move\t1")" "$1"' _ "$S/scan/choices.txt"
+  lrun "$SB/scan.sh" scan --reset all
+  check "Y3 --reset all forgets every choice" absent "$S/scan/choices.txt"
+
+  # --- Y4: what cannot be a choice is refused, and nothing is recorded ------------
+  lrun "$SB/scan.sh" scan --move /etc/hosts
+  check "Y4 a path outside the home folder is refused (exit 2)" rc_is 2
+  lrun "$SB/scan.sh" scan --move "$H"
+  check "Y4 the whole home folder is refused (exit 2)" rc_is 2
+  check "Y4 and says why" out_has "whole home folder"
+  lrun "$SB/scan.sh" scan --move "$H/.zshrc" --skip "$H/nope"
+  check "Y4 a missing path is refused (exit 2)" rc_is 2
+  check "Y4 and the good path before it is not recorded either" absent "$S/scan/choices.txt"
+  lrun "$SB/scan.sh" scan --json --skip "$H/.zshrc"
+  check "Y4 recording and scanning at once is refused (exit 2)" rc_is 2
+  lrun "$SB/scan.sh" scan --everything
+  check "Y4 an unknown option is refused (exit 2)" rc_is 2
 fi
 
 printf '\n== repositories ==\n'

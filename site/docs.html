@@ -84,14 +84,18 @@ migrate wizard</pre></div>
     </ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate audit">copy</button></div>
 <pre>./migrate audit        # add --root ~/clients for code outside the usual folders</pre></div>
-    <ol start="3"><li>Capture. Using <code>migrate send</code>? It does this and the next steps for you. Each capture replaces the folder's <code>payload/</code> and <code>manifest/</code> as a whole:</li></ol>
+    <ol start="3"><li><b>Map it.</b> <code>migrate scan</code> only reads too. It labels everything in your home folder and your apps: move it, make it again, already in a cloud, leave it, or yours to decide. It also says what it could not read. Record a decision with <code>--move</code> or <code>--skip</code>. For now this is a map to read: capture still moves its fixed list. Details in <a href="https://github.com/callmesukhi/migration-machine/blob/main/docs/SCAN.md" target="_blank" rel="noopener">docs/SCAN.md</a>.</li></ol>
+    <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate scan">copy</button></div>
+<pre>./migrate scan                          # the map; exits 3 while something waits for you
+./migrate scan --skip ~/Documents/old   # leave it on this Mac</pre></div>
+    <ol start="4"><li>Capture. Using <code>migrate send</code>? It does this and the next steps for you. Each capture replaces the folder's <code>payload/</code> and <code>manifest/</code> as a whole:</li></ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration capture">copy</button></div>
 <pre>./migrate --data ~/Sync/migration capture</pre></div>
     <div class="note"><span class="ni"><svg class="i" aria-hidden="true"><use href="icons.svg#warning"/></svg></span><div><b>Store the passphrase in a password manager.</b> You're asked to set one for the encrypted secrets bundle. Lose it and the bundle is unrecoverable.</div></div>
-    <ol start="4"><li><b>Write down the fingerprint</b> capture prints at the end (<code>Fingerprint: 3fa9c2d1e07b44aa</code>). It is how you will know on the new Mac that the folder is the one you made.</li><li>Read the end of the output. Capture names every credential file it kept out of the plaintext, and exits 3 if anything needs a decision. The full report is <code>manifest/capture-report.txt</code>.</li><li>Prove it, including that your passphrase really opens the bundle:</li></ol>
+    <ol start="5"><li><b>Write down the fingerprint</b> capture prints at the end (<code>Fingerprint: 3fa9c2d1e07b44aa</code>). It is how you will know on the new Mac that the folder is the one you made.</li><li>Read the end of the output. Capture names every credential file it kept out of the plaintext, and exits 3 if anything needs a decision. The full report is <code>manifest/capture-report.txt</code>.</li><li>Prove it, including that your passphrase really opens the bundle:</li></ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration verify --secrets">copy</button></div>
 <pre>./migrate --data ~/Sync/migration verify --secrets</pre></div>
-    <ol start="7"><li>Let your transport (cloud sync, drive) finish copying the folder.</li></ol>
+    <ol start="8"><li>Let your transport (cloud sync, drive) finish copying the folder.</li></ol>
     <p><b>Your code.</b> Capture finds the git repositories in <code>~/code</code>, <code>~/src</code>, <code>~/Developer</code> and similar folders (or your whole home folder when none exist, skipping hidden folders); list others in <code>repo-roots.txt</code> in the data folder. On the new Mac each one is cloned again from its remote, so only what the remote lacks travels, encrypted: commits on no remote (with the Git LFS file contents they point at), branches, tags, notes, stashes, staged and unstaged changes, untracked files, and git-ignored secret files like <code>.env</code>. Build output and caches stay behind. Capture asks each remote what it has now (without changing your repositories), so a branch merged and deleted there still travels, and a repository whose remote cannot be reached travels whole. If a remote may be force-pushed before you restore, or the new Mac cannot reach it, capture with <code>CAPTURE_REPOS_FULL=1</code> to carry whole histories; <code>CAPTURE_REPOS=0</code> carries none. A repository in the middle of a merge or a rebase is not carried until you finish or stop it. One whose git folder is kept apart (<code>git init --separate-git-dir</code>) travels like any other. Linked worktrees and submodules are not carried on their own, so push their unfinished work first.</p>
 
     <h2 id="new-mac">On the new Mac</h2>
@@ -150,6 +154,8 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
     <h2 id="commands">Commands</h2>
     <div class="tbl"><table class="ref">
       <tr><th>Command</th><th>What it does</th></tr>
+      <tr><td><code>migrate scan [--all] [--json]</code></td><td>Map everything in your home folder and your apps, and what a move does with each: move, make again, already in a cloud, leave, or you decide. Read-only (OLD Mac).</td></tr>
+      <tr><td><code>migrate scan --move|--skip|--reset PATH</code></td><td>Record your decision for a file or folder in your home folder. <code>--reset all</code> forgets every choice.</td></tr>
       <tr><td><code>migrate audit</code></td><td>Find what exists only on this Mac: unpushed git work, secret-looking files, hand-installed apps. Read-only (OLD Mac).</td></tr>
       <tr><td><code>migrate receive [--no-bonjour]</code></td><td>Wait for the old Mac, receive its data folder, check it, and preview the restore (NEW Mac, start it first).</td></tr>
       <tr><td><code>migrate receive --install</code></td><td>The same, and install the Command Line Tools, Homebrew and your Brewfile while the files arrive. One password, asked before pairing.</td></tr>

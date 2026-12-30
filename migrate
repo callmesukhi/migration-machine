@@ -5,6 +5,9 @@
 #   migrate [--data DIR] <command> [options]
 #
 # Commands (in the order you use them):
+#   scan         Map everything in your home folder and what the move does
+#                with each item; you decide what is unclear. Changes
+#                nothing.                                                   (OLD Mac)
 #   audit        List what exists only on this Mac: unpushed git work,
 #                local-only branches, apps outside Homebrew, launch agents.  (OLD Mac)
 #   capture      Export this Mac's config, keys and git work into the data
@@ -38,6 +41,7 @@
 # Default: ~/migration-data
 #
 # Examples:
+#   migrate scan                                   # old Mac: see everything, decide what moves
 #   migrate audit                                  # old Mac: what would a capture miss?
 #   migrate receive                                # new Mac, then on the old Mac: migrate send
 #   migrate --data ~/Sync/migration capture
@@ -72,6 +76,7 @@ cmd="${1:-help}"
 [ $# -gt 0 ] && shift
 
 case "$cmd" in
+  scan)      exec /bin/bash "$MIGRATE_ROOT/lib/survey.sh"    "$@" ;;
   audit)     exec /bin/bash "$MIGRATE_ROOT/lib/audit.sh"     "$@" ;;
   capture)   exec /bin/bash "$MIGRATE_ROOT/lib/capture.sh"   "$@" ;;
   send)      exec /bin/bash "$MIGRATE_ROOT/lib/link.sh" send    "$@" ;;

@@ -40,6 +40,8 @@ Usage:
                   [--early DIR --first PATH...]
   mm-link send    --dir DIR [--to HOST:PORT] [--fingerprint HEX] [--name NAME]
                   [--wait 2m] [--reconnect 5m]
+  mm-link scan    [--home DIR] [--out FILE] [--json] [--all] [--top N]
+                  [--choices FILE] [--apps DIR:DIR] [--caskroom DIR:DIR]
   mm-link detach  -- COMMAND [ARG...]
   mm-link version
 
@@ -47,13 +49,19 @@ receive --first PATH (repeatable) asks for that file of the data folder (like
 manifest/Brewfile) before the rest, and --early DIR gets a copy of it as soon as
 it is proven to match the fingerprint, while the rest is still arriving.
 
+scan lists everything in the home folder (DIR, default your own) and what a
+migration would do with each item, and the apps in /Applications and
+~/Applications. It reads names and sizes only and changes nothing. --out saves
+the map as JSON; --json prints it instead of the report. "migrate scan" runs it.
+
 detach runs COMMAND away from this terminal, in a session of its own: it cannot
 read what you type or ask for a password, and Ctrl-C there does not reach it.
 INT, TERM and HUP sent to mm-link are passed on to it. It exits with COMMAND's
 exit code ("migrate receive --install" runs brew bundle this way).
 
 Exit codes: 0 done, 1 failed, 2 refused (nothing was done), 3 sent but not
-confirmed by the new Mac, 130 stopped with Ctrl-C.
+confirmed by the new Mac (for scan: something is waiting for you to decide, or
+could not be read), 130 stopped with Ctrl-C.
 `
 
 const (
@@ -116,6 +124,8 @@ func run(args []string, in io.Reader, out, errw io.Writer) int {
 		err = cmdSend(args[1:], in, out, errw)
 	case "receive":
 		err = cmdReceive(args[1:], in, out, errw)
+	case "scan":
+		return cmdScan(args[1:], out, errw)
 	default:
 		fmt.Fprintf(errw, "ERROR: unknown command %q\n\n%s", args[0], usage)
 		return 2
