@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 - `migrate receive --install`: installs while the files arrive. The new Mac
   installs the Command Line Tools and Homebrew in the background (your password

@@ -46,7 +46,7 @@
 #
 set -o pipefail
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 export MIGRATE_VERSION="$VERSION"
 
 SOURCE="${BASH_SOURCE[0]}"
