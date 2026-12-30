@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# undo.sh - roll back a restore. RUN THIS ON THE NEW MAC.
+# undo.sh - roll back a restore, or the system files an admin step changed.
+# RUN THIS ON THE NEW MAC.
 #
 # Every `migrate restore` that changes something keeps a journal and a backup of
 # whatever it overwrote, on this Mac (~/.migration-machine-state/restores/<run>). This
@@ -8,6 +9,11 @@
 # replaced get their original back, preference domains it imported are put back
 # (or deleted when the domain did not exist before), and git repositories it rebuilt
 # are moved out of the way, to <run>/undone-repos/ (never deleted).
+#
+# The admin steps (`migrate admin`, and the start of `migrate provision`) keep a
+# journal too, in ~/.migration-machine-state/admin/<run>, for the system files they
+# change (/etc/hosts, /etc/pam.d). Undoing those runs puts the old files back; it
+# asks for your password once, for all of them, and forgets it again.
 #
 # It never destroys work you did after the restore: a file or a repository that no
 # longer matches what the restore left is KEPT and reported, and so is a preference domain that a
@@ -23,9 +29,10 @@
 #   migrate undo RUN_ID         # a specific run (see --list); may be repeated
 #   migrate undo --force        # also replace files you edited after the restore
 #
-# NOT undone, because the restore does not journal them: Homebrew packages, editor
-# extensions, node/python/ruby versions and other tools it installed, and empty
-# folders it created. Remove those with `brew uninstall`, `nvm uninstall`, etc.
+# NOT undone, because they are not journaled: Homebrew packages, editor extensions,
+# node/python/ruby versions and other tools a restore installed, empty folders it
+# created, and what the admin steps installed (Command Line Tools, Homebrew,
+# MacPorts, ports, swiftDialog). Remove those with `brew uninstall`, etc.
 #
 # Exit codes: 0 undone | 1 something failed | 2 bad usage | 3 done, but some files were kept
 #
@@ -69,55 +76,73 @@ fi
 
 STATE="$(state_dir)"
 ROOT="$STATE/restores"
-RUN_RE='^restore-[0-9]{8}-[0-9]{6}(-[0-9]+)?$'
+ADMIN_ROOT="$STATE/admin"
+RUN_RE='^(restore|admin)-[0-9]{8}-[0-9]{6}(-[0-9]+)?$'
+
+# run_dir NAME -> where that run's journal and backups are.
+run_dir() { case "$1" in admin-*) printf '%s/%s\n' "$ADMIN_ROOT" "$1" ;; *) printf '%s/%s\n' "$ROOT" "$1" ;; esac; }
+is_admin() { case "$1" in admin-*) return 0 ;; esac; return 1; }
 
 # say TAG TEXT [NOTE]
 say() { printf '  %-8s %s%s\n' "$1" "$2" "${3:+  $3}" | tee -a "$LOG"; }
 
+# list_runs [-r] -> every restore and admin run, oldest first (by time, then name);
+# with -r, newest first.
 list_runs() {
   local d n
-  [ -d "$ROOT" ] || return 0
-  for d in "$ROOT"/restore-*; do
+  for d in "$ROOT"/restore-* "$ADMIN_ROOT"/admin-*; do
     [ -d "$d" ] || continue
     n="$(basename "$d")"
-    printf '%s\n' "$n" | grep -qE "$RUN_RE" && printf '%s\n' "$n"
-  done | LC_ALL=C sort
+    printf '%s\n' "$n" | grep -qE "$RUN_RE" && printf '%s\t%s\n' "${n#*-}" "$n"
+  done | LC_ALL=C sort ${1:+"$1"} | cut -f2
 }
 
-is_undone() { [ -f "$ROOT/$1/undone" ]; }
+is_undone() { [ -f "$(run_dir "$1")/undone" ]; }
+# An admin run with no journal recorded no change (each one failed before it was
+# made), so there is nothing in it to undo.
+is_empty_admin() { is_admin "$1" && [ ! -f "$(run_dir "$1")/journal.tsv" ]; }
 
 # run_when NAME -> 2026-01-31 10:15:00
 run_when() {
-  local s="${1#restore-}"
+  local s="${1#*-}"
   printf '%s-%s-%s %s:%s:%s\n' "${s:0:4}" "${s:4:2}" "${s:6:2}" "${s:9:2}" "${s:11:2}" "${s:13:2}"
 }
 
-# resolve_run ARG -> the run folder name, or fail. Accepts the full name or the stamp.
+# resolve_run ARG -> the run folder name, or fail. Accepts the full name or the stamp
+# (a stamp that names both a restore and an admin run is ambiguous: give the name).
 resolve_run() {
-  local a="$1" c
+  local a="$1" c found=""
   case "$a" in ''|*/*|*..*) return 1 ;; esac
-  for c in "$a" "restore-$a"; do
-    if printf '%s\n' "$c" | grep -qE "$RUN_RE" && [ -d "$ROOT/$c" ]; then printf '%s\n' "$c"; return 0; fi
+  for c in "$a" "restore-$a" "admin-$a"; do
+    if printf '%s\n' "$c" | grep -qE "$RUN_RE" && [ -d "$(run_dir "$c")" ]; then
+      [ "$c" = "$a" ] && { printf '%s\n' "$c"; return 0; }
+      [ -n "$found" ] && return 2
+      found="$c"
+    fi
   done
+  [ -n "$found" ] && { printf '%s\n' "$found"; return 0; }
   return 1
 }
 
 count_rows() { local n=0; [ -f "$1" ] && n="$(grep -c "^$2$TAB" "$1")"; echo "${n:-0}"; }
 
 do_list() {
-  local r n new chg def status kept
+  local r n new chg def status kept j
   if [ -z "$(list_runs)" ]; then
-    log "No restore has been run on this Mac, so there is nothing to undo."
+    log "No restore or admin step has been run on this Mac, so there is nothing to undo."
     return 0
   fi
   printf '  %-26s %-20s %5s %5s  %s\n' "RUN" "WHEN" "FILES" "PREFS" "STATUS"
   while IFS= read -r r; do
-    new="$(count_rows "$ROOT/$r/journal.tsv" NEW)"
-    chg="$(count_rows "$ROOT/$r/journal.tsv" CHG)"
-    def="$(count_rows "$ROOT/$r/journal.tsv" DEF)"
-    n=$((new + chg))
-    if is_undone "$r"; then
-      kept="$(sed -n 's/.* kept=\([0-9]*\).*/\1/p' "$ROOT/$r/undone" | head -1)"
+    j="$(run_dir "$r")/journal.tsv"
+    new="$(count_rows "$j" NEW)"
+    chg="$(count_rows "$j" CHG)"
+    def="$(count_rows "$j" DEF)"
+    n=$((new + chg + $(count_rows "$j" SYS)))
+    if is_empty_admin "$r"; then
+      status="nothing to undo (no change was recorded)"
+    elif is_undone "$r"; then
+      kept="$(sed -n 's/.* kept=\([0-9]*\).*/\1/p' "$(run_dir "$r")/undone" | head -1)"
       status="undone"
       [ "${kept:-0}" -gt 0 ] && status="undone ($kept item(s) kept: changed since; --force to finish)"
     else
@@ -465,29 +490,34 @@ EOF
 
 # ----------------------------------------------------------------------------
 main() {
-  local targets=() r a
+  local targets=() r a rc admin_dirs=() counts restore_n=0 flags=() sorted=() a_rm a_rs a_kept a_fail
   case "$ACTION" in list) do_list; exit $? ;; esac
 
   if [ "${#IDS[@]}" -gt 0 ]; then
     for a in "${IDS[@]}"; do
-      if r="$(resolve_run "$a")"; then targets+=("$r")
-      else fail "no restore run called '$a'. See: migrate undo --list"; fi
+      rc=0; r="$(resolve_run "$a")" || rc=$?
+      case "$rc" in
+        0) targets+=("$r") ;;
+        2) fail "'$a' names both a restore run and an admin run: use restore-$a or admin-$a. See: migrate undo --list" ;;
+        *) fail "no run called '$a'. See: migrate undo --list" ;;
+      esac
     done
     [ "$N_ERROR" -gt 0 ] && exit "$EXIT_FAIL"
   else
     while IFS= read -r r; do
       [ -n "$r" ] || continue
       is_undone "$r" && continue
+      is_empty_admin "$r" && continue
       targets+=("$r")
       [ "$ALL" = "1" ] || break
     done <<EOF
-$(list_runs | LC_ALL=C sort -r)
+$(list_runs -r)
 EOF
   fi
 
   if [ "${#targets[@]}" -eq 0 ]; then
-    if [ -z "$(list_runs)" ]; then log "No restore has been run on this Mac, so there is nothing to undo."
-    else log "Every restore run has already been undone. See: migrate undo --list"; fi
+    if [ -z "$(list_runs)" ]; then log "No restore or admin step has been run on this Mac, so there is nothing to undo."
+    else log "Every run has already been undone (or recorded no change). See: migrate undo --list"; fi
     exit "$EXIT_OK"
   fi
 
@@ -497,19 +527,47 @@ EOF
       exit "$EXIT_USAGE"
     fi
     for r in "${targets[@]}"; do
-      printf 'Undo %s (%s): %s file(s) added, %s replaced, %s preference domain(s), %s repositories? [y/N] ' "$r" "$(run_when "$r")" \
-        "$(count_rows "$ROOT/$r/journal.tsv" NEW)" "$(count_rows "$ROOT/$r/journal.tsv" CHG)" "$(count_rows "$ROOT/$r/journal.tsv" DEF)" \
-        "$(awk -F'\t' '$1 == "REPO" { s[$3] = 1 } END { print length(s) + 0 }' "$ROOT/$r/journal.tsv" 2>/dev/null)"
+      if is_admin "$r"; then
+        printf 'Undo %s (%s): put back %s system file(s); this asks for your password? [y/N] ' "$r" "$(run_when "$r")" \
+          "$(count_rows "$(run_dir "$r")/journal.tsv" SYS)"
+      else
+        printf 'Undo %s (%s): %s file(s) added, %s replaced, %s preference domain(s), %s repositories? [y/N] ' "$r" "$(run_when "$r")" \
+          "$(count_rows "$ROOT/$r/journal.tsv" NEW)" "$(count_rows "$ROOT/$r/journal.tsv" CHG)" "$(count_rows "$ROOT/$r/journal.tsv" DEF)" \
+          "$(awk -F'\t' '$1 == "REPO" { s[$3] = 1 } END { print length(s) + 0 }' "$ROOT/$r/journal.tsv" 2>/dev/null)"
+      fi
       read -r a || a=""
       case "$a" in [yY]|[yY][eE][sS]) ;; *) echo "Nothing was changed."; exit "$EXIT_OK" ;; esac
     done
   fi
 
   for r in "${targets[@]}"; do
+    if is_admin "$r"; then admin_dirs+=("$(run_dir "$r")"); continue; fi
+    restore_n=$((restore_n + 1))
     process_run "$r"
     [ "$N_FAILED" -gt 0 ] && N_ERROR=$((N_ERROR + N_FAILED))
   done
   LOG=/dev/null
+  # Admin runs touch only system files, which no restore run touches, so they can go
+  # after the restore runs: all of them in one call, newest first, one password.
+  if [ "${#admin_dirs[@]}" -gt 0 ]; then
+    make_private_tmp UNDO_TMP mm-undo || { fail "could not create a private temp folder"; exit "$EXIT_FAIL"; }
+    counts="$UNDO_TMP/admin-counts"
+    rc=0
+    flags=()
+    [ "$ACTION" = dry ] && flags+=(--dry-run)
+    [ "$FORCE" = 1 ] && flags+=(--force)
+    sorted=()
+    while IFS= read -r a; do [ -n "$a" ] && sorted+=("$a"); done <<EOF
+$(printf '%s\n' "${admin_dirs[@]}" | LC_ALL=C sort -r)
+EOF
+    MM_ADMIN_COUNTS="$counts" /bin/bash "$LIB_DIR/admin.sh" --undo-run ${flags[@]+"${flags[@]}"} "${sorted[@]}" || rc=$?
+    if read -r a_rm a_rs a_kept _ a_fail < "$counts" 2>/dev/null; then
+      T_REMOVED=$((T_REMOVED + a_rm)); T_RESTORED=$((T_RESTORED + a_rs)); T_KEPT=$((T_KEPT + a_kept))
+      N_ERROR=$((N_ERROR + a_fail))
+    elif [ "$rc" -ne 0 ]; then
+      N_ERROR=$((N_ERROR + 1))
+    fi
+  fi
 
   if [ "$ACTION" = "apply" ] && [ "$RESTART_UI" = "1" ]; then
     log "  Restarting Dock, Finder, SystemUIServer to apply the old preferences..."
@@ -518,7 +576,10 @@ EOF
   fi
 
   section "Summary"
-  if [ "$ACTION" = "dry" ]; then
+  if [ "$restore_n" -eq 0 ]; then
+    if [ "$ACTION" = "dry" ]; then log "Would remove $T_REMOVED file(s) and restore $T_RESTORED; $T_KEPT would be kept. Nothing was changed."
+    else log "Removed $T_REMOVED file(s) and restored $T_RESTORED; $T_KEPT kept."; fi
+  elif [ "$ACTION" = "dry" ]; then
     log "Would remove $T_REMOVED file(s), restore $T_RESTORED, put back $T_PREFS preference domain(s); $T_KEPT would be kept. Nothing was changed."
     [ "$T_REPOS" -gt 0 ] && log "Would move $T_REPOS restored repositor$([ "$T_REPOS" -eq 1 ] && echo y || echo ies) aside (into the run's undone-repos folder, not deleted)."
   else
@@ -526,9 +587,10 @@ EOF
     [ "$T_REPOS" -gt 0 ] && log "Moved $T_REPOS restored repositor$([ "$T_REPOS" -eq 1 ] && echo y || echo ies) aside, into the run's undone-repos folder (not deleted)."
   fi
   if [ "$T_KEPT" -gt 0 ]; then
-    log "Kept items were changed after the restore, by you or by a later restore. To replace them (the current version is saved first): migrate undo --force RUN_ID"
+    log "Kept items were changed after the run, by you or by a later run. To replace them (the current version is saved first): migrate undo --force RUN_ID"
   fi
-  log "Not undone: Homebrew packages, editor extensions and language versions the restore installed."
+  [ "$restore_n" -gt 0 ] && log "Not undone: Homebrew packages, editor extensions and language versions the restore installed."
+  [ "${#admin_dirs[@]}" -gt 0 ] && log "Not undone: what the admin steps installed (Command Line Tools, Homebrew, MacPorts, ports, swiftDialog)."
   if [ "$N_ERROR" -gt 0 ]; then exit "$EXIT_FAIL"; fi
   if [ "$T_KEPT" -gt 0 ]; then exit "$EXIT_WARN"; fi
   exit "$EXIT_OK"

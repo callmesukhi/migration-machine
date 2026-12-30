@@ -192,7 +192,7 @@
     ["dotfiles: clone + install", "Step", "builder"],
     ["macos-defaults: system settings", "Step", "builder"],
     ["restore-config: app preferences", "Step", "builder"],
-    ["touchid-sudo: TouchID for sudo", "Step", "builder"],
+    ["touchid-sudo: Touch ID for sudo", "Step", "builder"],
     ["toolchains: node, python, ruby and global tools", "Step", "builder"],
     ["Manifest builder", "Page", "builder"],
     ["What a run looks like (simulated demo)", "Page", "demo"],

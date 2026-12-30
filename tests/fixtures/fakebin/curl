@@ -1,0 +1,25 @@
+#!/bin/bash
+# Fake curl: never uses the network. Knows the few addresses the admin steps fetch.
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    --proto|--tlsv1.2|-f|-s|-S|-L|-fsSL) [ "$1" = --proto ] && shift ;;
+    -*) ;;
+    *) url="$1" ;;
+  esac
+  shift
+done
+echo "curl $url${out:+ -o $out}" >> "${FAKE_LOG:-/dev/null}"
+here="$(cd "$(dirname "$0")" && pwd)"
+body() {
+  case "$url" in
+    https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) cat "$here/../fake-brew-install.sh" ;;
+    https://api.github.com/repos/swiftDialog/swiftDialog/releases/latest)
+      echo '{"assets":[{"browser_download_url":"https://github.com/swiftDialog/swiftDialog/releases/download/v2.5.0/dialog-2.5.0-4768.pkg"}]}' ;;
+    https://github.com/swiftDialog/swiftDialog/releases/download/*.pkg) echo "FAKEPKG:swiftdialog" ;;
+    https://*MacPorts*.pkg) echo "FAKEPKG:macports" ;;
+    *) return 22 ;;
+  esac
+}
+if [ -n "$out" ]; then body > "$out" || exit 22; else body || exit 22; fi

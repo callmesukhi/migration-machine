@@ -1,25 +1,11 @@
 #!/usr/bin/env bash
-# Step: enable TouchID authentication for sudo (boblbee-inspired).
-# Uses /etc/pam.d/sudo_local on macOS 14+ (survives OS updates); edits
-# /etc/pam.d/sudo on older releases. Idempotent.
-set -o pipefail
-
-if grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null || grep -q pam_tid /etc/pam.d/sudo 2>/dev/null; then
-  echo "TouchID for sudo already enabled."
-  exit 0
+# Step: Touch ID for sudo. Adds one line to /etc/pam.d/sudo_local (macOS 14+, it
+# survives system updates), or to /etc/pam.d/sudo on older macOS. The file is
+# backed up first and `migrate undo` puts it back.
+# It needs your password, so it is a fixed admin step in lib/admin.sh.
+#   touchid-sudo.sh           do it (inside provision: report whether it was done)
+#   touchid-sudo.sh --check   exit 0 if it is on (asks nothing)
+if [ "${1:-}" = "--check" ]; then
+  exec /bin/bash "$(dirname "$0")/../lib/admin.sh" --check touchid-sudo
 fi
-
-major="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)"
-[ -z "$major" ] && major=0
-
-if [ "$major" -ge 14 ]; then
-  echo "Enabling via /etc/pam.d/sudo_local (macOS $major) ..."
-  printf 'auth       sufficient     pam_tid.so\n' | sudo tee /etc/pam.d/sudo_local >/dev/null
-else
-  echo "Enabling via /etc/pam.d/sudo (macOS $major) ..."
-  sudo sed -i '' '2i\
-auth       sufficient     pam_tid.so
-' /etc/pam.d/sudo
-fi
-
-grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null || grep -q pam_tid /etc/pam.d/sudo 2>/dev/null
+exec /bin/bash "$(dirname "$0")/../lib/admin.sh" --step touchid-sudo

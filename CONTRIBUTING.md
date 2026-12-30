@@ -74,6 +74,10 @@ Run `tests/lifecycle.sh` with both `/bin/bash` (3.2 on a Mac) and a newer bash i
 
 `defaults` talks to the logged-in user's preferences daemon and **ignores `$HOME`**, so a test that runs `restore` against a throwaway home still imports preferences into your real Mac. Homebrew, nvm and `code` are just as real. `tests/lifecycle.sh` avoids this by running every command through `env -i`, with fake `brew`, `defaults`, `code`, `pyenv`, `crontab` and the Dock-restart command first on `PATH` (`tests/fixtures/fakebin/`), `MIGRATE_BREW_PATHS=""`, and the home, state, preferences and temp folders all under one throwaway directory. Keep that shape: add a knob to a fake (they are small shell scripts) rather than reaching for the real tool.
 
+The admin steps get the same treatment. `MIGRATE_TEST_SYSTEM_ROOT` stands in for `/` (a throwaway folder with its own `etc/hosts` and `etc/pam.d/sudo`), and `MIGRATE_TEST_SUDO` points at `tests/fixtures/fakebin/sudo`, which logs each password prompt, remembers a "password" in a file, and refuses (exit 97) any path outside `FAKE_SUDO_JAIL` and any command it does not know. `lib/admin.sh` refuses to start with a test root unless that fake is set, so a test can never reach the real `sudo`. `softwareupdate`, `installer`, `pkgutil`, `spctl`, `curl` and `port` are fakes too, with knobs such as `FAKE_PKG_TEAM` (who signed a package) and `FAKE_SPCTL_REJECT`.
+
+Only `lib/admin.sh` may call `sudo`. `tests/run.sh` fails if any other file in `migrate`, `lib/`, `steps/` or `site/install.sh` does. Something new that needs root belongs in its fixed list, with a status check, a line in the plan shown before the password, and a backup for `migrate undo` if it changes a file.
+
 Rules for new tests:
 
 - A test that edits a captured data folder must call `reseal` afterwards, or verification refuses the folder (which is what the integrity tests rely on).

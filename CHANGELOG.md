@@ -6,9 +6,58 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Your password, once. The steps that need admin rights (Command Line Tools,
+  Homebrew or MacPorts and its ports, Touch ID for sudo, `/etc/hosts` entries)
+  now run first, together, through one file, `lib/admin.sh`, the only part of
+  the tool that runs anything as root. You see what each will change, then type
+  your password one time. It is forgotten when they finish (`sudo -k`), even on
+  failure or Ctrl-C, so the rest of the run, your dotfiles installer and
+  Brewfile included, never runs with admin rights. Nothing saves the password.
+- `migrate admin` lists those steps and which are done, `migrate admin --plan`
+  shows what would run as root, and `migrate admin STEP...` runs them on their
+  own. `provision --no-admin` skips them.
+- The old Mac's own `/etc/hosts` entries move too. Capture writes them to
+  `manifest/hosts.txt` (the macOS defaults are left out), a new optional `hosts`
+  step adds them in a marked block, and `doctor` reports any still missing.
+- System files the admin steps change (`/etc/hosts`, `/etc/pam.d`) are backed
+  up first, and `migrate undo` puts them back. A file changed again since (its
+  content or its permissions) is kept unless you pass `--force`. When several
+  runs changed the same file and your version cannot be saved first, undo
+  leaves that file alone in every run.
+  A change that cannot be recorded for undo is put back at once, and plain
+  `migrate undo` takes the newest run by time, whether a restore or an admin
+  run. A warning from the admin steps (MacPorts unable to update its port list,
+  for example) ends `provision` with exit 3, listed as "admin". A step whose
+  validation already passes has its admin steps left out of the batch. An admin
+  run in which every change failed leaves nothing behind for undo to trip over.
+- Touch ID for sudo goes before the first rule in `/etc/pam.d/sudo_local` that
+  decides, so lines you already have there, such as `pam_reattach`, keep
+  working.
+- A port counts as installed only when it is active with the variants your port
+  list asks for, and the MacPorts step checks that again after installing.
+- A step never asks for your password in the middle of a run. If its admin step
+  was not in the batch at the start, it stops and prints the `migrate admin`
+  command to run. `--no-admin` holds however a step's path is written in the
+  manifest.
+- On a Mac without the Command Line Tools, the manifest is read with the
+  built-in `osascript`, because the `python3` there only offers to install
+  them.
+
 ### Changed
 - The one-line installer and the Homebrew formula install v0.3.0, so a fresh
   install carries your git repositories when you move to a new Mac.
+- The MacPorts and swiftDialog installers are downloaded and checked before you
+  are asked for the password, and run only if Apple confirms who signed them
+  (the MacPorts project, swiftDialog's developer) and that they are notarized.
+  The guided setup used to install swiftDialog with `sudo installer` without
+  checking who signed the package.
+- A `provision` with a required step that cannot be done (for example MacPorts
+  with no `macportsPkgUrl`) now stops before changing anything, and `--dry-run`
+  says so and exits 3.
+- The shipped manifests check the Command Line Tools, the package manager and
+  Touch ID for sudo with each step's own `--check`, and the manifest builder
+  writes the same.
 
 ## [0.3.0] - 2026-12-29
 

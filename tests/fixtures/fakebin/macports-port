@@ -1,0 +1,21 @@
+#!/bin/bash
+# Fake MacPorts "port", copied into the test system folder by root-installer.
+# Installed ports are kept in a list next to it, one per line:
+#   NAME VARIANTS STATE     e.g. "git +doc active" ("-" when there are no variants)
+db="$(dirname "$0")/../var/installed.txt"
+mkdir -p "$(dirname "$db")"; touch "$db"
+echo "port $*" >> "${FAKE_LOG:-/dev/null}"
+case "$*" in
+  "-q installed") awk '{ v = ($2 == "-" ? "" : $2); print "  " $1 " @1.0_0" v ($3 == "active" ? " (active)" : "") }' "$db" ;;
+  "-v selfupdate")
+    if [ "${FAKE_PORT_SELFUPDATE_FAILS:-0}" = 1 ]; then echo "Error: could not reach rsync.macports.org" >&2; exit 1; fi
+    echo "MacPorts base is already the latest version" ;;
+  "-N install "*)
+    shift 2
+    name="$1"; shift
+    case " ${FAKE_PORT_FAILS:-} " in *" $name "*) echo "Error: $name failed" >&2; exit 1 ;; esac
+    v=""; for a in "$@"; do case "$a" in +*) v="$v$a" ;; esac; done
+    awk -v n="$name" '$1 == n { $3 = "inactive" } { print }' "$db" > "$db.tmp" && mv "$db.tmp" "$db"
+    echo "$name ${v:--} active" >> "$db" ;;
+  *) exit 1 ;;
+esac

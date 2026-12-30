@@ -167,6 +167,20 @@ doctor_prefs() {
   fi
 }
 
+# /etc/hosts: the old Mac's own entries (admin.sh checks them; it only reads, never asks)
+doctor_hosts() {
+  [ -f "$MANIFEST/hosts.txt" ] || return 0
+  section "/etc/hosts"
+  local line st detail
+  line="$(/bin/bash "$LIB_DIR/admin.sh" --status hosts 2>/dev/null)"
+  st="${line%%"$TAB"*}"; detail="${line#*"$TAB"}"
+  case "$st" in
+    done)   check_pass "/etc/hosts: $detail" ;;
+    needed) check_warn "/etc/hosts is missing entries from the old Mac (to do: $detail). Run: migrate admin hosts" ;;
+    *)      check_fail "the captured /etc/hosts entries cannot be used: ${detail:-admin.sh did not answer}" ;;
+  esac
+}
+
 # ----------------------------------------------------------------------------
 # Secrets: restored, usable, and not readable by other users
 # ----------------------------------------------------------------------------
@@ -297,6 +311,7 @@ main() {
     doctor_brew
     doctor_files
     doctor_prefs
+    doctor_hosts
   else
     section "Captured data"
     check_warn "no data folder at $BASE: only the checks that do not need it ran. To compare with a capture: migrate --data PATH doctor"

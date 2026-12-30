@@ -9,6 +9,10 @@
 # that reached it would change the real Mac's settings. Nothing here may touch the
 # real Homebrew, nvm, npm or preferences.
 #
+# The admin steps (lib/admin.sh) see a fake system folder, $SB/sys, instead of "/",
+# and a fake sudo that never runs anything as root: it refuses any path outside the
+# sandbox, and it logs every call, so the tests can count password prompts.
+#
 # The encrypted-bundle tests need macOS (hdiutil) and are skipped elsewhere.
 #
 # shellcheck disable=SC2088  # a literal "~" in expected output is the point of those checks
@@ -41,12 +45,16 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 ln -s "$BASH" "$T/bin/bash"   # sub-scripts that say "env bash" get the bash under test
 
-SB="" H="" D="" S="" P="" TM="" FL="" CS=""
+SB="" H="" D="" S="" P="" TM="" FL="" CS="" SYS=""
 XENV=()
+HOSTS_DEFAULT='##\n# Host Database\n##\n127.0.0.1\tlocalhost\n255.255.255.255\tbroadcasthost\n::1             localhost\n'
+PAM_SUDO='# sudo: auth account password session\nauth       include        sudo_local\nauth       sufficient     pam_smartcard.so\nauth       required       pam_opendirectory.so\naccount    required       pam_permit.so\n'
 sandbox() {
   SB="$T/$1"; H="$SB/home"; D="$SB/data"; S="$SB/state"; P="$SB/prefs"; TM="$SB/tmp"
-  FL="$SB/fake.log"; CS="$SB/code-extensions.txt"
-  rm -rf "$SB"; mkdir -p "$H" "$D" "$S" "$P" "$TM"; : > "$FL"
+  FL="$SB/fake.log"; CS="$SB/code-extensions.txt"; SYS="$SB/sys"
+  rm -rf "$SB"; mkdir -p "$H" "$D" "$S" "$P" "$TM" "$SYS/etc/pam.d"; : > "$FL"
+  printf '%b' "$HOSTS_DEFAULT" > "$SYS/etc/hosts"
+  printf '%b' "$PAM_SUDO" > "$SYS/etc/pam.d/sudo"
   XENV=()
 }
 
@@ -56,6 +64,7 @@ mig() {
     PATH="$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
     MIGRATION_DATA="$D" MIGRATE_STATE_DIR="$S" MIGRATE_BREW_PATHS="" MIGRATE_UI=cli \
     FAKE_PREFS="$P" FAKE_LOG="$FL" FAKE_CODE_STATE="$CS" \
+    MIGRATE_TEST_SYSTEM_ROOT="$SYS" MIGRATE_TEST_SUDO="$FAKEBIN/sudo" FAKE_SUDO_STATE="$SB/sudo" FAKE_SUDO_JAIL="$SB" \
     ${XENV[@]+"${XENV[@]}"} "$BASH" "$REPO/migrate" "$@"
 }
 # run PASSINPUT ARGS...: feed PASSINPUT on stdin, set OUT and RC.
@@ -2314,6 +2323,365 @@ else
   skip "G2-G10 repository round trips need macOS (hdiutil)"
 fi
 
+printf '\n== admin ==\n'
+# asked -> how many times the fake sudo asked for a password in this sandbox
+asked() { grep -c 'ASKED' "$FL"; }
+sudo_lines() { grep '^sudo ' "$FL"; }
+MPKG="https://distfiles.macports.org/MacPorts/MacPorts-2.10.5-15-Sequoia.pkg"
+
+# --- A1: listing and planning ask for nothing and change nothing -------------
+sandbox a1; mkdir -p "$D/manifest"
+printf '10.0.0.5 build.internal ci.internal\n' > "$D/manifest/hosts.txt"
+before="$(snap "$SYS")"
+run "" admin
+check "A1 the list shows every admin step" bash -c 'for a in command-line-tools homebrew macports ports touchid-sudo hosts swiftdialog; do printf "%s\n" "$1" | grep -q "^  $a " || exit 1; done' _ "$OUT"
+run "" admin --plan hosts touchid-sudo
+check "A1 --plan says what would change" out_has "add 2 entries to /etc/hosts (backed up first): build.internal, ci.internal"
+check "A1 --plan exits 0" rc_is 0
+check "A1 listing and planning ask for no password" test "$(asked)" = 0
+check "A1 and change nothing" test "$before" = "$(snap "$SYS")"
+run "" admin no-such-step
+check "A1 an unknown step is refused (exit 2)" rc_is 2
+
+# --- A2: one batch, one password, forgotten before and after ------------------
+sandbox a2; mkdir -p "$D/manifest" "$SB/sudo"
+printf '10.0.0.5 build.internal ci.internal\n' > "$D/manifest/hosts.txt"
+cp "$SYS/etc/hosts" "$SB/hosts.orig"
+: > "$SB/sudo/cached"   # sudo remembered a password from before this run
+run "" admin hosts touchid-sudo
+check "A2 the batch works (exit 0)" rc_is 0
+check "A2 it lists the steps before asking" bash -c 'printf "%s\n" "$1" | awk "/need your password/ { l = NR } /^Password for/ { p = NR } END { exit !(l && p && l < p) }"' _ "$OUT"
+check "A2 the password is asked once" test "$(asked)" = 1
+check "A2 sudo first forgets a password it remembered" test "$(sudo_lines | head -n 1)" = "sudo -k"
+check "A2 and forgets it again at the end" test "$(sudo_lines | tail -n 1)" = "sudo -k"
+check "A2 so sudo remembers nothing afterwards" absent "$SB/sudo/cached"
+check "A2 the entries are added" file_has "$SYS/etc/hosts" "10.0.0.5 build.internal ci.internal"
+check "A2 inside one marked block" test "$(grep -c '^# >>> migration-machine' "$SYS/etc/hosts")" = 1
+check "A2 the old lines are kept" file_has "$SYS/etc/hosts" "broadcasthost"
+check "A2 Touch ID goes in sudo_local" file_has "$SYS/etc/pam.d/sudo_local" "auth       sufficient     pam_tid.so"
+check "A2 /etc/pam.d/sudo itself is not touched" test "$(printf '%b' "$PAM_SUDO")" = "$(cat "$SYS/etc/pam.d/sudo")"
+check "A2 the old /etc/hosts is backed up" bash -c 'cmp -s "$1" "$2"/admin-*/backup/etc/hosts' _ "$SB/hosts.orig" "$S/admin"
+check "A2 a root command only ever names a full path" bash -c '! grep "^sudo RUN [^/]" "$1"' _ "$FL"
+run "" admin hosts touchid-sudo
+check "A2 run again, there is nothing to do (exit 0)" rc_is 0
+check "A2 and it asks for nothing" test "$(asked)" = 1
+check "A2 and says so" out_has "Nothing here needs your password"
+printf '10.0.0.9 nas.internal\n' >> "$D/manifest/hosts.txt"
+run "" admin hosts
+check "A2 a new entry rewrites the block, not a second one" test "$(grep -c '^# >>> migration-machine' "$SYS/etc/hosts")" = 1
+check "A2 and the block has it" file_has "$SYS/etc/hosts" "10.0.0.9 nas.internal"
+
+# --- A3: values from the data folder are checked before anything happens -------
+sandbox a3; mkdir -p "$D/manifest"
+printf '10.0.0.5 ok.internal\n10.0.0.6 bad;touch${IFS}/tmp/pwned\n' > "$D/manifest/hosts.txt"
+before="$(snap "$SYS")"
+run "" admin hosts
+check "A3 a bad host name is refused (exit 1)" rc_is 1
+check "A3 it says which line" out_has 'line 2: "bad;touch${IFS}/tmp/pwned" is not a host name'
+check "A3 no password is asked" test "$(asked)" = 0
+check "A3 nothing changed" test "$before" = "$(snap "$SYS")"
+printf '999.1.1.1 x.internal\n' > "$D/manifest/hosts.txt"
+run "" admin --plan hosts
+check "A3 a bad address is refused (exit 3)" rc_is 3
+check "A3 and named" out_has '"999.1.1.1" is not an IP address'
+printf 'git +doc\n$(id)\n' > "$D/manifest/portfile.txt"
+run "" admin --plan ports
+check "A3 a bad port name is refused" out_has '"$(id)" is not a port name'
+run "" admin --plan --macports-pkg "http://example.com/MacPorts.pkg" macports
+check "A3 a MacPorts installer address must be https (exit 3)" rc_is 3
+check "A3 and it says so" out_has "https"
+
+# --- A4: undo puts system files back, keeps what you edited -------------------
+sandbox a4; mkdir -p "$D/manifest"
+printf '10.0.0.5 build.internal\n' > "$D/manifest/hosts.txt"
+cp "$SYS/etc/hosts" "$SB/hosts.orig"
+run "" admin hosts touchid-sudo
+run "" undo --list
+check "A4 undo --list shows the admin run" out_has "admin-"
+: > "$FL"
+run "" undo --dry-run
+check "A4 undo --dry-run would put /etc/hosts back" out_has "RESTORE  /etc/hosts"
+check "A4 and remove sudo_local" out_has "REMOVE   /etc/pam.d/sudo_local"
+check "A4 a dry run asks nothing" test "$(asked)" = 0
+check "A4 and changes nothing" exists "$SYS/etc/pam.d/sudo_local"
+echo '10.1.1.1 mine.internal' >> "$SYS/etc/hosts"
+run "" undo --yes
+check "A4 a file you edited since is kept (exit 3)" rc_is 3
+check "A4 and reported" out_has "KEEP     /etc/hosts"
+check "A4 your edit is still there" file_has "$SYS/etc/hosts" "mine.internal"
+check "A4 the rest is undone" absent "$SYS/etc/pam.d/sudo_local"
+check "A4 with one password" test "$(asked)" = 1
+run "" undo --yes --force "$(ls "$S/admin")"
+check "A4 --force puts the old file back (exit 0)" rc_is 0
+check "A4 exactly as it was" cmp -s "$SB/hosts.orig" "$SYS/etc/hosts"
+check "A4 after saving your version" bash -c 'grep -q mine.internal "$1"/admin-*/undo-overwritten/etc/hosts' _ "$S/admin"
+run "" undo --yes
+check "A4 nothing is left to undo" out_has "already been undone"
+
+# --- A5: older macOS: Touch ID goes in /etc/pam.d/sudo, and undo restores it ----
+sandbox a5
+printf '# sudo: auth account password session\nauth       sufficient     pam_smartcard.so\nauth       required       pam_opendirectory.so\naccount    required       pam_permit.so\n' > "$SYS/etc/pam.d/sudo"
+cp "$SYS/etc/pam.d/sudo" "$SB/sudo.orig"
+run "" admin touchid-sudo
+check "A5 without sudo_local, Touch ID is added to /etc/pam.d/sudo" file_has "$SYS/etc/pam.d/sudo" "pam_tid.so"
+check "A5 before the first auth rule" bash -c 'awk "/pam_tid/ { t = NR } /pam_smartcard/ { s = NR } END { exit !(t && t < s) }" "$1"' _ "$SYS/etc/pam.d/sudo"
+check "A5 no sudo_local is created" absent "$SYS/etc/pam.d/sudo_local"
+run "" undo --yes
+check "A5 undo restores it exactly" cmp -s "$SB/sudo.orig" "$SYS/etc/pam.d/sudo"
+sandbox a5b
+printf 'auth       optional       /opt/homebrew/lib/pam/pam_reattach.so\nauth       sufficient     pam_opendirectory.so\n' > "$SYS/etc/pam.d/sudo_local"
+cp "$SYS/etc/pam.d/sudo_local" "$SB/local.orig"
+run "" admin touchid-sudo
+check "A5 with rules in sudo_local already, Touch ID goes before the first one that decides" bash -c 'awk "/pam_reattach/ { r = NR } /pam_tid/ { t = NR } /pam_opendirectory/ { o = NR } END { exit !(r && t && o && r < t && t < o) }" "$1"' _ "$SYS/etc/pam.d/sudo_local"
+run "" undo --yes
+check "A5 and undo restores sudo_local exactly" cmp -s "$SB/local.orig" "$SYS/etc/pam.d/sudo_local"
+
+# --- A6: provision does the admin steps first, then forgets the password -------
+admin_manifest() {   # admin_manifest FILE [packageManager]
+  printf '%s\n' "{\"name\":\"t\",\"config\":{\"packageManager\":\"${2:-brew}\"},\"steps\":[
+ {\"id\":\"xcode-clt\",\"title\":\"CLT\",\"run\":\"steps/xcode-clt.sh\",\"validation\":\"/bin/bash \\\"\$MIGRATE_ROOT/steps/xcode-clt.sh\\\" --check\",\"required\":true},
+ {\"id\":\"package-manager\",\"title\":\"PM\",\"run\":\"steps/package-manager.sh\",\"validation\":\"/bin/bash \\\"\$MIGRATE_ROOT/steps/package-manager.sh\\\" --check\",\"required\":true},
+ {\"id\":\"probe\",\"title\":\"Probe\",\"run\":\"tests/fixtures/steps/sudo_probe.sh\",\"validation\":\"/bin/bash \\\"\$MIGRATE_ROOT/tests/fixtures/steps/sudo_probe.sh\\\" --check\",\"required\":false},
+ {\"id\":\"touchid-sudo\",\"title\":\"Touch ID\",\"run\":\"steps/touchid-sudo.sh\",\"validation\":\"/bin/bash \\\"\$MIGRATE_ROOT/steps/touchid-sudo.sh\\\" --check\",\"required\":false},
+ {\"id\":\"hosts\",\"title\":\"Hosts\",\"run\":\"steps/hosts.sh\",\"validation\":\"/bin/bash \\\"\$MIGRATE_ROOT/steps/hosts.sh\\\" --check\",\"required\":false}]}" > "$1"
+}
+sandbox a6; mkdir -p "$D/manifest" "$SB/markers" "$SB/sudo"
+printf '10.0.0.5 build.internal\n' > "$D/manifest/hosts.txt"
+admin_manifest "$D/prov.json"
+: > "$SB/sudo/cached"
+XENV=(MARKER_DIR="$SB/markers")
+run "" provision -m "$D/prov.json" --ui cli --skip-verify
+check "A6 provision finishes (exit 0)" rc_is 0
+check "A6 it asks for the password once" test "$(asked)" = 1
+check "A6 the admin steps come before every other step" bash -c 'printf "%s\n" "$1" | awk "/==== Admin steps ====/ { a = NR } /^\\[1\\/5\\]/ { s = NR } END { exit !(a && s && a < s) }"' _ "$OUT"
+check "A6 the Command Line Tools are installed" exists "$SYS/Library/Developer/CommandLineTools"
+check "A6 Homebrew's installer ran while sudo remembered the password" file_has "$FL" "brew-installer: sudo remembered"
+check "A6 Homebrew is installed" exists "$SYS/opt/homebrew/bin/brew"
+check "A6 Touch ID and hosts are done too" bash -c 'grep -q pam_tid "$1/etc/pam.d/sudo_local" && grep -q build.internal "$1/etc/hosts"' _ "$SYS"
+check "A6 an ordinary step and its checks never see a remembered password" bash -c 'grep -q forgotten "$1" && ! grep -q remembered "$1"' _ "$SB/markers/sudo"
+check "A6 not even one remembered from before the run" test "$(grep -c forgotten "$SB/markers/sudo")" -ge 2
+check "A6 steps are told the admin steps already ran" file_has "$SB/markers/admin_batch" "1"
+check "A6 the admin steps are then reported as already set" test "$(printf '%s\n' "$OUT" | grep -c 'Already set')" = 4
+rm -f "$SB/markers/ran"
+run "" provision -m "$D/prov.json" --ui cli --skip-verify
+check "A6 a second provision asks for nothing" test "$(asked)" = 1
+
+# --- A7: dry run, --no-admin, a refused password, no terminal ----------------
+sandbox a7; mkdir -p "$D/manifest" "$SB/markers" "$SB/sudo"
+printf '10.0.0.5 build.internal\n' > "$D/manifest/hosts.txt"
+admin_manifest "$D/prov.json"
+: > "$SB/sudo/cached"
+before="$(snap "$SYS")"
+XENV=(MARKER_DIR="$SB/markers")
+run "" provision -m "$D/prov.json" --ui cli --skip-verify --dry-run
+check "A7 a dry run lists the admin steps" out_has "4 step(s) need your password"
+check "A7 and asks for nothing" test "$(asked)" = 0
+check "A7 it still makes sudo forget a remembered password" absent "$SB/sudo/cached"
+check "A7 so its checks run without it" bash -c '! grep -q remembered "$1"' _ "$SB/markers/sudo"
+check "A7 and nothing is changed" test "$before" = "$(snap "$SYS")"
+run "" provision -m "$D/prov.json" --ui cli --skip-verify --no-admin
+check "A7 --no-admin stops at a required step that needs it (exit 1)" rc_is 1
+check "A7 and says it was skipped" out_has "was skipped (--no-admin)"
+check "A7 --no-admin asks for nothing" test "$(asked)" = 0
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"tid","title":"Touch ID","run":"steps//touchid-sudo.sh","validation":"","required":false}]}' > "$D/odd.json"
+run "" provision -m "$D/odd.json" --ui cli --skip-verify --no-admin
+check "A7 --no-admin holds however a step's path is written" test "$(asked)" = 0
+check "A7 so Touch ID is not turned on" absent "$SYS/etc/pam.d/sudo_local"
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"custom","title":"Custom","run":"tests/fixtures/steps/admin_hosts.sh","validation":"","required":false}]}' > "$D/custom.json"
+run "" provision -m "$D/custom.json" --ui cli --skip-verify
+check "A7 a step never asks for the password in the middle of a run" test "$(asked)" = 0
+check "A7 it says how to do it instead" out_has "To try again: migrate admin hosts"
+check "A7 and /etc/hosts is not changed" test "$before" = "$(snap "$SYS")"
+printf '%s\n' '{"name":"t","config":{},"steps":[{"id":"touchid-sudo","title":"Touch ID","run":"steps/touchid-sudo.sh","validation":"true","required":false}]}' > "$D/valid.json"
+run "" provision -m "$D/valid.json" --ui cli --skip-verify
+check "A7 a step whose validation already passes asks for no password" test "$(asked)" = 0
+check "A7 and its admin step is not done" test "$before" = "$(snap "$SYS")"
+check "A7 it is reported as already set" out_has "Already set"
+XENV=(MARKER_DIR="$SB/markers" FAKE_SUDO_DENY=1)
+run "" provision -m "$D/prov.json" --ui cli --skip-verify
+check "A7 a refused password stops provision (exit 1)" rc_is 1
+check "A7 before any other step runs" absent "$SB/markers/ran"
+check "A7 and says so" out_has "No other step was run"
+check "A7 nothing is changed" test "$before" = "$(snap "$SYS")"
+XENV=(MARKER_DIR="$SB/markers" MIGRATE_TEST_NO_TTY=1)
+run "" admin hosts
+check "A7 with no terminal to ask in, it says so (exit 1)" rc_is 1
+check "A7 the reason is given" out_has "there is no terminal to ask for it"
+
+# --- A8: a required admin step that cannot be done stops before the password ----
+sandbox a8; mkdir -p "$D/manifest" "$SB/markers"
+admin_manifest "$D/prov.json" port
+XENV=(MARKER_DIR="$SB/markers")
+run "" provision -m "$D/prov.json" --ui cli --skip-verify --dry-run
+check "A8 a dry run warns that a real run would stop (exit 3)" rc_is 3
+check "A8 and why" out_has "there is no MacPorts installer URL"
+run "" provision -m "$D/prov.json" --ui cli --skip-verify
+check "A8 a real run stops before anything (exit 1)" rc_is 1
+check "A8 and says nothing was changed" out_has "Nothing was changed"
+check "A8 no password was asked" test "$(asked)" = 0
+check "A8 no step ran" absent "$SB/markers/ran"
+run "" bootstrap -m "$D/prov.json" --ui cli --skip-verify --dry-run
+check "A8 bootstrap adds the Command Line Tools to the admin steps" out_has "Command Line Tools"
+
+# --- A9: installer packages run as root only when Apple confirms the signer ----
+sandbox a9; mkdir -p "$D/manifest"
+printf 'git +doc\nripgrep\n' > "$D/manifest/portfile.txt"
+XENV=(FAKE_PKG_TEAM=ABCDE12345)
+run "" admin --macports-pkg "$MPKG" macports
+check "A9 a MacPorts package signed by someone else is refused (exit 1)" rc_is 1
+check "A9 and says why" out_has "refused the MacPorts installer"
+check "A9 the installer never ran" bash -c '! grep -q "^root-installer" "$1"' _ "$FL"
+check "A9 and no password was asked: the check comes first" test "$(asked)" = 0
+XENV=(FAKE_SPCTL_REJECT=1)
+run "" admin --macports-pkg "$MPKG" macports
+check "A9 a package Gatekeeper rejects is refused too" out_has "refused the MacPorts installer"
+check "A9 still nothing is installed" absent "$SYS/opt/local/bin/port"
+run "" admin --macports-pkg "$MPKG" macports ports
+check "A9 ports that need the refused MacPorts are skipped (exit 1)" rc_is 1
+check "A9 and say so" out_has "MacPorts is not installed, so no port was installed"
+check "A9 still without asking for a password" test "$(asked)" = 0
+XENV=()
+run "" admin --macports-pkg "$MPKG" macports ports
+check "A9 a properly signed package installs (exit 0)" rc_is 0
+check "A9 MacPorts is there" exists "$SYS/opt/local/bin/port"
+check "A9 each listed port is installed on its own" bash -c 'grep -qx "port -N install git +doc" "$1" && grep -qx "port -N install ripgrep" "$1"' _ "$FL"
+check "A9 MacPorts and the ports share one password" test "$(asked)" = 1
+PDB="$SYS/opt/local/var/installed.txt"
+awk '$1 == "git" { $3 = "inactive" } { print }' "$PDB" > "$PDB.t" && mv "$PDB.t" "$PDB"
+run "" admin --plan ports
+check "A9 a port that is installed but not active still needs installing" out_has "install 1 port(s) with MacPorts: git"
+printf 'git - active\nripgrep - active\n' > "$PDB"
+run "" admin --plan ports
+check "A9 so does one active without the variant the list asks for" out_has "install 1 port(s) with MacPorts: git"
+run "" admin ports
+check "A9 installing it again fixes that (exit 0)" rc_is 0
+check "A9 with the variant, active" file_has "$PDB" "git +doc active"
+XENV=(FAKE_SPCTL_REJECT=1)
+run "" admin swiftdialog
+check "A9 swiftDialog is checked the same way" out_has "refused the swiftDialog installer"
+XENV=()
+run "" admin swiftdialog
+check "A9 and installs when it passes" exists "$SYS/usr/local/bin/dialog"
+
+# --- A10: the fake sudo and the test root cannot reach the real system --------
+sandbox a10; mkdir -p "$SB/sudo"; : > "$SB/sudo/cached"
+FAKE_SUDO_STATE="$SB/sudo" FAKE_SUDO_JAIL="$SB" FAKE_LOG="$FL" "$FAKEBIN/sudo" -n -- /bin/rm -f /etc/hosts; rc=$?
+check "A10 the fake sudo refuses a path outside the sandbox" test "$rc" = 97
+env -u FAKE_SUDO_STATE "$FAKEBIN/sudo" -n -- /bin/true; rc=$?
+check "A10 and refuses everything when not set up" test "$rc" = 97
+out="$(env -i PATH=/usr/bin:/bin HOME="$H" MIGRATE_TEST_SYSTEM_ROOT="$SYS" MIGRATE_TEST_SUDO=/usr/bin/sudo "$BASH" "$REPO/lib/admin.sh" --list 2>&1)"; rc=$?
+check "A10 admin.sh will not use the real sudo with a test root (exit 2)" test "$rc" = 2
+
+# --- A11: capture takes the old Mac's own /etc/hosts entries; doctor checks them -
+sandbox a11; seed_home; XENV=(CAPTURE_SECRETS=0)
+printf '10.9.8.7 nas.home  # my nas\n127.0.0.1 localhost devbox\nfe80::1%%lo0 localhost\n' >> "$SYS/etc/hosts"
+run "" capture
+check "A11 capture keeps the entries this Mac added" file_has "$D/manifest/hosts.txt" "10.9.8.7 nas.home"
+check "A11 including a name added to a default address" file_has "$D/manifest/hosts.txt" "127.0.0.1 devbox"
+check "A11 but not the macOS defaults" bash -c '! grep -qE "localhost|broadcasthost" "$1"' _ "$D/manifest/hosts.txt"
+check "A11 and says how many" out_has "2 /etc/hosts entries of its own captured"
+newhome_for_restore; printf '%b' "$HOSTS_DEFAULT" > "$SYS/etc/hosts"
+run "" doctor
+check "A11 doctor warns about missing entries" out_has "/etc/hosts is missing entries from the old Mac"
+check "A11 and says how to add them" out_has "migrate admin hosts"
+run "" admin hosts
+run "" doctor
+check "A11 once added, doctor passes them" out_has "/etc/hosts: all 2 entries from the old Mac are there"
+
+# --- A12: undoing several runs never touches a file a newer run could not put back
+sandbox a12; mkdir -p "$D/manifest"
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+run "" admin hosts
+printf '10.0.0.6 two.internal\n' >> "$D/manifest/hosts.txt"
+run "" admin hosts
+n=0; for d in "$S"/admin/admin-*; do [ -d "$d" ] && n=$((n+1)); done
+check "A12 (two admin runs changed /etc/hosts)" test "$n" = 2
+echo '10.1.1.1 mine.internal' >> "$SYS/etc/hosts"
+: > "$S/admin/$(ls "$S/admin" | sort | tail -n 1)/undo-overwritten"
+run "" undo --yes --force --all
+check "A12 undo reports the failure (exit 1)" rc_is 1
+check "A12 it could not save your version first" out_has "could not save the current /etc/hosts first"
+check "A12 so the older run leaves the file alone too" out_has "/etc/hosts is not as expected"
+check "A12 your edit is still there" file_has "$SYS/etc/hosts" "mine.internal"
+sandbox a12b; mkdir -p "$D/manifest" "$S/restores/restore-20000101-000000"
+: > "$S/restores/restore-20000101-000000/journal.tsv"
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+run "" admin hosts
+run "" undo --dry-run
+check "A12 plain undo picks the newest run, an admin run after an older restore" out_has "Would remove 0 file(s) and restore 1"
+
+# --- A13: a change undo could not know about does not stay ----------------------
+sandbox a13; mkdir -p "$D/manifest"
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+before="$(snap "$SYS")"
+XENV=(FAKE_SUDO_LOCK_RUN="$S/admin")
+run "" admin hosts
+chmod -R u+w "$S/admin"
+check "A13 when the undo journal cannot be written, the step fails (exit 1)" rc_is 1
+check "A13 and says so" out_has "could not record the change to /etc/hosts for undo"
+check "A13 /etc/hosts is put back as it was" test "$before" = "$(snap "$SYS")"
+
+# --- A14: a warning in the admin batch reaches provision's result ----------------
+sandbox a14; mkdir -p "$D/manifest"
+printf '%s\n' "{\"name\":\"t\",\"config\":{\"packageManager\":\"port\",\"macportsPkgUrl\":\"$MPKG\"},\"steps\":[
+ {\"id\":\"package-manager\",\"title\":\"PM\",\"run\":\"steps/package-manager.sh\",\"validation\":\"/bin/bash \\\"\$MIGRATE_ROOT/steps/package-manager.sh\\\" --check\",\"required\":true}]}" > "$D/prov.json"
+XENV=(FAKE_PORT_SELFUPDATE_FAILS=1)
+run "" provision -m "$D/prov.json" --ui cli --skip-verify
+check "A14 MacPorts is installed" exists "$SYS/opt/local/bin/port"
+check "A14 its selfupdate warning ends the run with exit 3" rc_is 3
+check "A14 and the summary lists it" out_has "to review: admin"
+
+# --- A15: a run whose only change failed does not stand in the way of undo -------
+sandbox a15; mkdir -p "$D/manifest"
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+run "" admin touchid-sudo
+chmod u-w "$SYS/etc"
+run "" admin hosts
+chmod u+w "$SYS/etc"
+check "A15 a hosts change that cannot be written fails (exit 1)" rc_is 1
+check "A15 and says so" out_has "could not write /etc/hosts"
+n=0; for d in "$S"/admin/admin-*; do [ -d "$d" ] && n=$((n+1)); done
+check "A15 the failed run leaves no run folder behind" test "$n" = 1
+run "" undo --dry-run
+check "A15 plain undo still picks the Touch ID run" out_has "REMOVE   /etc/pam.d/sudo_local"
+mkdir -p "$S/admin/admin-29991231-235959/backup"
+run "" undo --list
+check "A15 a leftover run with no journal is listed as nothing to undo" out_has "nothing to undo (no change was recorded)"
+run "" undo --dry-run
+check "A15 and plain undo passes over it" out_has "REMOVE   /etc/pam.d/sudo_local"
+check "A15 without failing (exit 0)" rc_is 0
+
+# --- A16: a chmod since an admin step set a file is an edit undo keeps ----------
+perm_of() { case "$(uname)" in Darwin|*BSD) stat -f %Lp "$1" ;; *) stat -c %a "$1" ;; esac; }
+sandbox a16
+run "" admin touchid-sudo
+check "A16 (sudo_local is made read-only)" test "$(perm_of "$SYS/etc/pam.d/sudo_local")" = 444
+chmod 600 "$SYS/etc/pam.d/sudo_local"
+run "" undo --dry-run
+check "A16 a file whose permissions changed since is kept" out_has "KEEP     /etc/pam.d/sudo_local"
+run "" undo --yes
+check "A16 undo leaves it alone (exit 3)" rc_is 3
+check "A16 with your permissions" test "$(perm_of "$SYS/etc/pam.d/sudo_local")" = 600
+run "" undo --yes --force "$(ls "$S/admin")"
+check "A16 --force removes it (exit 0)" rc_is 0
+check "A16 and it is gone" absent "$SYS/etc/pam.d/sudo_local"
+check "A16 after saving your version" exists "$S/admin/$(ls "$S/admin")/undo-overwritten/etc/pam.d/sudo_local"
+sandbox a16b; mkdir -p "$D/manifest"
+cp "$SYS/etc/hosts" "$SB/hosts.orig"
+check "A16 (/etc/hosts starts at 644)" test "$(perm_of "$SYS/etc/hosts")" = 644
+printf '10.0.0.5 one.internal\n' > "$D/manifest/hosts.txt"
+run "" admin hosts
+chmod 600 "$SYS/etc/hosts"
+printf '10.0.0.6 two.internal\n' >> "$D/manifest/hosts.txt"
+run "" admin hosts
+run "" undo --yes --all
+check "A16 undoing two runs, a chmod between them is kept (exit 3)" rc_is 3
+check "A16 the newer run puts back the file with your permissions" test "$(perm_of "$SYS/etc/hosts")" = 600
+check "A16 and the older run leaves it alone" file_has "$SYS/etc/hosts" "one.internal"
+run "" undo --yes --force "$(ls "$S/admin" | sort | head -n 1)"
+check "A16 --force puts the original back" cmp -s "$SB/hosts.orig" "$SYS/etc/hosts"
+check "A16 with its permissions" test "$(perm_of "$SYS/etc/hosts")" = 644
+
 printf '\n== manifests ==\n'
 check "M1 the secrets check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/secrets' "$REPO/steps/secrets.sh"
 for m in example-homebrew example-macports; do
@@ -2321,6 +2689,8 @@ for m in example-homebrew example-macports; do
   check "M1 $m does not validate secrets by ~/.ssh/id_*" bash -c '! grep -qF ".ssh/id_" "$1"' _ "$REPO/manifests/$m.json"
   check "M1 $m lists the toolchains step" grep -qF '"steps/toolchains.sh"' "$REPO/manifests/$m.json"
   check "M1 $m lists the repos step, validated by its receipt" grep -qF 'steps/repos.sh\" --check' "$REPO/manifests/$m.json"
+  check "M1 $m checks Touch ID through the admin steps" grep -qF 'steps/touchid-sudo.sh\" --check' "$REPO/manifests/$m.json"
+  check "M1 $m lists the hosts step" grep -qF 'steps/hosts.sh\" --check' "$REPO/manifests/$m.json"
 done
 check "M1 the repos check reads the receipt from the state folder" grep -qF '.migration-machine-state}/receipts/repos' "$REPO/steps/repos.sh"
 

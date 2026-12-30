@@ -103,7 +103,7 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
 
    The last phase, `repos`, clones your repositories, so the new Mac needs a network connection and access to your remotes. It runs after the secrets phase, so SSH remotes use the keys that phase restored; for HTTPS remotes, sign in first (`gh auth login`). Each repository is rebuilt beside its folder and moved into place only when it is complete, then checked against the old Mac's state. One that is already there is left alone; if it has the old Mac's work but not its hooks, `.git/info` files, `.git/config` settings or the Git LFS contents only the old Mac had (a copy you cloned by hand, say), restore says so, and moving it aside before running restore again gets them.
 
-   To use a manifest instead (packages, dotfiles repo, macOS settings, TouchID for sudo), copy and edit one, then:
+   To use a manifest instead (packages, dotfiles repo, macOS settings, Touch ID for sudo, `/etc/hosts` entries), copy and edit one, then:
 
    ```bash
    cp manifests/example-homebrew.json manifests/local-mymac.json
@@ -111,6 +111,16 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
    ./migrate --data ~/Sync/migration provision -m local-mymac --dry-run
    ./migrate --data ~/Sync/migration bootstrap -m local-mymac   # installs Xcode CLT first on a bare Mac
    ```
+
+   The steps that need your password (Command Line Tools, Homebrew or MacPorts, Touch ID for sudo, `/etc/hosts` entries) run first, together. You see the list of what each will change, installer packages are checked, and then you type your password once. When they finish the password is forgotten, and the rest of the run goes on without admin rights. To see them on their own first:
+
+   ```bash
+   ./migrate admin                              # each admin step and whether it is done; asks nothing
+   ./migrate admin --plan hosts touchid-sudo    # what would run as root; changes nothing
+   ./migrate admin hosts touchid-sudo           # do them: one password, forgotten at the end
+   ```
+
+   `provision --no-admin` skips them and runs everything else.
 
 4. Open a fresh terminal so the new shell and Homebrew environment load.
 5. **Check the result** instead of assuming it:
@@ -121,9 +131,9 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
    ```
 
    `doctor` exits 0 when this Mac matches the capture, 3 when it works but needs a look, 1 when something is wrong (for example a private key that other users can read).
-6. Changed your mind about a restore? `./migrate undo --list` shows every run, `--dry-run` shows what undoing would do, `./migrate undo` rolls back the newest one. A file you edited after the restore (its content or its permissions) is kept unless you add `--force` (your version is saved first). A restored repository is never deleted: undo moves it to that run's `undone-repos/` folder, and keeps one you changed since unless you add `--force`. Undo reverses files, preferences and repositories, not the Homebrew packages, editor extensions or language versions the restore installed.
+6. Changed your mind about a restore? `./migrate undo --list` shows every run, `--dry-run` shows what undoing would do, `./migrate undo` rolls back the newest one. A file you edited after the restore (its content or its permissions) is kept unless you add `--force` (your version is saved first). A restored repository is never deleted: undo moves it to that run's `undone-repos/` folder, and keeps one you changed since unless you add `--force`. Undo reverses files, preferences and repositories, not the Homebrew packages, editor extensions or language versions the restore installed. It also reverses admin runs: `/etc/hosts` and `/etc/pam.d` go back to the backup taken before the change (it asks for your password once for that), but the Command Line Tools, Homebrew, MacPorts and swiftDialog stay installed.
 
-Run from a Terminal, not a pure GUI launch: secrets restore prompts for the passphrase and several steps use `sudo`.
+Run from a Terminal, not a pure GUI launch: secrets restore prompts for the passphrase and the admin steps ask for your password.
 
 ## 3. The manual checklist (no script does these)
 
@@ -153,7 +163,13 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - `send` exits 3 and says the new Mac did not confirm: everything was sent, but the last message was lost. Look at the new Mac: if it says `Done` and went on to check the folder, the move worked. To be sure, run `./migrate verify --fingerprint <the fingerprint send printed>` there.
 - `defaults import` failed for an app: install the app first, then `./migrate restore --only apps`.
 - An app ignored its restored prefs: it was running during import and overwrote them on quit. Quit it and restore again.
-- MacPorts step stops: set `config.macportsPkgUrl` to the `.pkg` for your macOS version.
+- MacPorts step stops: set `config.macportsPkgUrl` to the `.pkg` for your macOS version (from https://www.macports.org/install.php), or run `./migrate admin --macports-pkg URL macports`.
+- An admin step says it refused an installer package: Apple did not confirm that the expected developer signed it, or Gatekeeper rejected it. Nothing was installed and no password was asked. Do not work around it: check the URL (a mirror or an old link), and download the package again from the project's own site.
+- `provision` stops before any step with "A required step cannot be done": an admin step that a required step needs is blocked (the line above says why, for example no MacPorts URL, or a bad line in `manifest/hosts.txt` or the port list). Nothing was changed. Fix it, or make the step optional, and run again. `--dry-run` shows the same thing and exits 3.
+- A step says "not done ... To try again: migrate admin STEP": its admin step did not finish in the batch (a wrong password, Ctrl-C, or an installer failure, shown above). Run the command it names, then `provision` again.
+- `sudo` asks for your password again during `brew bundle`: a cask that installs a `.pkg` asks for it itself. That prompt is Homebrew's, not this tool's.
+- `doctor` says `/etc/hosts` is missing entries from the old Mac: run `./migrate admin hosts`.
+- `undo` keeps `/etc/hosts` or a `/etc/pam.d` file: it changed after the admin run (by you or another tool). `./migrate undo --force RUN_ID` puts the backup back anyway, after saving the current file in that run's `undo-overwritten/` folder.
 - VS Code extensions did not install: enable the `code` CLI in VS Code (Shell Command: Install 'code' command in PATH), then `./migrate restore --only editors`.
 - `doctor` says node, python or ruby versions are still to install: install nvm, pyenv or rbenv (`brew install nvm`), then `./migrate restore --only toolchains`. Versions that are already installed are skipped.
 - `audit` says it could not search everywhere (exit 1): a code folder, or one inside it, could not be read, so a repository there was not checked. Fix the permissions it names, or give your terminal Full Disk Access (System Settings > Privacy & Security), and run audit again before you wipe the Mac. A `--root` that is not a folder is reported the same way.

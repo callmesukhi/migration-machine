@@ -1,0 +1,9 @@
+#!/bin/bash
+# Fake softwareupdate: lists one Command Line Tools label (FAKE_CLT_LABEL, or none
+# when it is empty). Installing needs sudo, so that goes through the fake sudo.
+echo "softwareupdate $*" >> "${FAKE_LOG:-/dev/null}"
+if [ "$1" = "-l" ] && [ -n "${FAKE_CLT_LABEL-Command Line Tools for Xcode-16.0}" ]; then
+  printf 'Software Update Tool\n\nFinding available software\nSoftware Update found the following new or updated software:\n* Label: %s\n\tTitle: Command Line Tools, Version: 16.0, Size: 700000KiB, Recommended: YES,\n' \
+    "${FAKE_CLT_LABEL-Command Line Tools for Xcode-16.0}"
+fi
+exit 0

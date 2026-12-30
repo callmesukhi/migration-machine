@@ -14,12 +14,19 @@
 #   bash provision.sh --list                          # list available manifests
 #   bash provision.sh -m homebrew --fingerprint 3fa9c2d1   # require the capture you noted
 #   bash provision.sh -m homebrew --skip-verify       # do not check the data folder (not advised)
+#   bash provision.sh -m homebrew --no-admin          # skip the steps that need your password
 #   MIGRATE_UI=cli bash provision.sh -m homebrew      # force CLI UI
 #
 # A manifest can run commands on your Mac (each step's script and each
 # validation check). Manifests inside this install or your data folder are
 # used as-is; one from anywhere else is refused unless you pass --trust, so
 # read it first.
+#
+# The steps that need your password (Command Line Tools, Homebrew or MacPorts,
+# ports, Touch ID for sudo, /etc/hosts) are a fixed list in admin.sh. They are
+# listed and done first, with one password, which is forgotten again before any
+# other step or check runs. A password sudo remembered from before is forgotten
+# at the start for the same reason.
 #
 # Exit codes: 0 everything worked | 1 a required step failed | 2 bad usage or an
 # unsafe manifest was refused | 3 finished, but an optional step failed or a step
@@ -67,6 +74,7 @@ DRY_RUN=0
 TRUST="${MIGRATE_TRUST:-0}"
 SKIP_VERIFY=0
 FINGERPRINT=""
+NO_ADMIN=0
 
 list_manifests() {
   echo "Available manifests in $KIT_DIR/manifests:"
@@ -93,6 +101,7 @@ while [ $# -gt 0 ]; do
     --trust)       TRUST=1 ;;
     --skip-verify) SKIP_VERIFY=1 ;;
     --fingerprint) shift; FINGERPRINT="${1:-}" ;;
+    --no-admin)    NO_ADMIN=1 ;;
     --ui)          shift; export MIGRATE_UI="$1" ;;
     --list)        list_manifests; exit 0 ;;
     -h|--help)     grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -218,6 +227,76 @@ if [ -d "$PAYLOAD" ] || [ -d "$BASE/manifest" ]; then
 fi
 
 # ----------------------------------------------------------------------------
+# Admin steps, first and in one batch (lib/admin.sh): it lists them, asks for your
+# password once and forgets it when they finish. So no manifest check, dotfiles
+# installer or Brewfile runs while sudo remembers your password. sudo also forgets
+# any password it remembered from before this run.
+# ----------------------------------------------------------------------------
+ADMIN="$LIB_DIR/admin.sh"
+/bin/bash "$ADMIN" --forget
+admin_acts=""
+admin_req=""
+for ((j = 0; j < n; j++)); do
+  if [ -n "$ONLY" ] && [ "$ONLY" != "${S_ID[$j]}" ]; then continue; fi
+  acts="$(/bin/bash "$ADMIN" --actions-for "${S_RUN[$j]}")"
+  [ -n "$acts" ] || continue
+  # A step whose validation already passes is skipped below ("Already set"), so
+  # its admin steps are not asked for or done either.
+  validate "${S_VAL[$j]}" && continue
+  for a in $acts; do
+    admin_acts="$admin_acts $a"
+    [ "${S_REQ[$j]}" = "1" ] && admin_req="$admin_req $a"
+  done
+done
+for a in ${MIGRATE_ADMIN_ALSO:-}; do admin_acts="$admin_acts $a"; admin_req="$admin_req $a"; done
+# admin_state STATE ACTION... -> the actions whose state (done | needed | blocked) is STATE
+admin_state() {
+  local want="$1" a out=""; shift
+  for a in "$@"; do
+    [ "$(/bin/bash "$ADMIN" --status "$a" | cut -f1)" = "$want" ] && out="$out $a"
+  done
+  printf '%s\n' "$out"
+}
+admin_warn=0
+if [ -n "$admin_acts" ]; then
+  # shellcheck disable=SC2086
+  blocked_req="$(admin_state blocked $admin_req)"
+  if [ "$DRY_RUN" = "1" ] || [ "$NO_ADMIN" = "1" ] || [ -n "$blocked_req" ]; then
+    # shellcheck disable=SC2086
+    /bin/bash "$ADMIN" --plan $admin_acts || admin_warn=1
+    if [ -n "$blocked_req" ] && [ "$DRY_RUN" = "1" ]; then
+      say_warn "a real run would stop here: a required step cannot be done ($(echo $blocked_req))"
+    elif [ -n "$blocked_req" ]; then
+      echo "A required step cannot be done ($(echo $blocked_req)), see above. Nothing was changed." >&2
+      err "required admin step blocked:$blocked_req"
+      exit 1
+    fi
+    if [ "$NO_ADMIN" = "1" ]; then
+      say_warn "the steps above that need your password were skipped (--no-admin); later steps that need them report it"
+    fi
+  else
+    admin_rc=0
+    # shellcheck disable=SC2086
+    /bin/bash "$ADMIN" $admin_acts || admin_rc=$?
+    info "admin steps finished (rc=$admin_rc)"
+    # shellcheck disable=SC2086
+    left="$(admin_state needed $admin_req)"
+    if [ -n "$left" ]; then
+      echo "A required step was not done ($(echo $left)), see above. No other step was run." >&2
+      err "required admin step not done:$left"
+      exit 1
+    fi
+    # Something in the batch failed or warned (an optional step, MacPorts' selfupdate):
+    # the run ends with exit 3 and lists it, even when every step then looks done.
+    [ "$admin_rc" -ne 0 ] && admin_warn=1
+  fi
+fi
+# From here on no step starts a password prompt of its own: the batch above was
+# its one chance (and with --no-admin, there was none).
+export MIGRATE_ADMIN_BATCH=1
+[ "$NO_ADMIN" = "1" ] && export MIGRATE_ADMIN_SKIPPED=1
+
+# ----------------------------------------------------------------------------
 # Run
 # ----------------------------------------------------------------------------
 ui_init "${S_TITLE[@]}"
@@ -227,6 +306,7 @@ fails=0
 failed_list=""
 warns=0
 warned_list=""
+if [ "$admin_warn" = "1" ]; then warns=1; warned_list=" admin"; fi
 ran=0
 skipped=0
 

@@ -66,7 +66,7 @@ resolve_dialog() {
 # ----------------------------------------------------------------------------
 build_manifest() {
   local base="$1" out="$2"
-  if has_cmd python3; then
+  if have_python3; then
     MM_PKG_MGR="${MM_PKG_MGR:-brew}" \
     MM_DOTFILES_REPO="${MM_DOTFILES_REPO:-}" \
     MM_MACPORTS_URL="${MM_MACPORTS_URL:-}" \
@@ -185,27 +185,11 @@ have_dialog() { resolve_dialog; }
 ensure_dialog() {
   have_dialog && return 0
   echo "The guided setup needs swiftDialog, which is not installed yet."
-  if has_cmd brew; then
-    echo "Installing swiftDialog with Homebrew..."
-    brew install --cask swiftdialog >/dev/null 2>&1
-    have_dialog && return 0
-  fi
-  if has_cmd curl; then
-    echo "Downloading swiftDialog (notarized) from its latest release..."
-    local url tmpd
-    # Restrict to the swiftDialog releases host, not any .pkg URL in the payload.
-    url=$( curl -fsSL https://api.github.com/repos/swiftDialog/swiftDialog/releases/latest \
-           | grep -o 'https://github.com/swiftDialog/swiftDialog/releases/download/[^"]*\.pkg' \
-           | head -1 )
-    tmpd="$(mktemp -d "${TMPDIR:-/tmp}/swiftDialog.XXXXXX")" || return 1
-    if [ -n "$url" ] && curl -fsSL -o "$tmpd/swiftDialog.pkg" "$url"; then
-      echo "Installing swiftDialog (you may be asked for your password)..."
-      # The pkg is Apple-notarized, so installer verifies it before running.
-      sudo /usr/sbin/installer -pkg "$tmpd/swiftDialog.pkg" -target / >/dev/null 2>&1
-    fi
-    rm -rf "$tmpd"
-    have_dialog && return 0
-  fi
+  # admin.sh downloads its latest release, installs it only if Apple confirms
+  # swiftDialog's developer signed it, and asks for your password once (forgotten
+  # again straight after).
+  /bin/bash "$LIB_DIR/admin.sh" swiftdialog
+  have_dialog && return 0
   cat <<'EOF'
 
 Could not install swiftDialog automatically. Install it, then re-run:
@@ -226,7 +210,7 @@ dialog_ask() {
 # Read one value out of the last dialog's JSON by its field label.
 json_get() {
   local key="$1"
-  if has_cmd python3; then
+  if have_python3; then
     python3 -c 'import json,sys
 try:
     d = json.load(open(sys.argv[1])) or {}
@@ -314,7 +298,8 @@ screen_provision_opts() {
     --checkbox "macOS system settings" \
     --checkbox "App preferences and config" \
     --checkbox "Language toolchains" \
-    --checkbox "TouchID for sudo" \
+    --checkbox "Touch ID for sudo" \
+    --checkbox "Custom /etc/hosts entries" \
     --checkbox "Git repositories (your code)" \
     --button1text "Preview the plan" --button2text "Cancel" \
     --moveable --ontop --width 760
@@ -323,7 +308,7 @@ screen_provision_opts() {
 screen_confirm_apply() {
   "$DIALOG_BIN" \
     --title "Ready to set up your Mac" \
-    --message "That was a dry run. Nothing has changed yet.\n\nRun it for real now? You may be asked for your password and for the secrets passphrase." \
+    --message "That was a dry run. Nothing has changed yet.\n\nRun it for real now? First, the Terminal window lists the steps that need your password and asks for it once. It is forgotten when they finish. You may also be asked for the secrets passphrase." \
     --icon "SF=play.circle" \
     --button1text "Set up my Mac" --button2text "Not yet" \
     --moveable --ontop --width 640 >/dev/null 2>&1
@@ -391,7 +376,8 @@ while :; do
   is_true "$(json_get "macOS system settings")"      && add_step "macos-defaults"
   is_true "$(json_get "App preferences and config")" && add_step "restore-config"
   is_true "$(json_get "Language toolchains")"        && add_step "toolchains"
-  is_true "$(json_get "TouchID for sudo")"           && add_step "touchid-sudo"
+  is_true "$(json_get "Touch ID for sudo")"          && add_step "touchid-sudo"
+  is_true "$(json_get "Custom /etc/hosts entries")"  && add_step "hosts"
   is_true "$(json_get "Git repositories (your code)")" && add_step "repos"
 
   # Dotfiles selected but no repo => the step would be silently dropped. Tell the

@@ -557,6 +557,28 @@ com.apple.dock.extra
     echo "key_repeat:    $(defaults read NSGlobalDomain KeyRepeat 2>/dev/null)"
     echo "initial_repeat:$(defaults read NSGlobalDomain InitialKeyRepeat 2>/dev/null)"
   } > "$S_MANIFEST/macos-summary.txt" 2>/dev/null
+
+  # The old Mac's own /etc/hosts entries (macOS's defaults left out), for the hosts
+  # step on the new Mac, which checks each one before it changes anything.
+  local hosts="${MIGRATE_TEST_SYSTEM_ROOT:-}/etc/hosts" nh
+  if [ -r "$hosts" ]; then
+    {
+      echo "# Entries this Mac added to /etc/hosts (the macOS defaults are left out). Captured $(date)."
+      awk '{ sub(/#.*/, "") }
+        NF < 2 { next }
+        {
+          out = ""
+          for (i = 2; i <= NF; i++) {
+            if (($1 == "127.0.0.1" || $1 == "::1" || $1 == "fe80::1%lo0") && $i == "localhost") continue
+            if ($1 == "255.255.255.255" && $i == "broadcasthost") continue
+            out = out " " $i
+          }
+          if (out != "") print $1 out
+        }' "$hosts"
+    } > "$S_MANIFEST/hosts.txt"
+    nh="$(grep -vc '^#' "$S_MANIFEST/hosts.txt")"
+    log "  $nh /etc/hosts entr$([ "$nh" = 1 ] && echo y || echo ies) of its own captured"
+  fi
   return 0
 }
 

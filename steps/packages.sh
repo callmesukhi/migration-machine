@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Step: install packages/apps from the captured list.
 #   brew -> Brewfile (formulae, casks, mas apps)
-#   port -> a plain port list, one port per line
+#   port -> a plain port list, one port per line (see lib/admin.sh)
 set -o pipefail
 
 case "${CFG_PACKAGEMANAGER:-brew}" in
@@ -24,20 +24,10 @@ case "${CFG_PACKAGEMANAGER:-brew}" in
     ;;
 
   port)
-    pf="$BASE/${CFG_PORTFILE:-manifest/portfile.txt}"
-    if [ ! -f "$pf" ]; then
-      echo "No port list at $pf; nothing to install."
-      echo "Create it with one port name per line (\# comments allowed)."
-      exit 0
-    fi
-    ports="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$pf" | tr '\n' ' ')"
-    if [ -n "$ports" ]; then
-      echo "Installing ports: $ports"
-      # shellcheck disable=SC2086
-      sudo /opt/local/bin/port -N install $ports
-    else
-      echo "Port list is empty."
-    fi
+    # Ports install as root, so this is a fixed admin step in lib/admin.sh: it
+    # checks every name in the list (one port per line, optional +/-variants)
+    # before installing any of them.
+    exec /bin/bash "$(dirname "$0")/../lib/admin.sh" --step ports
     ;;
 
   *)

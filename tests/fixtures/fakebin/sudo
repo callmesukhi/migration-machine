@@ -1,0 +1,62 @@
+#!/bin/bash
+# Fake sudo for the admin tests. It never runs anything as root.
+#
+# "Remembering the password" is a file in $FAKE_SUDO_STATE. Every call is written
+# to $FAKE_LOG. A command it is asked to run is refused (exit 97) unless every
+# absolute path in it is inside $FAKE_SUDO_JAIL (the test's temp folder); then file
+# commands run as the calling user, and installers run a fake (root-NAME, next to
+# this file). Without FAKE_SUDO_STATE and FAKE_SUDO_JAIL it refuses everything.
+# FAKE_SUDO_LOCK_RUN=DIR: just before the first /bin/mv it runs, the newest admin-*
+# folder in DIR is made read-only (so the undo journal cannot be written).
+st="${FAKE_SUDO_STATE:-}"
+jail="${FAKE_SUDO_JAIL:-}"
+note() { echo "sudo $*" >> "${FAKE_LOG:-/dev/null}"; }
+if [ -z "$st" ] || [ -z "$jail" ]; then note "REFUSED (not set up for a test) $*"; exit 97; fi
+mkdir -p "$st"
+nonint=0
+prompt="Password:"
+prev=""
+for a in "$@"; do [ "$prev" = "-p" ] && prompt="$a"; [ "$a" = "--" ] && break; prev="$a"; done
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -k|-K) note "$1"; rm -f "$st/cached"; exit 0 ;;
+    -n) nonint=1; shift ;;
+    -p) prompt="$2"; shift 2 ;;
+    -v)
+      if [ -f "$st/cached" ]; then note "-v (remembered)"; exit 0; fi
+      if [ "$nonint" = 1 ]; then note "-n -v (not remembered)"; exit 1; fi
+      note "-v ASKED"
+      printf '%s\n' "$prompt" >&2
+      if [ "${FAKE_SUDO_DENY:-0}" = 1 ]; then echo "sudo: 3 incorrect password attempts" >&2; exit 1; fi
+      : > "$st/cached"; exit 0 ;;
+    -l) if [ -f "$st/cached" ]; then exit 0; fi; exit 1 ;;
+    --) shift; break ;;
+    -*) note "UNSUPPORTED $1"; exit 98 ;;
+    *) break ;;
+  esac
+done
+[ $# -gt 0 ] || exit 0
+if [ ! -f "$st/cached" ]; then
+  note "DENIED (not remembered) $*"
+  echo "sudo: a password is required" >&2
+  exit 1
+fi
+note "RUN $*"
+cmd="$1"; shift
+for a in "$@"; do
+  case "$a" in
+    /) ;;
+    /*) case "$a" in "$jail"/*) ;; *) note "REFUSED path outside the test folder: $a"; exit 97 ;; esac ;;
+  esac
+done
+if [ "$cmd" = /bin/mv ] && [ -n "${FAKE_SUDO_LOCK_RUN:-}" ] && [ ! -f "$st/locked-run" ]; then
+  : > "$st/locked-run"
+  last=""; for d in "$FAKE_SUDO_LOCK_RUN"/admin-*; do [ -d "$d" ] && last="$d"; done
+  [ -n "$last" ] && chmod 500 "$last"
+fi
+case "$cmd" in
+  /bin/cp|/bin/mv|/bin/chmod|/bin/rm|/bin/mkdir) exec "$cmd" "$@" ;;
+  /usr/sbin/softwareupdate|/usr/sbin/installer) exec "$(dirname "$0")/root-$(basename "$cmd")" "$@" ;;
+  "$jail"/*) exec "$cmd" "$@" ;;
+  *) note "REFUSED command: $cmd"; exit 97 ;;
+esac

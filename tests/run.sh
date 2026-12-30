@@ -24,8 +24,13 @@ newtmp() {
   export MARKER_DIR
 }
 
+# provision always runs lib/admin.sh (at least `sudo -k`). Point it at a fake system
+# folder and the fake sudo, so no test reaches the real one.
+FAKESYS="$(mktemp -d)"
 run_provision() {
-  MIGRATE_UI=cli bash "$REPO/migrate" --data "$DATA" provision "$@"
+  MIGRATE_UI=cli MIGRATE_TEST_SYSTEM_ROOT="$FAKESYS" MIGRATE_TEST_SUDO="$REPO/$FIX/fakebin/sudo" \
+    FAKE_SUDO_STATE="$FAKESYS/.sudo" FAKE_SUDO_JAIL="$FAKESYS" \
+    bash "$REPO/migrate" --data "$DATA" provision "$@"
 }
 
 # --- parser: empty fields preserved (6 \x1f-separated columns) ---
@@ -276,6 +281,36 @@ if [ "$(uname -s)" = "Darwin" ] && has_cmd osascript && has_cmd python3; then
   [ "$same" -eq 1 ] && ok "S16 osascript parser output matches python3 parser" || no "S16 osascript and python3 parsers disagree"
 else
   printf 'SKIP  S16 osascript parser check needs macOS with osascript and python3\n'
+fi
+
+# --- Scenario 16b: without the Command Line Tools, /usr/bin/python3 is not used ---
+# It is only a stub that opens Apple's install window, so bootstrap could never
+# read the manifest and get to installing the tools.
+if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
+  xs="$(mktemp -d "${TMPDIR:-/tmp}/mm-xsel.XXXXXX")"
+  printf '#!/bin/sh\necho "%s"\n' "$xs" > "$xs/ok"; chmod +x "$xs/ok"
+  without="$( PATH=/usr/bin:/bin; XCODE_SELECT=/usr/bin/false; have_python3 && echo used || echo skipped )"
+  with="$( PATH=/usr/bin:/bin; XCODE_SELECT="$xs/ok"; have_python3 && echo used || echo skipped )"
+  steps_n="$( PATH=/usr/bin:/bin; XCODE_SELECT=/usr/bin/false; emit_steps "$REPO/manifests/example-homebrew.json" | grep -c . )"
+  rm -rf "$xs"
+  [ "$without" = skipped ] && [ "$with" = used ] && [ "$steps_n" -gt 0 ] \
+    && ok "S16b a manifest is read without the Command Line Tools (osascript, not the python3 stub)" \
+    || no "S16b python3 stub: without=$without with=$with steps=$steps_n"
+else
+  printf 'SKIP  S16b needs macOS with /usr/bin/python3\n'
+fi
+
+# --- Scenario 17: only lib/admin.sh runs anything with sudo ---
+# The admin steps are a fixed list in lib/admin.sh, which asks for the password once
+# and forgets it. A `sudo` anywhere else would bypass that, so none is allowed.
+SUDO_CMD='(^|[;&|(`!]|[[:space:]](then|do|else|exec|command|env|xargs))[[:space:]]*(/usr/bin/)?sudo([[:space:]]|$)'
+if [ "$(printf 'x=1; sudo rm -rf /\nif a; then /usr/bin/sudo ls; fi\ny=$(sudo id)\necho "Touch ID for sudo is on"\n' | grep -cE "$SUDO_CMD")" != 3 ]; then
+  no "S17 the sudo pattern no longer recognises sudo commands"
+else
+  stray="$(cd "$REPO" && grep -nE "$SUDO_CMD" migrate lib/*.sh steps/*.sh site/install.sh 2>/dev/null \
+    | grep -v '^lib/admin.sh:' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')"
+  if [ -z "$stray" ]; then ok "S17 no script but lib/admin.sh runs sudo"
+  else no "S17 sudo outside lib/admin.sh: $stray"; fi
 fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

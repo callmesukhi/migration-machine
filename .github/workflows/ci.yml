@@ -42,9 +42,20 @@ jobs:
       - name: Run capture and restore lifecycle tests with the system bash
         run: /bin/bash tests/lifecycle.sh
       - name: Dry-run the shipped manifests on real macOS
+        # example-macports has no MacPorts installer URL on purpose, so its dry run
+        # warns that a real run would stop at that required step (exit 3).
         run: |
           for m in example-homebrew example-macports; do
-            ./migrate --data "$RUNNER_TEMP/migration-data" provision -m "$m" --dry-run --ui cli
+            rc=0
+            # Not piped into tee: without pipefail, rc would be tee's.
+            ./migrate --data "$RUNNER_TEMP/migration-data" provision -m "$m" --dry-run --ui cli > "$RUNNER_TEMP/$m.out" 2>&1 || rc=$?
+            cat "$RUNNER_TEMP/$m.out"
+            echo "$m: exit $rc"
+            case "$m:$rc" in
+              example-homebrew:0) ;;
+              example-macports:3) grep -q 'a real run would stop here' "$RUNNER_TEMP/$m.out" ;;
+              *) exit 1 ;;
+            esac
           done
 
   link:

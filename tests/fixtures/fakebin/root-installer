@@ -1,0 +1,14 @@
+#!/bin/bash
+# Stands in for "sudo installer -pkg PKG -target /". A fake package is a text file
+# naming what it installs.
+echo "root-installer $*" >> "${FAKE_LOG:-/dev/null}"
+pkg=""
+while [ $# -gt 0 ]; do [ "$1" = "-pkg" ] && pkg="$2"; shift; done
+sys="${MIGRATE_TEST_SYSTEM_ROOT:?}"
+case "$(cat "$pkg" 2>/dev/null)" in
+  FAKEPKG:macports)
+    mkdir -p "$sys/opt/local/bin" && cp "$(dirname "$0")/macports-port" "$sys/opt/local/bin/port" && chmod 755 "$sys/opt/local/bin/port" ;;
+  FAKEPKG:swiftdialog)
+    mkdir -p "$sys/usr/local/bin" && printf '#!/bin/sh\nexit 0\n' > "$sys/usr/local/bin/dialog" && chmod 755 "$sys/usr/local/bin/dialog" ;;
+  *) echo "installer: not a package" >&2; exit 1 ;;
+esac

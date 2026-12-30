@@ -16,7 +16,7 @@
       "title": "Xcode Command Line Tools",
       "subtitle": "Compilers, git, and python3",
       "run": "steps/xcode-clt.sh",
-      "validation": "/usr/bin/xcode-select -p >/dev/null 2>&1",
+      "validation": "/bin/bash \"$MIGRATE_ROOT/steps/xcode-clt.sh\" --check",
       "required": true
     },
     {
@@ -24,7 +24,7 @@
       "title": "Homebrew",
       "subtitle": "macOS package manager",
       "run": "steps/package-manager.sh",
-      "validation": "command -v brew >/dev/null 2>&1 || [ -x /opt/homebrew/bin/brew ] || [ -x /usr/local/bin/brew ]",
+      "validation": "/bin/bash \"$MIGRATE_ROOT/steps/package-manager.sh\" --check",
       "required": true
     },
     {
@@ -69,10 +69,18 @@
     },
     {
       "id": "touchid-sudo",
-      "title": "TouchID for sudo",
+      "title": "Touch ID for sudo",
       "subtitle": "Authenticate sudo with your fingerprint",
       "run": "steps/touchid-sudo.sh",
-      "validation": "grep -q pam_tid /etc/pam.d/sudo_local 2>/dev/null",
+      "validation": "/bin/bash \"$MIGRATE_ROOT/steps/touchid-sudo.sh\" --check",
+      "required": false
+    },
+    {
+      "id": "hosts",
+      "title": "/etc/hosts entries",
+      "subtitle": "The old Mac's own host names, checked and backed up first",
+      "run": "steps/hosts.sh",
+      "validation": "/bin/bash \"$MIGRATE_ROOT/steps/hosts.sh\" --check",
       "required": false
     },
     {

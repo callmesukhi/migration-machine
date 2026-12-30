@@ -1,25 +1,10 @@
 #!/usr/bin/env bash
-# Step: Xcode Command Line Tools (idempotent).
-set -o pipefail
-
-if /usr/bin/xcode-select -p >/dev/null 2>&1; then
-  echo "Command Line Tools already installed."
-  exit 0
+# Step: Apple's Command Line Tools (git, compilers).
+# Installing them needs your password, so this is one of the fixed admin steps in
+# lib/admin.sh: `migrate provision` asks for it once, at the start, with the others.
+#   xcode-clt.sh           do it (inside provision: report whether it was done)
+#   xcode-clt.sh --check   exit 0 if they are installed (asks nothing)
+if [ "${1:-}" = "--check" ]; then
+  exec /bin/bash "$(dirname "$0")/../lib/admin.sh" --check command-line-tools
 fi
-
-echo "Installing Command Line Tools ..."
-touch /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
-label="$(softwareupdate -l 2>/dev/null \
-  | grep -E 'Label: Command Line Tools' \
-  | sed -e 's/^.*Label: //' \
-  | sort -V | tail -n1)"
-if [ -n "$label" ]; then
-  echo "  via softwareupdate: $label"
-  sudo softwareupdate -i "$label" --verbose || true
-else
-  echo "  via GUI prompt (complete it, then re-run this step)"
-  xcode-select --install 2>/dev/null || true
-fi
-rm -f /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
-
-/usr/bin/xcode-select -p >/dev/null 2>&1
+exec /bin/bash "$(dirname "$0")/../lib/admin.sh" --step command-line-tools

@@ -28,7 +28,7 @@
 <div class="wrap docs">
   <aside class="sidebar" aria-label="Manifest reference">
     <section><h4>Schema</h4><a href="#shape">Shape</a><a href="#config">config</a><a href="#steps">steps</a></section>
-    <section><h4>Behaviour</h4><a href="#trust">Trust and safety</a><a href="#model">Execution model</a><a href="#contract">Step script contract</a><a href="#example">Example step</a></section>
+    <section><h4>Behaviour</h4><a href="#trust">Trust and safety</a><a href="#model">Execution model</a><a href="#admin">Admin steps</a><a href="#contract">Step script contract</a><a href="#example">Example step</a></section>
     <section><h4>More</h4><a href="builder">Manifest builder <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a><a href="docs">Docs <svg class="i" aria-hidden="true"><use href="icons.svg#arrow-right"/></svg></a></section>
   </aside>
 
@@ -61,8 +61,8 @@
       <tr><td><code>dotfilesInstall</code></td><td>dotfiles</td><td>installer command run inside the repo</td></tr>
       <tr><td><code>commitMonoUrl</code></td><td>dotfiles</td><td>optional font zip staged before install</td></tr>
       <tr><td><code>brewfile</code></td><td>packages</td><td>Brewfile path relative to the data dir</td></tr>
-      <tr><td><code>portfile</code></td><td>packages</td><td>port list path relative to the data dir</td></tr>
-      <tr><td><code>macportsPkgUrl</code></td><td>package-manager</td><td><code>.pkg</code> URL for your macOS version</td></tr>
+      <tr><td><code>portfile</code></td><td>packages</td><td>port list path relative to the data dir (default <code>manifest/portfile.txt</code>)</td></tr>
+      <tr><td><code>macportsPkgUrl</code></td><td>package-manager</td><td><code>https://</code> URL of the <code>.pkg</code> for your macOS version. Installed only if Apple confirms the MacPorts project signed it</td></tr>
       <tr><td><code>secretsDmg</code></td><td>secrets</td><td>encrypted bundle path relative to the data dir</td></tr>
       <tr><td><code>extraDefaults</code></td><td>macos-defaults</td><td>optional extra <code>defaults</code> script path</td></tr>
     </table></div>
@@ -101,6 +101,20 @@
       <li>On failure: abort if <code>required</code>, else warn and continue.</li>
     </ol>
 
+    <h2 id="admin">Admin steps</h2>
+    <p>Five shipped steps need your password: <code>xcode-clt</code>, <code>package-manager</code>, <code>packages</code> (MacPorts only), <code>touchid-sudo</code> and <code>hosts</code>. None calls <code>sudo</code> itself. Before the first step, the engine collects what they need, lists it, checks installer packages, asks for your password once and runs them together through <code>lib/admin.sh</code>, the only file that runs anything as root. The password is then forgotten, and every step runs without admin rights.</p>
+    <div class="tbl"><table class="ref">
+      <tr><th>Admin step</th><th>What it does as root</th></tr>
+      <tr><td><code>command-line-tools</code></td><td>installs Apple's Command Line Tools with <code>softwareupdate</code></td></tr>
+      <tr><td><code>homebrew</code></td><td>runs Homebrew's official installer</td></tr>
+      <tr><td><code>macports</code></td><td>installs <code>macportsPkgUrl</code>, only if Apple confirms the MacPorts project signed it</td></tr>
+      <tr><td><code>ports</code></td><td><code>port -N install</code> for each port not yet active with the variants listed</td></tr>
+      <tr><td><code>touchid-sudo</code></td><td>adds one line to <code>/etc/pam.d/sudo_local</code>, before the first rule that decides, backed up first</td></tr>
+      <tr><td><code>hosts</code></td><td>adds the old Mac's own <code>/etc/hosts</code> entries in a marked block, backed up first</td></tr>
+      <tr><td><code>swiftdialog</code></td><td>installs swiftDialog for the guided window, only if Apple confirms its developer signed it</td></tr>
+    </table></div>
+    <p>If a <code>required</code> step's admin step cannot be done (no <code>macportsPkgUrl</code>, say), nothing runs and the run exits 1; <code>--dry-run</code> says so and exits 3. <code>--no-admin</code> skips them and runs everything else. Their <code>validation</code> is the step's own check, for example <code>/bin/bash "$MIGRATE_ROOT/steps/hosts.sh" --check</code>. The data folder supplies only values for them (port names, <code>manifest/hosts.txt</code>), each checked before use.</p>
+
     <h2 id="contract">Step script contract</h2>
     <p>A step script is plain bash. It inherits this environment:</p>
     <div class="tbl"><table class="ref">
@@ -109,7 +123,7 @@
       <tr><td><code>STEP_ID</code></td><td>this step's id</td></tr>
       <tr><td><code>CFG_*</code></td><td>every key from <code>config</code></td></tr>
     </table></div>
-    <p class="muted">Make it idempotent, return non-zero only on real failure, and prefer a manifest <code>validation</code> over re-checking inside the script.</p>
+    <p class="muted">Make it idempotent, return non-zero only on real failure, and prefer a manifest <code>validation</code> over re-checking inside the script. Do not call <code>sudo</code> in a custom step: the password is already forgotten when steps run. Something that needs root belongs in the fixed list in <code>lib/admin.sh</code>.</p>
 
     <h2 id="example">Example step</h2>
     <div class="cb"><div class="hd"><span>json</span><button class="copy" data-copy='{
@@ -131,7 +145,7 @@
     <p class="muted">Full examples ship in the repo: <code>manifests/example-homebrew.json</code> and <code>manifests/example-macports.json</code>.</p>
   </article>
 
-  <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#shape" class="on">Shape</a><a href="#config">config</a><a href="#steps">steps</a><a href="#trust">Trust and safety</a><a href="#model">Execution model</a><a href="#contract">Step script contract</a><a href="#example">Example step</a></aside>
+  <aside class="toc" aria-label="On this page"><h4>On this page</h4><a href="#shape" class="on">Shape</a><a href="#config">config</a><a href="#steps">steps</a><a href="#trust">Trust and safety</a><a href="#model">Execution model</a><a href="#admin">Admin steps</a><a href="#contract">Step script contract</a><a href="#example">Example step</a></aside>
 </div>
 
 <footer><div class="wrap foot"><div><a class="brand" href="./" aria-label="migration-machine, home">migration<i class="tape"></i>machine</a><small>MIT licensed, plain bash, no runtime to install. Set in Archivo and IBM Plex Mono with Phosphor icons, see the <a href="third-party-licenses.txt">third-party licenses</a>.</small></div><nav aria-label="Footer"><a href="./">Home</a><a href="docs">Docs</a><a href="https://github.com/callmesukhi/migration-machine" target="_blank" rel="noopener">GitHub</a></nav></div></footer>

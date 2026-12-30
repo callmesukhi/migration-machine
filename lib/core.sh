@@ -116,12 +116,23 @@ valid_cfg_name() {
 # falls back to JavaScriptCore via osascript, which exists on a stock Mac even
 # before the Command Line Tools are installed.
 
+# have_python3 -> python3 is there and really runs. On a Mac without the Command
+# Line Tools, /usr/bin/python3 is only a stub that opens Apple's install window,
+# so it does not count (bootstrap installs the tools after the manifest is read).
+XCODE_SELECT=/usr/bin/xcode-select
+have_python3() {
+  local d
+  has_cmd python3 || return 1
+  [ "$(command -v python3)" = /usr/bin/python3 ] && [ "$(uname -s)" = Darwin ] || return 0
+  d="$("$XCODE_SELECT" -p 2>/dev/null)" && [ -n "$d" ] && [ -d "$d" ]
+}
+
 # emit_config <manifest> -> lines "CFG_<UPPERKEY>=value"
 # Values are flattened to a single line so one config value can never spill
 # into a second "KEY=value" line.
 emit_config() {
   local manifest="$1"
-  if has_cmd python3; then
+  if have_python3; then
     MANIFEST="$manifest" python3 - "$manifest" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -151,7 +162,7 @@ PY
 # subtitle or validation) are preserved by `read` instead of being collapsed.
 emit_steps() {
   local manifest="$1"
-  if has_cmd python3; then
+  if have_python3; then
     python3 - "$manifest" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))

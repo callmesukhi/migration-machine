@@ -1,0 +1,5 @@
+#!/bin/bash
+# Fake spctl --assess: accepts, unless FAKE_SPCTL_REJECT=1.
+echo "spctl $*" >> "${FAKE_LOG:-/dev/null}"
+[ "${FAKE_SPCTL_REJECT:-0}" = 1 ] && exit 3
+exit 0
