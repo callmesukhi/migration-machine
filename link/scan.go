@@ -178,7 +178,8 @@ type unitErr struct {
 
 func buildMap(o scanOptions) (*Map, error) {
 	home := filepath.Clean(o.home)
-	fi, err := os.Lstat(home)
+	// The home folder itself may be a link; nothing inside it is followed.
+	fi, err := os.Stat(home)
 	if err != nil {
 		return nil, fatalf("cannot read the home folder %s: %v", home, err)
 	}
@@ -297,14 +298,21 @@ func (s *scanner) listUnits(rel, abs string) []*Item {
 	var out []*Item
 	for _, e := range ents {
 		crel := joinRel(rel, e.Name())
-		if containers[crel] && e.IsDir() && !s.inDropbox(crel) {
-			// A container Dropbox syncs stays one item, never listed.
+		if containers[crel] && e.IsDir() && !s.inDropbox(crel) && s.onHomeDisk(filepath.Join(abs, e.Name())) {
+			// A container Dropbox syncs, or another disk mounted there, stays one
+			// item and is not listed: the walk reports another disk as a problem.
 			out = append(out, s.listUnits(crel, filepath.Join(abs, e.Name()))...)
 			continue
 		}
 		out = append(out, &Item{Path: crel})
 	}
 	return out
+}
+
+// onHomeDisk reports whether the folder abs is on the same disk as the home folder.
+func (s *scanner) onHomeDisk(abs string) bool {
+	fi, err := os.Lstat(abs)
+	return err == nil && statOf(fi).dev == s.rootDev
 }
 
 func joinRel(rel, name string) string {
@@ -439,6 +447,9 @@ func (s *scanner) classifyLink(it *Item, items []*Item) {
 	it.Rule, it.Unknown = "link", false
 	rel, inside := relInside(s.o.home, t)
 	if !inside {
+		rel, inside = relInside(s.realHome, t)
+	}
+	if !inside {
 		if strings.HasPrefix(t, "/Volumes/") {
 			it.Suggested = Ask
 			it.Why = "a link to " + t + ", on another disk: that disk is not scanned; copy what you need from it yourself, or skip it"
@@ -527,7 +538,7 @@ func (s *scanner) dropboxFolders() map[string]bool {
 		return out
 	}
 	for _, a := range info {
-		if rel, ok := relInside(s.o.home, filepath.Clean(a.Path)); ok && rel != "" {
+		if rel, ok := s.relOf(a.Path); ok && rel != "" {
 			out[rel] = true
 		}
 	}

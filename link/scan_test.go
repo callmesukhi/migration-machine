@@ -929,3 +929,55 @@ func TestScanAppsFollowChoices(t *testing.T) {
 		}
 	}
 }
+
+// A home folder that is itself a link is scanned, and what other apps say about it
+// with its real path still counts.
+func TestScanLinkedHome(t *testing.T) {
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, real, "Dropbox/x", 10)
+	put(t, real, "notes", 10)
+	link(t, filepath.Join(real, "Dropbox/shared"), real, "Shared")
+	writeAt(t, real, ".dropbox/info.json", []byte(`{"personal":{"path":"`+filepath.Join(real, "Dropbox")+`"}}`))
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(real, home); err != nil {
+		t.Fatal(err)
+	}
+	m := scanHome(t, home, nil)
+	if it := itemAt(t, m, "notes"); it.Label != Move || it.Size != 10 {
+		t.Errorf("notes: %+v", it)
+	}
+	if it := itemAt(t, m, "Dropbox"); it.Label != Cloud {
+		t.Errorf("Dropbox by its real path: %+v", it)
+	}
+	if it := itemAt(t, m, "Shared"); it.Label != Cloud {
+		t.Errorf("a link into Dropbox by its real path: %+v", it)
+	}
+}
+
+// A container on another disk is not listed: it stays one item, which the walk
+// reports as another disk.
+func TestListUnitsOtherDisk(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, ".config/tool/x", 10)
+	fi, err := os.Lstat(filepath.Join(home, ".config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := statOf(fi).dev
+	for _, c := range []struct {
+		root uint64
+		want string
+	}{{dev, ".config/tool"}, {dev + 1, ".config"}} {
+		s := &scanner{o: scanOptions{home: home}, rootDev: c.root}
+		var got []string
+		for _, it := range s.listUnits("", home) {
+			got = append(got, it.Path)
+		}
+		if strings.Join(got, ",") != c.want {
+			t.Errorf("home disk %d, .config disk %d: items %v, want %s", c.root, dev, got, c.want)
+		}
+	}
+}
