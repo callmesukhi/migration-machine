@@ -95,6 +95,7 @@ install_traps
 N_NEW=0
 N_CHG=0
 N_SAME=0
+N_APP_KEPT=0
 N_DEF=0
 N_SKIP=0   # files place_file left alone (a folder in the way, an unsafe name)
 KEEP_DIR_MODES=0   # 1 in the secrets phase: new folders keep the bundle's privacy
@@ -258,9 +259,33 @@ keep_private() {
   [ -z "$m" ] || [ "$m" = "$(mode_of "$2")" ] || chmod "$m" "$2" 2>>"$LOG"
 }
 
+add_app_file() {
+  local src="$1" dest="$2" tmp
+  # Both system calls fail if the destination appeared after the initial check.
+  if [ -L "$src" ]; then
+    perl -e 'my $t = readlink $ARGV[0]; defined($t) && symlink($t, $ARGV[1]) or die "$!\n"' "$src" "$dest"
+    return
+  fi
+  tmp="$(mktemp "$(dirname "$dest")/.migrate.XXXXXX")" || return 1
+  if ! { cp -pP "$src" "$tmp" && keep_private "$src" "$tmp" "$dest" && link "$tmp" "$dest"; }; then
+    rm -f "$tmp"
+    return 1
+  fi
+  rm -f "$tmp" || warn "could not remove the staging file $tmp"
+}
+
 place_file() {
-  local src="$1" dest="$2" kind b tmp sha rel mode
+  local src="$1" dest="$2" kind b tmp sha rel mode policy=replace
   case "$dest" in *"$TAB"*|*"$NL"*) warn "skipping a path that contains a tab or newline: $dest"; N_SKIP=$((N_SKIP + 1)); return 0 ;; esac
+  # Apply this by destination: extras and the encrypted bundle can carry these too.
+  case "$dest/" in
+    "$HOME"/.hammerspoon/*|"$HOME"/Library/Application\ Support/Alfred/*|"$HOME"/Library/Application\ Support/espanso/*)
+      policy=add
+      if link_above "$HOME" "$dest" >/dev/null; then
+        warn "not writing app data through a linked folder: $(tilde "$dest")"
+        N_SKIP=$((N_SKIP + 1)); return 0
+      fi ;;
+  esac
   if [ -d "$dest" ] && [ ! -L "$dest" ]; then
     warn "cannot place $(tilde "$dest"): a folder is in the way"
     N_SKIP=$((N_SKIP + 1))
@@ -272,6 +297,12 @@ place_file() {
   else kind=CHG; fi
 
   if [ "$kind" = "SAME" ]; then N_SAME=$((N_SAME + 1)); return 0; fi
+  if [ "$policy" = add ] && [ "$kind" = CHG ]; then
+    N_APP_KEPT=$((N_APP_KEPT + 1))
+    if [ "$PLAN" = 1 ]; then plan_line KEEP "$(tilde "$dest")" "(existing app data)"
+    else log "  KEEP  $(tilde "$dest") (existing app data)"; fi
+    return 0
+  fi
 
   if [ "$PLAN" = "1" ]; then
     plan_line "$kind" "$(tilde "$dest")" "$([ "$kind" = CHG ] && plan_detail "$src" "$dest")"
@@ -304,7 +335,8 @@ place_file() {
     return 1
   fi
   tmp="$dest.migrate-tmp.$$"
-  if cp -pP "$src" "$tmp" 2>>"$LOG" && keep_private "$src" "$tmp" "$dest" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
+  if { [ "$policy" = add ] && add_app_file "$src" "$dest" 2>>"$LOG"; } ||
+     { [ "$policy" = replace ] && cp -pP "$src" "$tmp" 2>>"$LOG" && keep_private "$src" "$tmp" "$dest" && swap_in "$tmp" "$dest" 2>>"$LOG"; }; then
     sha="$(sha256_of "$dest")"
     # The mode it ends with is recorded too, so undo can tell a later chmod from no change.
     if [ -L "$dest" ]; then mode=""; else mode="$(mode_of "$dest")"; fi
@@ -329,7 +361,7 @@ place_file() {
     fi
     log "  $kind  $(tilde "$dest")"
   else
-    rm -f "$tmp"
+    [ "$policy" = add ] || rm -f "$tmp"
     fail "could not write $(tilde "$dest")"
     return 1
   fi
@@ -362,8 +394,46 @@ ensure_private_dir() {
 # ----------------------------------------------------------------------------
 plist_key_count() { plutil -p "$1" 2>/dev/null | grep -cE '^  "'; }
 
+# defaults import merges only the outer dictionary. Preserve nested local keys too.
+merge_preferences() {
+  # Do not launch Apple's Python installer in the middle of a restore.
+  if [ "$(command -v python3)" = /usr/bin/python3 ] && [ "$(uname -s)" = Darwin ]; then
+    /usr/bin/xcode-select -p >/dev/null 2>&1 || return 1
+  fi
+  python3 -I - "$@" <<'PY'
+import plistlib, sys
+
+def load(path):
+    with open(path, 'rb') as f:
+        value = plistlib.load(f)
+    if not isinstance(value, dict):
+        raise ValueError('expected a preferences dictionary')
+    return value
+
+def merge(local, incoming):
+    for key, value in incoming.items():
+        if isinstance(value, dict) and isinstance(local.get(key), dict):
+            merge(local[key], value)
+        else:
+            local[key] = value
+
+backup, source, output, added = sys.argv[1:]
+local, incoming = load(backup), load(source)
+new_keys = incoming.keys() - local.keys()
+merge(local, incoming)
+with open(output, 'wb') as f:
+    # Leave unrelated keys out of the write, even if the app changed them since export.
+    plistlib.dump({key: local[key] for key in incoming}, f, fmt=plistlib.FMT_BINARY)
+with open(added, 'wb') as f:
+    for key in sorted(new_keys):
+        if not key or '\0' in key:
+            raise ValueError('cannot journal preference key')
+        f.write(key.encode('utf-8') + b'\0')
+PY
+}
+
 import_domain() {
-  local kind="$1" domain="$2" plist="$3" had=0
+  local kind="$1" domain="$2" plist="$3" had=0 scratch backup
   if defaults read "$domain" >/dev/null 2>&1; then had=1; fi
   if [ "$PLAN" = "1" ]; then
     plan_line "IMPORT" "$domain" "($(plist_key_count "$plist") keys; $([ "$had" = 1 ] && echo 'merges into existing settings' || echo 'new domain'))"
@@ -374,15 +444,25 @@ import_domain() {
   if [ "$JOURNAL_OK" != "1" ]; then N_SKIP=$((N_SKIP + 1)); return 1; fi
   if [ "$had" = "1" ]; then
     mkdir -p "$BACKUP/.defaults"
-    # The first backup of a domain wins, so a second import never replaces the original.
-    if [ ! -f "$BACKUP/.defaults/$domain.plist" ] && ! defaults export "$domain" "$BACKUP/.defaults/$domain.plist" 2>>"$LOG"; then
+    backup="$BACKUP/.defaults/$domain.plist"
+    if ! make_private_tmp scratch prefs || ! defaults export "$domain" "$scratch/current.plist" 2>>"$LOG"; then
       fail "could not back up the current '$domain' preferences; not importing it"
       return 1
     fi
+    if [ ! -f "$backup" ] && ! cp "$scratch/current.plist" "$backup"; then
+      fail "could not save the original '$domain' preferences"
+      return 1
+    fi
+    if ! merge_preferences "$scratch/current.plist" "$plist" "$scratch/merged.plist" "$scratch/added" 2>/dev/null ||
+       ! cat "$scratch/added" >> "$backup.added"; then
+      fail "could not merge '$domain'; settings left unchanged. Check both preference files and Python 3."
+      return 1
+    fi
+    plist="$scratch/merged.plist"
   fi
   if defaults import "$domain" "$plist" 2>>"$LOG"; then
     if ! journal_add "DEF$TAB$kind$TAB$domain$TAB$had"; then
-      if [ "$had" = "1" ]; then defaults import "$domain" "$BACKUP/.defaults/$domain.plist" 2>>"$LOG"
+      if [ "$had" = "1" ]; then put_back_preferences "$domain" "$backup"
       else defaults delete "$domain" 2>>"$LOG"; fi
       journal_broken "the '$domain' preferences"
       return 1
@@ -542,9 +622,10 @@ phase_apps() {
     domain="$(basename "$plist")"; domain="${domain#app-prefs-}"; domain="${domain%.plist}"
     import_domain app "$domain" "$plist"
   done
-  place "$PAYLOAD/app-support/Alfred"      "$HOME/Library/Application Support/Alfred"
-  place "$PAYLOAD/app-support/hammerspoon" "$HOME/.hammerspoon"
-  place "$PAYLOAD/app-support/espanso"     "$HOME/Library/Application Support/espanso"
+  # copy_dir appends the source basename to the staging directory.
+  place "$PAYLOAD/app-support/Alfred/Alfred"           "$HOME/Library/Application Support/Alfred"
+  place "$PAYLOAD/app-support/hammerspoon/.hammerspoon" "$HOME/.hammerspoon"
+  place "$PAYLOAD/app-support/espanso/espanso"          "$HOME/Library/Application Support/espanso"
   [ "$PLAN" = "1" ] || log "  Note: quit an app before importing its prefs, or it may overwrite them on quit."
 }
 
@@ -1136,6 +1217,7 @@ main() {
   close_bundle
 
   section "Summary"
+  [ "$N_APP_KEPT" -eq 0 ] || log "Keeping $N_APP_KEPT existing app data file(s) on this Mac."
   if [ "$PLAN" = "1" ]; then
     log "Plan: $N_NEW new file(s), $N_CHG changed, $N_SAME already identical, $N_DEF preference domain(s) to import."
     [ $((N_REPO_NEW + N_REPO_SAME + N_REPO_KEPT)) -gt 0 ] && log "Repositories: $N_REPO_NEW to restore, $N_REPO_SAME already restored, $N_REPO_KEPT left alone."

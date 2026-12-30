@@ -77,6 +77,32 @@ cleanup_dir()        { _CLEAN_DIRS+=("$1"); }
 cleanup_mountpoint() { _CLEAN_MOUNTS+=("$1"); }
 cleanup_image()      { _CLEAN_IMAGES+=("$1"); }
 
+# link_above ROOT PATH -> the highest symlinked parent below ROOT, relative to ROOT.
+link_above() {
+  local root="$1" d found=""
+  d="$(dirname "$2")"
+  while [ "${#d}" -gt "${#root}" ]; do
+    [ -L "$d" ] && found="$d"
+    d="$(dirname "$d")"
+  done
+  [ -n "$found" ] && printf '%s\n' "${found#"$root"/}"
+}
+
+# Import merges top-level keys, so importing the backup alone cannot undo additions.
+# Older journals have no list of added keys and retain their original behaviour.
+put_back_preferences() {
+  local domain="$1" backup="$2" key
+  defaults import "$domain" "$backup" 2>>"$LOG" || return 1
+  if [ -f "$backup.added" ]; then
+    while IFS= read -r -d '' key; do
+      if defaults read "$domain" "$key" >/dev/null 2>&1; then
+        defaults delete "$domain" "$key" 2>>"$LOG" || return 1
+      fi
+    done < "$backup.added" || return 1
+  fi
+  return 0
+}
+
 # canon_path PATH -> PATH with the symlinks in its folder resolved (/tmp/x -> /private/tmp/x).
 canon_path() {
   local d

@@ -98,6 +98,10 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
 
 3. Restore. Whatever it replaces is copied to `~/.migration-machine-state/restores/<run>/backup` first, and the run can be undone:
 
+   For Alfred, Hammerspoon and espanso, `KEEP` means a different file already exists on the new Mac. Restore adds missing files only in those app folders. Other phases, including dotfiles, can still replace files.
+
+   For captured app and macOS preferences, matching keys take the old Mac's value. Keys only on the new Mac stay, even inside nested dictionaries. Lists are one value, not combined. Quit the apps first. Merging existing preferences requires Python 3 (included with the Command Line Tools). If a merge fails, restore leaves that domain alone and reports the error.
+
    ```bash
    ./migrate --data ~/Sync/migration restore            # asks before each phase
    ./migrate --data ~/Sync/migration restore --yes      # or all at once

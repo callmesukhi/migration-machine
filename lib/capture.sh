@@ -179,21 +179,6 @@ capture_extra() {
   fi
 }
 
-# Stage a secret path (inside $HOME) for the encrypted bundle.
-# link_above ROOT PATH -> the highest folder between ROOT and PATH (relative to ROOT)
-# that is a link; 1 when there is none. A staged secret folder can hold a link to a
-# folder elsewhere on this Mac, and writing a file through it would change the live
-# files that capture only reads.
-link_above() {
-  local root="$1" d found=""
-  d="$(dirname "$2")"
-  while [ "${#d}" -gt "${#root}" ]; do
-    [ -L "$d" ] && found="$d"
-    d="$(dirname "$d")"
-  done
-  [ -n "$found" ] && printf '%s\n' "${found#"$root"/}"
-}
-
 # Paths are staged parents first (stage_all_secrets sorts them), so a path inside one
 # already staged is either in that copy already, or a link there, which is replaced
 # by what it points to.

@@ -726,15 +726,53 @@ undo_world() {
   XENV=(CAPTURE_SECRETS=0); run "" capture
   newhome_for_restore
   echo 'old content' > "$H/.zshrc"
-  echo 'OLDDOCK' > "$P/com.apple.dock.plist"
+  printf '<plist><dict><key>local</key><string>OLDDOCK</string><key>tilesize</key><integer>60</integer></dict></plist>' > "$P/com.apple.dock.plist"
 }
+
+# App settings merge recursively. App files only fill gaps.
+sandbox appmerge; seed_home
+mkdir -p "$H/.hammerspoon" "$H/Library/Application Support/Alfred" "$H/Library/Application Support/espanso"
+echo workflow > "$H/Library/Application Support/Alfred/workflow"
+echo shortcut > "$H/Library/Application Support/espanso/shortcut"
+echo source > "$H/.hammerspoon/init.lua"
+echo extra > "$H/.hammerspoon/extra.lua"
+echo '<plist><dict><key>settings</key><dict><key>size</key><integer>12</integer></dict><key>added</key><true/></dict></plist>' > "$P/org.hammerspoon.Hammerspoon.plist"
+XENV=(CAPTURE_SECRETS=0); run "" capture
+newhome_for_restore
+mkdir -p "$H/.hammerspoon"
+echo destination > "$H/.hammerspoon/init.lua"
+echo '<plist><dict><key>settings</key><dict><key>size</key><integer>10</integer><key>local</key><false/></dict></dict></plist>' > "$P/org.hammerspoon.Hammerspoon.plist"
+run "" restore --plan --only apps
+check "Apps plan keeps conflicting files" out_has "KEEP"
+check "Apps plan adds nothing" absent "$H/.hammerspoon/extra.lua"
+run "" restore --yes --only apps
+check "Apps merge succeeds" rc_is 0
+check "Apps keep the new Mac's files" file_has "$H/.hammerspoon/init.lua" destination
+check "Apps add missing files" file_has "$H/.hammerspoon/extra.lua" extra
+check "Apps restore Alfred without an extra folder" file_has "$H/Library/Application Support/Alfred/workflow" workflow
+check "Apps restore espanso without an extra folder" file_has "$H/Library/Application Support/espanso/shortcut" shortcut
+check "Apps merge nested preferences, keeping local-only keys" python3 -c \
+  'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"settings":{"size":12,"local":False},"added":True}' "$P/org.hammerspoon.Hammerspoon.plist"
+run "" undo --yes
+check "Apps undo leaves pre-existing files alone" file_has "$H/.hammerspoon/init.lua" destination
+check "Apps undo removes new files" absent "$H/.hammerspoon/extra.lua"
+check "Apps undo restores nested settings and removes introduced keys" python3 -c \
+  'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"settings":{"size":10,"local":False}}' "$P/org.hammerspoon.Hammerspoon.plist"
+mv "$H/.hammerspoon" "$SB/elsewhere"
+ln -s "$SB/elsewhere" "$H/.hammerspoon"
+echo invalid > "$P/org.hammerspoon.Hammerspoon.plist"
+run "" restore --yes --only apps
+check "Apps refuse to replace unreadable settings" rc_is 1
+check "Apps preserve the invalid original" file_has "$P/org.hammerspoon.Hammerspoon.plist" invalid
+check "Apps do not add files through a linked folder" absent "$SB/elsewhere/extra.lua"
 
 undo_world u1
 run "" restore --yes
 check "U1 restore applied" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
 check "U1 a new dotfile was added" file_has "$H/.gitconfig" "Test User"
 check "U1 an existing dotfile was replaced" file_has "$H/.zshrc" "EDITOR=vim"
-check "U1 the Dock domain was replaced" bash -c '! grep -q OLDDOCK "$1"' _ "$P/com.apple.dock.plist"
+check "U1 the Dock keeps local keys and applies captured settings" python3 -c \
+  'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"local":"OLDDOCK","tilesize":48,"autohide":True}' "$P/com.apple.dock.plist"
 check "U1 a new preference domain was added" exists "$P/com.apple.finder.plist"
 check "U1 exactly one run was journaled" test "$(nruns)" = 1
 RID="$(run_id 1)"
@@ -767,7 +805,8 @@ check "U1 the replaced dotfile has its original content back" file_has "$H/.zshr
 check "U1 other restored files are gone" absent "$H/.config/starship.toml"
 check "U1 a file edited after the restore is kept" file_has "$H/.cargo/config.toml" "edited later"
 check "U1 the kept file is named" out_has "KEEP"
-check "U1 the Dock domain is back to what it was" file_has "$P/com.apple.dock.plist" "OLDDOCK"
+check "U1 undo removes added keys and restores original values" python3 -c \
+  'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"local":"OLDDOCK","tilesize":60}' "$P/com.apple.dock.plist"
 check "U1 a domain that did not exist before is deleted again" absent "$P/com.apple.finder.plist"
 check "U1 the preferences were changed through the fake defaults" file_has "$FL" "defaults delete com.apple.finder"
 check "U1 the Dock was restarted" file_has "$FL" "killall Dock"
@@ -1161,7 +1200,7 @@ printf '\n== review follow-ups, round 4 ==\n'
 # --- I1: undoing an older run never throws away a later run's preference import --
 undo_world i1
 run "" restore --yes --only macos
-echo 'SECONDDOCK' > "$D/manifest/macos-defaults/com.apple.dock.plist"; reseal
+echo '<plist><dict><key>local</key><string>SECONDDOCK</string></dict></plist>' > "$D/manifest/macos-defaults/com.apple.dock.plist"; reseal
 run "" restore --yes --only macos
 check "I1 two preference runs were journaled" test "$(nruns)" = 2
 R1="$(run_id 1)"; R2="$(run_id 2)"
@@ -1183,7 +1222,7 @@ check "I1 and the original preferences are back" file_has "$P/com.apple.dock.pli
 
 undo_world i1f
 run "" restore --yes --only macos
-echo 'SECONDDOCK' > "$D/manifest/macos-defaults/com.apple.dock.plist"; reseal
+echo '<plist><dict><key>local</key><string>SECONDDOCK</string></dict></plist>' > "$D/manifest/macos-defaults/com.apple.dock.plist"; reseal
 run "" restore --yes --only macos
 R1="$(run_id 1)"
 run "" undo --yes --force "$R1"
