@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- The one-line installer and the Homebrew formula install v0.5.0, so a fresh
+  install can use `migrate receive --install` to install your tools while the
+  files arrive from the old Mac.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added
