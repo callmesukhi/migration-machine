@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- The one-line installer and the Homebrew formula install v0.6.0, so a fresh
+  install has `migrate finish` for the permissions and sign-ins that only you
+  can do on the new Mac.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
