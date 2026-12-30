@@ -10,17 +10,19 @@ Thanks for considering a contribution. This project values small, readable, well
 - Stream meaningful output so the user (and the log) can see what happened.
 - Never commit captured data or secrets. The `.gitignore` covers the data dirs and `local-*.json` manifests.
 
-## The transfer helper (`link/`)
+## The helper (`link/`)
 
-`migrate send` and `receive` run `mm-link`, a small Go program in `link/`. Its rules:
+`migrate scan`, `send` and `receive` run `mm-link`, a small Go program in `link/`. Its rules:
 
 - Standard library only. No `go get`, no `go.sum`; a new dependency needs a very good reason.
-- `go.mod` sets the oldest Go it builds with. `lib/link.sh` builds with `GOTOOLCHAIN=local`, so it never downloads a toolchain behind the user's back.
+- `go.mod` sets the oldest Go it builds with. `lib/helper.sh` builds with `GOTOOLCHAIN=local`, so it never downloads a toolchain behind the user's back.
 - Messages are for people: say what happened and what to do next, in plain words.
 - Nothing is written outside `<data folder>.incoming/` until every file is checked, and every path from the other Mac is untrusted input.
 - The protocol is described in [docs/TRANSFER.md](docs/TRANSFER.md). Change that page with the code, and bump `protocolVersion` in `main.go` for any change an older helper would misread.
 
-`lib/link.sh` rebuilds `bin/mm-link` when the helper's source changes (it compares `bin/mm-link.src` with a hash of `go.mod` and the non-test `.go` files), so editing `link/*.go` and running `./migrate receive` uses your change.
+`lib/helper.sh` rebuilds `bin/mm-link` when the helper's source changes (it compares `bin/mm-link.src` with a hash of `go.mod` and the non-test `.go` files), so editing `link/*.go` and running `./migrate scan` or `receive` uses your change.
+
+`scan` only reads. It must never write in the home folder, open a file's contents (beyond the few settings files named in [docs/SCAN.md](docs/SCAN.md)) or walk into a cloud folder, because reading a cloud file makes macOS download it. Its rules are in `link/scan_rules.go`: the first rule that matches wins, so put a specific rule before a general one. Add a sample for a new rule to `TestUnitRuleSamples` or `TestPartRuleSamples` in `link/scan_rules_test.go`. If you change the map's JSON in a way an older reader would misread, bump `scanSchema`.
 
 ## Adding a step
 
@@ -46,14 +48,14 @@ shellcheck --severity=warning -x migrate lib/*.sh steps/*.sh tests/*.sh \
 # the engine: control flow, manifest safety, installer checksum
 bash tests/run.sh
 
-# the transfer helper (in link/): formatting, vet, and the tests under the race detector
+# the helper (in link/): formatting, vet, and the tests under the race detector
 (cd link && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...)
 
 # ...and its Bonjour discovery on a real Mac (briefly announces a test service on your network)
 (cd link && MM_LINK_TEST_BONJOUR=1 go test -run Bonjour -v ./...)
 
-# capture -> restore -> verify -> audit -> doctor -> undo in throwaway homes, and
-# send -> receive between two of them over localhost (10 to 20 minutes on a Mac)
+# capture -> restore -> verify -> audit -> doctor -> undo in throwaway homes,
+# send -> receive between two of them over localhost, and scan (10 to 20 minutes on a Mac)
 bash tests/lifecycle.sh
 
 # a dry run changes nothing and exercises the engine

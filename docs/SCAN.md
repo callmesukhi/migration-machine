@@ -1,0 +1,132 @@
+# Mapping the old Mac
+
+`migrate scan` looks at everything in your home folder and your apps, and says what a move to a new Mac would do with each one. It only reads: it never changes, moves or opens your files.
+
+Run it on the old Mac:
+
+```bash
+./migrate scan
+```
+
+## In one minute
+
+1. Scan lists every file and folder at the top of your home folder. For a few big folders it lists what is inside instead, one entry each: `~/Library`, `~/Library/Application Support`, `~/Library/Containers`, `~/Library/Group Containers`, `~/Library/CloudStorage` and `~/.config`.
+2. Each entry gets a label from a built-in list of more than a hundred rules, for shells, editors, SDKs, coding agents, browsers, Apple apps, cloud folders and more.
+3. It adds up the size of everything it would copy, and looks inside for parts that need another label: a `node_modules` folder inside your code is made again, not copied.
+4. It lists your apps and where each one came from (the App Store, Homebrew, an installer, dragged in by hand).
+5. It prints a report, and saves the whole map as JSON.
+
+Some things only you can decide, like an old OneDrive folder that no longer syncs. Scan asks about those and remembers what you said.
+
+## The five labels
+
+| Label | What happens on the new Mac | Examples |
+| --- | --- | --- |
+| Move | copied as it is | `~/.ssh`, `~/.zshrc`, `~/code`, editor settings, app data |
+| Make again | installed or downloaded again, not copied | `node_modules`, `.venv`, `~/.cargo/registry`, Homebrew and App Store apps |
+| In a cloud | the new Mac downloads it after you sign in | iCloud Drive, Dropbox, OneDrive, Google Drive |
+| Leave | not needed on the new Mac | caches, logs, crash reports, the Trash |
+| You decide | scan cannot tell, so it asks you | shell history, an old cloud folder that no longer syncs |
+
+Something scan has no rule for is labelled Move, so nothing is left behind by accident. The report lists those under "Not recognised yet".
+
+Cloud folders are recognised by what the cloud app itself says, not by their name:
+
+- a folder in `~/Library/CloudStorage` counts as in a cloud only while its app still syncs it (macOS puts a File Provider attribute on it). Without that attribute it is an old copy, and scan asks you about it;
+- Desktop and Documents count as in iCloud only when "Desktop and Documents Folders" is on;
+- a Dropbox folder counts only when the Dropbox app lists it.
+
+Scan never walks into a cloud folder, so it never makes macOS download a file.
+
+## Your choices
+
+```bash
+./migrate scan --move ~/.zsh_history       # copy it to the new Mac
+./migrate scan --skip ~/Documents/old      # leave it on this Mac
+./migrate scan --reset ~/.zsh_history      # forget that choice
+./migrate scan --reset all                 # forget every choice
+./migrate scan                             # see the map with your choices
+```
+
+- A choice covers everything inside the folder, unless you choose differently for something inside it.
+- A choice always beats a rule, so `--skip` works on anything, and `--move` works on caches too.
+- `--move`, `--skip` and `--reset` only record the choice. They can be repeated in one command, and if any path is refused, none is recorded.
+- The path must be a file or folder inside your home folder (not the home folder itself), and must exist.
+- A choice for a path that no longer exists is shown with "(it no longer exists)", so you can forget it.
+
+## What it reads
+
+- Names, sizes and dates of files and folders. Never their contents.
+- A few small settings files: Finder's preferences (is iCloud Desktop and Documents on?), Dropbox's `~/.dropbox/info.json` (which folders it syncs), each app's `Info.plist` (name, id, version) and Homebrew's record of the casks it installed.
+- One attribute on each folder in `~/Library/CloudStorage`, which never starts a download.
+- The Mac's model, chip and macOS version, and whether it is managed by an organisation (`profiles status`), so the report can say so.
+
+Nothing is sent anywhere. The map is saved on this Mac only:
+
+- `~/.migration-machine-state/scan/latest.json`, the last map;
+- `~/.migration-machine-state/scan/choices.txt`, your choices, one `move` or `skip` and a path per line.
+
+Both are readable only by you (mode 600, in a folder with mode 700). They are kept outside the data folder, because they describe this Mac and must not travel with a capture.
+
+In a `git clone`, the first scan builds the helper (`mm-link`) with your Go, as `send` and `receive` do. Go itself then records its usual local usage counters in `~/Library/Application Support/go`, as it does for any `go` command. A release download includes the helper, so nothing is built.
+
+The map names your files and folders. Treat it like a directory listing: share it only with someone you would show your home folder to.
+
+## When macOS asks for permission
+
+macOS protects some folders (Mail, Messages, Safari, other apps' containers). The first time scan reaches one, macOS may ask whether your terminal app may see them. Allow it for a complete map.
+
+What could not be read is listed under "Could not look inside". In the map, each one has a reason:
+
+| Reason | Meaning |
+| --- | --- |
+| protected | macOS keeps it private. Turn on your terminal app in System Settings > Privacy & Security > Full Disk Access, then scan again |
+| no-permission | your user cannot read it (often made by a command run as an administrator) |
+| other-disk | a folder on another disk is mounted here; scan does not cross into it |
+| too-deep | more than 512 folders deep |
+| error | anything else; the message says what |
+
+Only problems in places that would be copied (Move or You decide) count. A protected cache is left behind anyway, so it is not a problem.
+
+## Options
+
+```
+migrate scan [--all] [--json]
+migrate scan --move PATH | --skip PATH | --reset PATH | --reset all
+```
+
+- `--all` lists every item, not just the biggest in each group.
+- `--json` prints the map as JSON on standard output, and nothing else there.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | everything is decided, and everything that would be copied could be read |
+| 1 | the scan failed |
+| 2 | refused (a bad option or path); nothing was done |
+| 3 | something is waiting for your decision, or something that would be copied could not be read |
+| 130 | stopped with Ctrl-C |
+
+## The map file
+
+`latest.json` (and `--json`) has `"schema": 1`. The main fields:
+
+- `mac`: `model`, `os`, `build`, `chip`, `user`, `managed`, `mdm_server`.
+- `totals`: `bytes` (space on disk, as Finder shows), `size` (the files' lengths) and `files`, in total and per label.
+- `items`: one per top-level entry. Each has `path` (relative to the home folder), `label`, `suggested` (the rule's label, before your choice), `choice`, `rule`, `kind`, `why`, `unknown`, `measured`, `bytes`, `size`, `files`, `link` (where a link points) and `parts`.
+- `parts`: groups inside an item with another label. Each has `rule`, `label`, `choice`, `kind`, `why`, `count`, `paths` (up to a few examples), `bytes`, `size`, `files`.
+- `apps`: `name`, `path`, `id`, `version`, `source` (`app-store`, `iphone-app`, `homebrew`, `setapp`, `adobe`, `web-app`, `installer`, `by-hand`, `apple`), `label`, `why`, and `cask` or `package` when known.
+- `choices`: `path`, `choice`, and `missing` when the path is gone.
+- `problems`: `path`, `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count.
+- `seconds`: how long the scan took.
+
+A hard link is counted once, in whichever folder scan reaches first, so totals are never counted twice.
+
+## Limits
+
+- This is a map. `migrate capture` still moves its fixed list; the next version of capture follows the map and your choices.
+- Choices inside a cloud folder do nothing, because scan does not walk into cloud folders.
+- Files still waiting to upload to a cloud are not detected yet.
+- Only your home folder and the apps in `/Applications` and `~/Applications` are mapped. Files elsewhere (another disk, `/usr/local`, `/opt`) are not.
+- The rules are a best guess. When one is wrong for you, a choice overrides it.

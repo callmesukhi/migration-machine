@@ -51,8 +51,8 @@ Early (`0.1.x`). Use it with eyes open.
 What is tested, on every push and pull request, on Linux and on real macOS (Apple silicon and Intel, with the system bash 3.2 that Macs actually ship):
 
 - `tests/run.sh`: the engine's control flow (manifest parsing, validation skip/confirm, dry-run, `--only`, optional vs. required failure, abort), the manifest safety checks (step scripts can't escape the install folder, bad config keys are rejected, manifests from outside the install or data folder need `--trust`), the installer's checksum verification, and that the `osascript` JSON parser used on a bare Mac gives the same result as the `python3` one.
-- `link/` (`go test -race ./...`): the transfer helper behind `migrate send` and `receive`. Pairing codes, a middleman relaying the pairing, tampered and replayed records, a dropped connection resuming where it stopped, a file changed mid-send, and the receiver refusing anything that does not match the capture.
-- `tests/lifecycle.sh`: the whole data path in throwaway home folders. Capture, restore, `verify`, `audit`, `doctor` and `undo`, including the failure cases (Homebrew dropping a flag, a wrong passphrase, a tampered or half-synced data folder, Ctrl-C at the passphrase prompt, a file edited after restore, and two "Macs" sending a capture to each other over localhost, with right and wrong codes, and installing the Brewfile while the files arrive). On macOS it uses the real `hdiutil` to encrypt, mount and open the secrets bundle. Homebrew, `defaults`, `code`, `pyenv` and `crontab` are fakes, so the suite can never touch your real Mac's packages or preferences.
+- `link/` (`go test -race ./...`): the helper behind `migrate scan`, `send` and `receive`. For scan: the rules, sizes that add up exactly, cloud folders never opened, links, unreadable folders and your choices. For the transfer: pairing codes, a middleman relaying the pairing, tampered and replayed records, a dropped connection resuming where it stopped, a file changed mid-send, and the receiver refusing anything that does not match the capture.
+- `tests/lifecycle.sh`: the whole data path in throwaway home folders. `scan` (it changes nothing, and records only valid choices), capture, restore, `verify`, `audit`, `doctor` and `undo`, including the failure cases (Homebrew dropping a flag, a wrong passphrase, a tampered or half-synced data folder, Ctrl-C at the passphrase prompt, a file edited after restore, and two "Macs" sending a capture to each other over localhost, with right and wrong codes, and installing the Brewfile while the files arrive). On macOS it uses the real `hdiutil` to encrypt, mount and open the secrets bundle. Homebrew, `defaults`, `code`, `pyenv` and `crontab` are fakes, so the suite can never touch your real Mac's packages or preferences.
 - The admin steps (the ones that need your password) run in the same suite against a fake system folder, with a fake `sudo` that refuses any file outside the sandbox: one password per batch and forgotten afterwards, an installer package with the wrong signer refused before the password is asked, backups of `/etc/hosts` and `/etc/pam.d`, and `migrate undo` putting them back byte for byte. `tests/run.sh` also fails if any file other than `lib/admin.sh` calls `sudo`.
 
 What is NOT yet verified: a real package install, the Xcode CLT install, MacPorts, the `pam_tid` sudo edit, the `/etc/hosts` edit and the swiftDialog UI have not been exercised end to end with a real `sudo`. `tests/e2e-macos.sh` runs capture, verify, restore, doctor and undo with the real Homebrew and `defaults` on macOS CI runners (`.github/workflows/e2e.yml`); it is new, so treat a green run as a first data point, not a guarantee. Always run `migrate restore --plan` or `--dry-run` first, and treat your first real run as a rehearsal on a spare Mac or VM.
@@ -67,6 +67,7 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 
 ## What it does
 
+- **Maps** the old Mac, read-only: `migrate scan` labels everything in your home folder and your apps (move, make again, already in a cloud, leave, or you decide), skips what a cloud already keeps, and remembers your choices. See [docs/SCAN.md](docs/SCAN.md).
 - **Audits** the old Mac, read-only: work that exists only there (uncommitted changes, unpushed commits including ones only a detached HEAD or a local tag keeps, repositories with no remote, stashes, secret-looking files that git ignores), and what no capture saves: hand-installed apps, launch agents, crontab and Docker volumes.
 - **Captures** dotfiles, `~/.config`, a Homebrew `Brewfile`, editor settings and extensions, language toolchains (node, python, ruby, global packages), app preference plists, macOS system defaults, and browser bookmarks. Secrets (SSH/GPG keys, tokens, and any dotfile that holds a credential) go into an AES-256 encrypted disk image, never plaintext.
 - **Moves your code.** Each git repository in your code folders is cloned again on the new Mac from its remote, then gets back what only the old Mac had: commits on no remote, branches, tags, notes and other refs of its own, stashes, staged and unstaged changes, untracked files, git-ignored secret files such as `.env`, hooks (with their helper files) and `.git/info`. That work travels in the encrypted bundle. Restore checks that each repository matches the old Mac exactly, and `undo` moves a restored repository aside instead of deleting it.
@@ -84,6 +85,9 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 Both Macs on the same Wi-Fi (or joined by a Thunderbolt or USB-C cable):
 
 ```bash
+# OLD Mac: see everything this Mac has, and decide what moves
+./migrate scan
+
 # OLD Mac: find what a capture would miss, and fix it first
 ./migrate audit
 
@@ -127,8 +131,8 @@ migration-machine/        the tool (this repo)
   lib/                    engine + capture/restore implementations
   steps/                  one script per provisioning step
   manifests/              example manifests (copy + customize)
-  link/                   mm-link, the transfer helper behind send/receive (Go)
-  docs/                   RUNBOOK, MANIFEST schema, TRANSFER
+  link/                   mm-link, the helper behind scan, send and receive (Go)
+  docs/                   RUNBOOK, MANIFEST schema, TRANSFER, SCAN
 
 $MIGRATION_DATA/          your data (NOT in the repo)
   payload/  manifest/  secrets/  logs/  backups/
@@ -169,11 +173,13 @@ cp manifests/example-homebrew.json manifests/local-mymac.json   # then edit it
 
 `bootstrap` installs the Command Line Tools first, then provisions. If git already works, `provision` is enough.
 
-`send` and `receive` use a small helper, `mm-link`. A release download includes it, built for Apple silicon and Intel. In a `git clone` it is built on first use, which needs [Go](https://go.dev) 1.25 or newer (`brew install go`). Prefer not to install Go? Use a release, or carry the folder as shown above.
+`scan`, `send` and `receive` use a small helper, `mm-link`. A release download includes it, built for Apple silicon and Intel. In a `git clone` it is built on first use, which needs [Go](https://go.dev) 1.25 or newer (`brew install go`). Prefer not to install Go? Use a release, or carry the folder as shown above.
 
 ## Commands
 
 ```
+migrate scan [--all] [--json]                 old Mac: map your home folder and apps (read-only)
+migrate scan --move|--skip|--reset PATH       ...and decide what moves (--reset all forgets every choice)
 migrate [--data DIR] audit [--root DIR]       old Mac: find what a capture would miss (read-only)
 migrate [--data DIR] receive [--no-bonjour]   NEW Mac: wait for the old Mac and receive its data
 migrate [--data DIR] receive --install        ...and install apps and tools while it arrives

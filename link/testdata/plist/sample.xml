@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.example.Sample</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2.4.1</string>
+	<key>Name</key>
+	<string>Café ☕ &amp; tea</string>
+	<key>Count</key>
+	<integer>42</integer>
+	<key>Negative</key>
+	<integer>-7</integer>
+	<key>Big</key>
+	<integer>1099511627776</integer>
+	<key>Ratio</key>
+	<real>1.5</real>
+	<key>On</key>
+	<true/>
+	<key>Off</key>
+	<false/>
+	<key>When</key>
+	<date>2024-05-20T06:28:57Z</date>
+	<key>Blob</key>
+	<data>
+	aGVsbG8gcGxpc3Q=
+	</data>
+	<key>List</key>
+	<array>
+		<string>one</string>
+		<integer>2</integer>
+		<dict>
+			<key>Deep</key>
+			<string>yes</string>
+		</dict>
+		<array/>
+	</array>
+	<key>Empty</key>
+	<dict/>
+</dict>
+</plist>

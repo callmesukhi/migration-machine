@@ -1,0 +1,594 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// put writes a file of n bytes at rel inside home, making its folders.
+func put(t *testing.T, home, rel string, n int) {
+	t.Helper()
+	p := filepath.Join(home, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, bytes.Repeat([]byte("x"), n), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeAt writes body to rel inside root, making its folders.
+func writeAt(t *testing.T, root, rel string, body []byte) {
+	t.Helper()
+	put(t, root, rel, 0)
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mkdirs(t *testing.T, home string, rels ...string) {
+	t.Helper()
+	for _, rel := range rels {
+		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func link(t *testing.T, target, home, rel string) {
+	t.Helper()
+	p := filepath.Join(home, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// liveCloud is a cloudDomain hook: the named CloudStorage folders are synced.
+func liveCloud(names ...string) func(string) string {
+	return func(abs string) string {
+		for _, n := range names {
+			if filepath.Base(abs) == n {
+				return "domain-" + n
+			}
+		}
+		return ""
+	}
+}
+
+func scanHome(t *testing.T, home string, mod func(*scanOptions)) *Map {
+	t.Helper()
+	o := scanOptions{home: home, jobs: 3, sysInfo: func(string) MacInfo { return MacInfo{Model: "Test1,1", User: "tester"} }}
+	if mod != nil {
+		mod(&o)
+	}
+	m, err := buildMap(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func itemAt(t *testing.T, m *Map, rel string) *Item {
+	t.Helper()
+	for _, it := range m.Items {
+		if it.Path == rel {
+			return it
+		}
+	}
+	t.Fatalf("no item %q in the map", rel)
+	return nil
+}
+
+func partAt(it *Item, rel string) *Part {
+	for _, p := range it.Parts {
+		for _, q := range p.Paths {
+			if q == rel {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
+func report(m *Map) (string, int) {
+	var b bytes.Buffer
+	code := printReport(&b, m, reportOptions{top: 8, command: "migrate scan"})
+	return b.String(), code
+}
+
+// The map's sizes must add up to what an independent walk finds: every file once
+// (hard links once), links not followed, cloud folders not opened.
+func TestScanAccounting(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	put(t, outside, "big", 300000)
+	put(t, home, "Documents/a.txt", 5000)
+	put(t, home, "Documents/deep/b.bin", 70000)
+	put(t, home, "code/app/package.json", 10)
+	put(t, home, "code/app/node_modules/lib/index.js", 40000)
+	put(t, home, "code/app/src/main.js", 900)
+	put(t, home, ".ssh/id_ed25519", 400)
+	put(t, home, "Library/Caches/com.x/blob", 12000)
+	put(t, home, "Library/Application Support/Foo/data.db", 8000)
+	put(t, home, "Library/CloudStorage/OneDrive-Personal/remote.docx", 50000)
+	if err := os.Link(filepath.Join(home, "Documents/a.txt"), filepath.Join(home, "Documents/a-again.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(home, "Documents/deep/b.bin"), filepath.Join(home, "code/app/src/b-link.bin")); err != nil {
+		t.Fatal(err)
+	}
+	link(t, filepath.Join(outside, "big"), home, "Documents/big-link")
+	link(t, outside, home, "outside-dir")
+
+	m := scanHome(t, home, func(o *scanOptions) { o.cloudDomain = liveCloud("OneDrive-Personal") })
+
+	var want, files int64
+	seen := map[[2]uint64]bool{}
+	cloud := filepath.Join(home, "Library", "CloudStorage", "OneDrive-Personal")
+	err := filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == cloud {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			return nil
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		st := statOf(fi)
+		if st.nlink > 1 {
+			id := [2]uint64{st.dev, st.ino}
+			if seen[id] {
+				return nil
+			}
+			seen[id] = true
+		}
+		want += st.blocks
+		files++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Totals.Bytes != want || m.Totals.Files != files {
+		t.Fatalf("map says %d bytes in %d files, the walk found %d in %d", m.Totals.Bytes, m.Totals.Files, want, files)
+	}
+	var sumItems, sumLabels int64
+	for _, it := range m.Items {
+		sumItems += it.Bytes
+		var parts int64
+		for _, p := range it.Parts {
+			parts += p.Bytes
+		}
+		if parts > it.Bytes {
+			t.Errorf("%s: parts weigh %d, more than the item's %d", it.Path, parts, it.Bytes)
+		}
+	}
+	for _, tl := range m.Totals.Labels {
+		sumLabels += tl.Bytes
+	}
+	if sumItems != want || sumLabels != want {
+		t.Fatalf("items add up to %d and labels to %d, want %d", sumItems, sumLabels, want)
+	}
+	if m.Totals.Bytes >= 300000 {
+		t.Fatalf("a link was followed: %d bytes", m.Totals.Bytes)
+	}
+	if it := itemAt(t, m, "Library/CloudStorage/OneDrive-Personal"); it.Label != Cloud || it.Measured || it.Bytes != 0 {
+		t.Fatalf("a synced cloud folder was opened or mislabeled: %+v", it)
+	}
+}
+
+func TestScanLinks(t *testing.T) {
+	home := t.TempDir()
+	mkdirs(t, home, "Library/CloudStorage/OneDrive-Personal/Desktop", "Projects/real")
+	link(t, filepath.Join(home, "Library/CloudStorage/OneDrive-Personal/Desktop"), home, "Desktop")
+	link(t, "Projects/real", home, "work-link")
+	link(t, "/tmp", home, "tmp-link")
+	link(t, "/Volumes/Backup/stuff", home, "backup-link")
+
+	m := scanHome(t, home, func(o *scanOptions) { o.cloudDomain = liveCloud("OneDrive-Personal") })
+	for rel, want := range map[string]Label{"Desktop": Cloud, "work-link": Move, "tmp-link": Move, "backup-link": Ask} {
+		it := itemAt(t, m, rel)
+		if it.Label != want || it.Rule != "link" || it.Link == "" {
+			t.Errorf("%s: label %s rule %s link %q, want %s", rel, it.Label, it.Rule, it.Link, want)
+		}
+	}
+	if it := itemAt(t, m, "Desktop"); !strings.Contains(it.Why, "already in the cloud") || it.Kind != kindCloud {
+		t.Errorf("Desktop: %+v", it)
+	}
+	if it := itemAt(t, m, "tmp-link"); !strings.Contains(it.Why, "only the link is moved") {
+		t.Errorf("tmp-link: %s", it.Why)
+	}
+}
+
+func TestScanCloudStorage(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "Library/CloudStorage/GoogleDrive-me@x.com/file", 9000)
+	put(t, home, "Library/CloudStorage/GoogleDrive-me@x.com (17-09-2022 7:45 AM)/only-here.doc", 9000)
+	var asked []string
+	m := scanHome(t, home, func(o *scanOptions) {
+		live := liveCloud("GoogleDrive-me@x.com")
+		o.cloudDomain = func(abs string) string { asked = append(asked, filepath.Base(abs)); return live(abs) }
+	})
+	if len(asked) != 2 {
+		t.Fatalf("asked about %v, want both cloud folders", asked)
+	}
+	live := itemAt(t, m, "Library/CloudStorage/GoogleDrive-me@x.com")
+	if live.Label != Cloud || live.Measured || live.Bytes != 0 {
+		t.Errorf("live folder: %+v", live)
+	}
+	old := itemAt(t, m, "Library/CloudStorage/GoogleDrive-me@x.com (17-09-2022 7:45 AM)")
+	if old.Label != Ask || !old.Measured || old.Bytes == 0 {
+		t.Errorf("stale folder: %+v", old)
+	}
+	if !strings.Contains(old.Why, "Google Drive me@x.com (17-09-2022 7:45 AM) folder") {
+		t.Errorf("stale folder why: %s", old.Why)
+	}
+}
+
+func TestScanICloudAndDropbox(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "Desktop/a", 10)
+	put(t, home, "Documents/b", 10)
+	put(t, home, "Dropbox/c", 10)
+	put(t, home, "Box/d", 10)
+	finder := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>FXICloudDriveDesktop</key><true/><key>FXICloudDriveDocuments</key><false/></dict></plist>`
+	mkdirs(t, home, "Library/Preferences", ".dropbox")
+	if err := os.WriteFile(filepath.Join(home, "Library/Preferences/com.apple.finder.plist"), []byte(finder), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info := `{"personal": {"path": "` + filepath.Join(home, "Dropbox") + `", "host": 1}}`
+	if err := os.WriteFile(filepath.Join(home, ".dropbox/info.json"), []byte(info), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := scanHome(t, home, nil)
+	for rel, want := range map[string]Label{"Desktop": Cloud, "Documents": Move, "Dropbox": Cloud, "Box": Ask} {
+		if it := itemAt(t, m, rel); it.Label != want {
+			t.Errorf("%s: %s, want %s", rel, it.Label, want)
+		}
+	}
+	if it := itemAt(t, m, "Desktop"); it.Measured || it.Bytes != 0 {
+		t.Errorf("Desktop in iCloud was opened: %+v", it)
+	}
+}
+
+func TestScanParts(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "code/app/package.json", 10)
+	put(t, home, "code/app/node_modules/x/i.js", 30000)
+	put(t, home, "code/web/package.json", 10)
+	put(t, home, "code/web/node_modules/y/i.js", 20000)
+	put(t, home, "code/loose/node_modules/z/i.js", 5000)
+	put(t, home, "code/py/.venv/pyvenv.cfg", 10)
+	put(t, home, "code/py/.venv/lib/site.py", 7000)
+	put(t, home, "code/py/venv/notes.txt", 10)
+	put(t, home, "Library/Containers/com.x.app/Data/Library/Caches/c", 6000)
+	put(t, home, "Library/Containers/com.x.app/Data/Documents/keep", 10)
+	put(t, home, "Library/Keychains/login.keychain-db", 100)
+	put(t, home, "Library/Keychains/login.keychain-db.sb-1234-abcd", 100)
+	put(t, home, "Library/Keychains/0A1B2C3D-1111-2222-3333-444455556666/keychain-2.db", 100)
+	put(t, home, "Pictures/Photos Library.photoslibrary/db", 4000)
+	put(t, home, "Pictures/Old.photoslibrary/db", 2000)
+	put(t, home, "Library/Caches/proj/package.json", 10)
+	put(t, home, "Library/Caches/proj/node_modules/q", 10)
+
+	m := scanHome(t, home, nil)
+	code := itemAt(t, m, "code")
+	nm := partAt(code, "code/app/node_modules")
+	if nm == nil || nm.Rule != "node-modules" || nm.Label != Rebuild || nm.Count != 2 || partAt(code, "code/web/node_modules") != nm {
+		t.Fatalf("node_modules parts: %+v", nm)
+	}
+	if partAt(code, "code/loose/node_modules") != nil || partAt(code, "code/py/venv") != nil {
+		t.Errorf("a folder without its marker file became a part")
+	}
+	if p := partAt(code, "code/py/.venv"); p == nil || p.Rule != "python-venv" {
+		t.Errorf("venv part: %+v", p)
+	}
+	if p := partAt(itemAt(t, m, "Library/Containers/com.x.app"), "Library/Containers/com.x.app/Data/Library/Caches"); p == nil || p.Label != Leave {
+		t.Errorf("container cache part: %+v", p)
+	}
+	kc := itemAt(t, m, "Library/Keychains")
+	if p := partAt(kc, "Library/Keychains/0A1B2C3D-1111-2222-3333-444455556666"); p == nil || p.Rule != "hardware-keychain" {
+		t.Errorf("hardware keychain part: %+v", p)
+	}
+	if p := partAt(kc, "Library/Keychains/login.keychain-db.sb-1234-abcd"); p == nil || p.Rule != "keychain-temp" {
+		t.Errorf("keychain temp part: %+v", p)
+	}
+	if partAt(kc, "Library/Keychains/login.keychain-db") != nil {
+		t.Errorf("the login keychain became a part")
+	}
+	pics := itemAt(t, m, "Pictures")
+	a, b := partAt(pics, "Pictures/Photos Library.photoslibrary"), partAt(pics, "Pictures/Old.photoslibrary")
+	if a == nil || b == nil || a == b || a.Label != Ask || a.Count != 1 {
+		t.Errorf("photo libraries should be asked about one by one: %+v %+v", a, b)
+	}
+	if len(itemAt(t, m, "Library/Caches").Parts) != 0 {
+		t.Errorf("parts were made inside something left behind")
+	}
+	if rb := m.Totals.Labels[Rebuild]; rb.Bytes != nm.Bytes+partAt(code, "code/py/.venv").Bytes {
+		t.Errorf("rebuild total %d", rb.Bytes)
+	}
+	out, exit := report(m)
+	if exit != 3 || !strings.Contains(out, "--move ~/'Pictures/Photos Library.photoslibrary'") {
+		t.Errorf("exit %d, report:\n%s", exit, out)
+	}
+	if !strings.Contains(out, "~/code/app/node_modules and 1 more like it") {
+		t.Errorf("grouped parts not shown:\n%s", out)
+	}
+}
+
+func TestScanChoices(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "Documents/drop/a", 100)
+	put(t, home, "Documents/keep/b", 100)
+	put(t, home, ".zsh_history", 100)
+	put(t, home, "code/app/package.json", 10)
+	put(t, home, "code/app/node_modules/x", 100)
+	put(t, home, "Pictures/Photos Library.photoslibrary/db", 100)
+	choices := filepath.Join(t.TempDir(), "choices.txt")
+	body := "# comment\n\nskip\tDocuments\nmove\tDocuments/keep\nskip\t.zsh_history\nmove\t.zsh_history\n" +
+		"move\tcode/app/node_modules\nskip\tPictures/Photos Library.photoslibrary\nskip\tgone\n"
+	if err := os.WriteFile(choices, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := scanHome(t, home, func(o *scanOptions) { o.choices = choices })
+
+	if len(m.Choices) != 6 {
+		t.Fatalf("choices: %+v", m.Choices)
+	}
+	docs := itemAt(t, m, "Documents")
+	if docs.Label != Leave || docs.Suggested != Move || docs.Choice != choiceSkip {
+		t.Errorf("Documents: %+v", docs)
+	}
+	if p := partAt(docs, "Documents/keep"); p == nil || p.Label != Move || p.Rule != "choice" {
+		t.Errorf("a move inside a skipped folder: %+v", p)
+	}
+	if it := itemAt(t, m, ".zsh_history"); it.Label != Move || it.Choice != choiceMove {
+		t.Errorf("the last line for a path should win: %+v", it)
+	}
+	if p := partAt(itemAt(t, m, "code"), "code/app/node_modules"); p == nil || p.Label != Move || p.Rule != "choice" {
+		t.Errorf("a choice should beat a rule: %+v", p)
+	}
+	if p := partAt(itemAt(t, m, "Pictures"), "Pictures/Photos Library.photoslibrary"); p == nil || p.Label != Leave {
+		t.Errorf("skipped photo library: %+v", p)
+	}
+	var gone *Choice
+	for i := range m.Choices {
+		if m.Choices[i].Path == "gone" {
+			gone = &m.Choices[i]
+		}
+	}
+	if gone == nil || !gone.Missing {
+		t.Errorf("a choice for a missing path: %+v", gone)
+	}
+	out, exit := report(m)
+	if exit != 0 || !strings.Contains(out, "Everything is decided.") || !strings.Contains(out, "skip ~/gone (it no longer exists)") {
+		t.Errorf("exit %d, report:\n%s", exit, out)
+	}
+}
+
+func TestReadChoicesRefusesBadLines(t *testing.T) {
+	dir := t.TempDir()
+	for _, line := range []string{"copy\tx", "move\t/etc/passwd", "move\t../x", "move\ta/../b", "move x", "move\t", "skip\t.", "move\ta//b", "move\ta/"} {
+		f := filepath.Join(dir, "c.txt")
+		if err := os.WriteFile(f, []byte(line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := readChoices(f, dir)
+		if exitCode(err) != 2 {
+			t.Errorf("%q was accepted (%v)", line, err)
+		}
+	}
+	if c, err := readChoices(filepath.Join(dir, "missing.txt"), dir); err != nil || c != nil {
+		t.Errorf("a missing choices file: %v %v", c, err)
+	}
+}
+
+func TestScanUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	home := t.TempDir()
+	put(t, home, "Documents/secret/a", 10)
+	put(t, home, "Library/Caches/locked/b", 10)
+	lock := func(rel string) {
+		p := filepath.Join(home, rel)
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(p, 0o755) })
+	}
+	lock("Documents/secret")
+	lock("Library/Caches/locked")
+
+	m := scanHome(t, home, nil)
+	if m.ProblemsTotal != 2 || m.ProblemsCopy != 1 {
+		t.Fatalf("problems %d (copied %d): %+v", m.ProblemsTotal, m.ProblemsCopy, m.Problems)
+	}
+	out, exit := report(m)
+	if exit != 3 || !strings.Contains(out, "~/Documents/secret: your user cannot read it") || !strings.Contains(out, "1 more are inside things that are not copied") {
+		t.Errorf("exit %d, report:\n%s", exit, out)
+	}
+
+	choices := filepath.Join(t.TempDir(), "c.txt")
+	if err := os.WriteFile(choices, []byte("skip\tDocuments/secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = scanHome(t, home, func(o *scanOptions) { o.choices = choices })
+	if _, exit := report(m); exit != 0 || m.ProblemsCopy != 0 {
+		t.Errorf("skipping the unreadable folder should settle it: exit %d, %+v", exit, m.Problems)
+	}
+}
+
+func TestScanUnreadableContainer(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	home := t.TempDir()
+	put(t, home, "Library/Containers/com.x/f", 10)
+	p := filepath.Join(home, "Library/Containers")
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(p, 0o755) })
+	m := scanHome(t, home, nil)
+	it := itemAt(t, m, "Library/Containers")
+	if it.Rule != "unreadable" || it.Measured || it.Label != Move {
+		t.Fatalf("unreadable container: %+v", it)
+	}
+	if _, exit := report(m); exit != 3 {
+		t.Errorf("exit %d", exit)
+	}
+}
+
+func TestScanOwnFolders(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "migration-data/payload/x", 1000)
+	put(t, home, "Documents/state/receipts/r", 100)
+	put(t, home, "Documents/notes", 100)
+	m := scanHome(t, home, func(o *scanOptions) {
+		o.own = map[string]string{"data": filepath.Join(home, "migration-data"), "state": filepath.Join(home, "Documents/state"), "install": "/elsewhere"}
+	})
+	if it := itemAt(t, m, "migration-data"); it.Rule != "own-data" || it.Label != Leave || it.Unknown {
+		t.Errorf("data folder: %+v", it)
+	}
+	if p := partAt(itemAt(t, m, "Documents"), "Documents/state"); p == nil || p.Rule != "own-state" || p.Label != Leave {
+		t.Errorf("state folder inside Documents: %+v", p)
+	}
+	put(t, home, "src/migration-machine/migrate", 10)
+	put(t, home, "src/migration-machine/.git/HEAD", 10)
+	put(t, home, ".migration-machine/migrate", 10)
+	for dir, want := range map[string]string{"src/migration-machine": "code", ".migration-machine": "own-install"} {
+		m = scanHome(t, home, func(o *scanOptions) { o.own = map[string]string{"install": filepath.Join(home, dir)} })
+		it := itemAt(t, m, strings.SplitN(dir, "/", 2)[0])
+		if it.Rule != want {
+			t.Errorf("install folder %s: rule %s, want %s", dir, it.Rule, want)
+		}
+	}
+}
+
+func TestScanReportExitCodes(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "Documents/a", 10)
+	m := scanHome(t, home, nil)
+	out, exit := report(m)
+	if exit != 0 || !strings.Contains(out, "Everything is decided.") || !strings.Contains(out, "user tester") {
+		t.Errorf("exit %d:\n%s", exit, out)
+	}
+	put(t, home, ".zsh_history", 10)
+	out, exit = report(scanHome(t, home, nil))
+	if exit != 3 || !strings.Contains(out, "Move it: migrate scan --move ~/.zsh_history") {
+		t.Errorf("exit %d:\n%s", exit, out)
+	}
+	for _, dash := range []string{"\u2014", "\u2013"} {
+		if strings.Contains(out, dash) {
+			t.Errorf("the report contains a long dash")
+		}
+	}
+}
+
+func TestScanSkipsMissingAndRefusesFiles(t *testing.T) {
+	if _, err := buildMap(scanOptions{home: filepath.Join(t.TempDir(), "nope")}); err == nil {
+		t.Error("a missing home folder was scanned")
+	}
+	f := filepath.Join(t.TempDir(), "file")
+	put(t, filepath.Dir(f), "file", 1)
+	_, err := buildMap(scanOptions{home: f})
+	if err == nil || exitCode(err) != 2 {
+		t.Errorf("a file as home: %v", err)
+	}
+}
+
+func TestCmdScan(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "Documents/a", 10)
+	put(t, home, "migration-data/x", 10)
+	out := filepath.Join(home, "scan.json")
+	var so, se bytes.Buffer
+	code := run([]string{"scan", "--home", home, "--out", out, "--apps", t.TempDir(), "--caskroom", "", "--command", "migrate --data X scan"}, nil, &so, &se)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, so.String(), se.String())
+	}
+	fi, err := os.Stat(out)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("map file: %v %v", fi, err)
+	}
+	var m Map
+	b, _ := os.ReadFile(out)
+	if err := json.Unmarshal(b, &m); err != nil || m.Schema != scanSchema || len(m.Items) == 0 {
+		t.Fatalf("map file: %v %+v", err, m)
+	}
+	if it := itemAt(t, &m, "migration-data"); it.Rule != "own-data" {
+		t.Errorf("default data folder: %+v", it)
+	}
+	if !strings.Contains(so.String(), "Scanning this Mac (read-only)") || !strings.Contains(so.String(), "saved in ~/scan.json") {
+		t.Errorf("report:\n%s", so.String())
+	}
+
+	so.Reset()
+	put(t, home, ".bash_history", 10)
+	code = run([]string{"scan", "--home", home, "--json", "--apps", t.TempDir(), "--caskroom", ""}, nil, &so, &se)
+	if code != 3 {
+		t.Errorf("--json exit %d", code)
+	}
+	if err := json.Unmarshal(so.Bytes(), &m); err != nil {
+		t.Errorf("--json output is not JSON: %v\n%s", err, so.String())
+	}
+
+	se.Reset()
+	if code := run([]string{"scan", "--home", home, "--choices", writeTemp(t, "bad line\n")}, nil, &so, &se); code != 2 || !strings.Contains(se.String(), "ERROR:") {
+		t.Errorf("bad choices: exit %d %s", code, se.String())
+	}
+}
+
+func writeTemp(t *testing.T, body string) string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestScanHelpers(t *testing.T) {
+	managed, server := parseEnrollment("Enrolled via DEP: Yes\nMDM enrollment: Yes (User Approved)\nMDM server: https://github.jamfcloud.com/mdm/ServerURL\n")
+	if !managed || server != "github.jamfcloud.com" {
+		t.Errorf("enrollment: %v %q", managed, server)
+	}
+	if managed, _ := parseEnrollment("Enrolled via DEP: No\nMDM enrollment: No\n"); managed {
+		t.Error("an unmanaged Mac read as managed")
+	}
+	for in, want := range map[string]string{
+		"OneDrive-Personal": "OneDrive (Personal)", "GoogleDrive-me@x.com": "Google Drive (me@x.com)",
+		"GoogleDrive-me@x.com (17-09-2022 7:45 AM)": "Google Drive me@x.com (17-09-2022 7:45 AM)",
+		"Dropbox": "Dropbox", "Acme-Work": "Acme (Work)", "Plain": "Plain",
+	} {
+		if got := providerName(in); got != want {
+			t.Errorf("providerName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{".ssh": "~/.ssh", "Library/Application Support/X": "~/'Library/Application Support/X'", "it's": `~/'it'\''s'`, "a;rm -rf": "~/'a;rm -rf'"} {
+		if got := shellTilde(in); got != want {
+			t.Errorf("shellTilde(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567"} {
+		if got := groupDigits(in); got != want {
+			t.Errorf("groupDigits(%d) = %q", in, got)
+		}
+	}
+}

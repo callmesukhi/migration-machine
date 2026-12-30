@@ -6,7 +6,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- `migrate scan`: a read-only map of the old Mac. It labels everything in your
+  home folder: move it, make it again (`node_modules`, `.venv`, caches of
+  package managers), already in a cloud (iCloud Drive, Dropbox, OneDrive,
+  Google Drive, recognised by what the cloud app says, not by the folder name),
+  leave it (caches, logs), or you decide (shell history, an old cloud folder
+  that no longer syncs). It sizes what would be copied, lists your apps and
+  where each came from, and says what it could not read and how to fix that.
+  It never opens a file or a cloud folder. `--move`, `--skip` and `--reset`
+  record your choices; `--json` prints the map. The map and your choices are
+  kept in `~/.migration-machine-state/scan/`, readable only by you. Capture
+  still moves its fixed list for now. See [docs/SCAN.md](docs/SCAN.md).
+
 ### Changed
+- The code that finds or builds `mm-link` moved from `lib/link.sh` to
+  `lib/helper.sh`, so `scan`, `send` and `receive` share it. Messages call it
+  "the helper" instead of "the transfer helper".
 - The one-line installer and the Homebrew formula install v0.6.0, so a fresh
   install has `migrate finish` for the permissions and sign-ins that only you
   can do on the new Mac.
