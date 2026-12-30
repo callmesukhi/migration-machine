@@ -34,7 +34,7 @@ Cloud folders are recognised by what the cloud app itself says, not by their nam
 
 - a folder in `~/Library/CloudStorage` counts as in a cloud only while its app still syncs it (macOS puts a File Provider attribute on it). Without that attribute it is an old copy, and scan asks you about it;
 - Desktop and Documents count as in iCloud only when "Desktop and Documents Folders" is on;
-- a Dropbox folder counts only when the Dropbox app lists it, wherever it is in your home folder.
+- a Dropbox folder counts only when the Dropbox app lists it, wherever it is in your home folder. If that is one of the big folders scan normally lists one entry at a time, like `~/.config`, it stays one entry and is not listed.
 
 Scan never walks into a cloud folder, so it never makes macOS download a file. That includes the list of apps: an apps folder in a cloud, or a link that leads into one, is not opened.
 
@@ -51,6 +51,7 @@ Scan never walks into a cloud folder, so it never makes macOS download a file. T
 - A choice covers everything inside the folder, unless you choose differently for something inside it. Scan's rules do not apply inside a choice: `--move ~/code` copies the `node_modules` folders in it too. Your code is moved anyway, so record a choice only where you want to overrule scan.
 - A choice always beats a rule, so `--skip` works on anything, and `--move` works on caches too.
 - The one exception is migration-machine's own folders: where it is installed, its records for this Mac (`~/.migration-machine-state`) and the data folder. Choices never change them, wherever they are, because the data folder is what travels and the records hold this Mac's undo backups. A choice for one of them, or for something inside one, is shown with "(migration-machine's own folder: a choice does not change it)". A choice for a folder that holds one still applies to everything else in it.
+- A choice for an app in `~/Applications` shows in the apps list too, under "by your choice".
 - A folder in a cloud is never opened, whatever you choose.
 - `--move`, `--skip` and `--reset` only record the choice. They can be repeated in one command, and if any path is refused, none is recorded.
 - The path must be a file or folder inside your home folder (not the home folder itself), and must exist.
@@ -118,9 +119,9 @@ Exit codes:
 - `totals`: `bytes` (space on disk, as Finder shows), `size` (the files' lengths) and `files`, in total and per label.
 - `items`: one per top-level entry. Each has `path` (relative to the home folder), `label`, `suggested` (the rule's label, before your choice), `choice`, `rule`, `kind`, `why`, `unknown`, `measured`, `bytes`, `size`, `files`, `link` (where a link points) and `parts`.
 - `parts`: groups inside an item with another label. Each has `rule`, `label`, `choice`, `kind`, `why`, `count`, `paths` (up to a few examples), `bytes`, `size`, `files`.
-- `apps`: `name`, `path`, `id`, `version`, `source` (`app-store`, `iphone-app`, `homebrew`, `setapp`, `adobe`, `web-app`, `installer`, `by-hand`, `apple`), `label`, `why`, and `cask` or `package` when known.
+- `apps`: `name`, `path`, `id`, `version`, `source` (`app-store`, `iphone-app`, `homebrew`, `setapp`, `adobe`, `web-app`, `installer`, `by-hand`, `apple`), `label`, `why`, `cask` or `package` when known, and `choice` when one of your choices covers it.
 - `choices`: `path`, `choice`, `missing` when the path is gone, and `ignored` when it is at or inside one of migration-machine's own folders.
-- `problems`: `path`, `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count.
+- `problems`: `path` (relative to the home folder, or a full path for an apps folder outside it, like `/Applications`), `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count. An apps folder that cannot be read counts; one that does not exist does not.
 - `seconds`: how long the scan took.
 
 A hard link is counted once, in whichever folder scan reaches first, so totals are never counted twice.

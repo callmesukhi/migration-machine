@@ -235,7 +235,7 @@ func TestFindApps(t *testing.T) {
 				return "com.vendor.pkg"
 			}
 			return ""
-		}}, nil)
+		}}, nil, nil)
 	got := map[string]App{}
 	for _, a := range found {
 		got[a.Name] = a

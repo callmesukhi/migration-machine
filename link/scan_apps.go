@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +25,7 @@ type App struct {
 	Why     string `json:"why"`
 	Cask    string `json:"cask,omitempty"`
 	Package string `json:"package,omitempty"`
+	Choice  string `json:"choice,omitempty"` // yours, for an app in the home folder: it sets the label
 }
 
 var appSources = []struct{ key, name string }{
@@ -44,10 +47,18 @@ var appListDir = os.ReadDir
 
 // findApps lists the apps in each folder, and one folder level below (Utilities,
 // Setapp, an Adobe app's folder), and says where each came from. It does not look
-// at anything inCloud reports, so a cloud folder is never opened.
-func findApps(o scanOptions, inCloud func(string) bool) []App {
+// at anything inCloud reports, so a cloud folder is never opened, and tells failed
+// about a folder it could not list (one that does not exist is no problem).
+func findApps(o scanOptions, inCloud func(string) bool, failed func(string, error)) []App {
 	if inCloud == nil {
 		inCloud = func(string) bool { return false }
+	}
+	list := func(dir string) []os.DirEntry {
+		ents, err := appListDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && failed != nil {
+			failed(dir, err)
+		}
+		return ents
 	}
 	casks := caskApps(o.caskrooms)
 	var apps []App
@@ -63,11 +74,7 @@ func findApps(o scanOptions, inCloud func(string) bool) []App {
 		if inCloud(dir) {
 			continue
 		}
-		ents, err := appListDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range ents {
+		for _, e := range list(dir) {
 			name := e.Name()
 			p := filepath.Join(dir, name)
 			if strings.HasSuffix(name, ".app") {
@@ -77,11 +84,7 @@ func findApps(o scanOptions, inCloud func(string) bool) []App {
 			if !e.IsDir() || strings.HasPrefix(name, ".") || inCloud(p) {
 				continue
 			}
-			sub, err := appListDir(p)
-			if err != nil {
-				continue
-			}
-			for _, s := range sub {
+			for _, s := range list(p) {
 				if strings.HasSuffix(s.Name(), ".app") {
 					add(filepath.Join(p, s.Name()), p)
 				}

@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -565,6 +567,13 @@ func TestScanOwnFolders(t *testing.T) {
 		t.Errorf("state folder inside Documents: %+v", p)
 	}
 
+	// --data given relative to where migrate runs.
+	t.Chdir(home)
+	m = scanHome(t, home, func(o *scanOptions) { o.own = map[string]string{"data": "migration-data"} })
+	if it := itemAt(t, m, "migration-data"); it.Rule != "own-data" {
+		t.Errorf("relative data folder: %+v", it)
+	}
+
 	// Choices never change migration-machine's own folders, at the top or nested,
 	// whether made for the folder, inside it or above it.
 	choices := filepath.Join(t.TempDir(), "c.txt")
@@ -821,6 +830,102 @@ func TestScanAppsSkipCloud(t *testing.T) {
 	for _, d := range listed {
 		if b := filepath.Base(d); b == "Applications" || b == "Drive" || b == "Synced" {
 			t.Errorf("listed the cloud folder %s", d)
+		}
+	}
+}
+
+// A container Dropbox syncs stays one item: it is never listed.
+func TestScanDropboxContainer(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, ".config/secret-tool/x", 10)
+	put(t, home, ".config/git/config", 10)
+	writeAt(t, home, ".dropbox/info.json", []byte(`{"personal":{"path":"`+filepath.Join(home, ".config")+`"}}`))
+	m := scanHome(t, home, nil)
+	if it := itemAt(t, m, ".config"); it.Label != Cloud || it.Measured || it.Files != 0 {
+		t.Errorf(".config in Dropbox: %+v", it)
+	}
+	for _, it := range m.Items {
+		if strings.HasPrefix(it.Path, ".config/") {
+			t.Errorf("listed %s inside a Dropbox folder", it.Path)
+		}
+	}
+}
+
+// An apps folder that cannot be listed is a problem that counts; one that does not
+// exist is not. Inside the home folder, the walk reports it once.
+func TestScanAppsUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	home, apps := t.TempDir(), t.TempDir()
+	put(t, apps, "Locked/Tool.app/Contents/MacOS/tool", 10)
+	put(t, apps, "Open.app/Contents/MacOS/open", 10)
+	put(t, home, "Applications/Mine.app/Contents/MacOS/mine", 10)
+	for _, p := range []string{filepath.Join(apps, "Locked"), filepath.Join(home, "Applications")} {
+		if err := os.Chmod(p, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(p, 0o755) })
+	}
+	shut := t.TempDir()
+	if err := os.Chmod(shut, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(shut, 0o755) })
+	m := scanHome(t, home, func(o *scanOptions) {
+		o.appDirs = []string{apps, shut, filepath.Join(apps, "missing"), filepath.Join(home, "Applications")}
+	})
+	var paths []string
+	for _, p := range m.Problems {
+		paths = append(paths, p.Path)
+	}
+	want := []string{"Applications", filepath.Join(apps, "Locked"), shut}
+	sort.Strings(want)
+	sort.Strings(paths)
+	if strings.Join(paths, "|") != strings.Join(want, "|") || m.ProblemsCopy != 3 {
+		t.Errorf("problems %v (%d count), want %v", paths, m.ProblemsCopy, want)
+	}
+	out, exit := report(m)
+	if exit != 3 || !strings.Contains(out, shut+": your user cannot read it") || strings.Contains(out, "~/"+shut) {
+		t.Errorf("exit %d, report:\n%s", exit, out)
+	}
+	if len(m.Apps) != 1 || m.Apps[0].Name != "Open" {
+		t.Errorf("apps: %+v", m.Apps)
+	}
+}
+
+// A choice for an app in the home folder sets its label in the apps list too.
+func TestScanAppsFollowChoices(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "Applications/MyTool.app/Contents/MacOS/tool", 10)
+	put(t, home, "Applications/Other.app/Contents/MacOS/other", 10)
+	put(t, home, "Applications/Plain.app/Contents/MacOS/plain", 10)
+	choices := filepath.Join(t.TempDir(), "c.txt")
+	body := "move\tApplications/Other.app\nskip\tApplications/MyTool.app\n"
+	if err := os.WriteFile(choices, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := scanHome(t, home, func(o *scanOptions) {
+		o.choices = choices
+		o.appDirs = []string{filepath.Join(home, "Applications")}
+	})
+	got := map[string]App{}
+	for _, a := range m.Apps {
+		got[a.Name] = a
+	}
+	if a := got["MyTool"]; a.Choice != choiceSkip || a.Label != Leave {
+		t.Errorf("MyTool: %+v", a)
+	}
+	if a := got["Other"]; a.Choice != choiceMove || a.Label != Move {
+		t.Errorf("Other: %+v", a)
+	}
+	if a := got["Plain"]; a.Choice != "" || a.Source != "by-hand" {
+		t.Errorf("Plain: %+v", a)
+	}
+	out, _ := report(m)
+	for _, re := range []string{`1 installed by hand: moved as they are\n\s+Plain\n`, `1 by your choice: moved\n\s+Other\n`, `1 by your choice: left on this Mac\n\s+MyTool\n`} {
+		if !regexp.MustCompile(re).MatchString(out) {
+			t.Errorf("report lacks %q:\n%s", re, out)
 		}
 	}
 }

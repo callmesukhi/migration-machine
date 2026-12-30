@@ -194,23 +194,28 @@ func buildMap(o scanOptions) (*Map, error) {
 	}
 	s := &scanner{o: o, parts: newPartIndex(partRules), seen: map[[2]uint64]bool{}, choiceAt: map[string]string{}, own: map[string]*rule{},
 		helpers: make(chan struct{}, 2*o.jobs)}
+	if s.realHome, err = filepath.EvalSymlinks(home); err != nil {
+		s.realHome = home
+	}
 	for k, d := range o.own {
 		r := ownRules[k]
 		if r == nil || d == "" {
+			continue
+		}
+		// --data may be relative to where migrate was run.
+		if d, err = filepath.Abs(d); err != nil {
 			continue
 		}
 		// A git checkout of migration-machine may hold your own work: it moves like code.
 		if _, err := os.Lstat(filepath.Join(d, ".git")); k == "install" && err == nil {
 			continue
 		}
-		if rel, ok := relInside(home, filepath.Clean(d)); ok {
+		if rel, ok := s.relOf(d); ok && rel != "" {
 			s.own[rel] = r
 		}
 	}
 	s.rootDev = statOf(fi).dev
-	if s.realHome, err = filepath.EvalSymlinks(home); err != nil {
-		s.realHome = home
-	}
+	s.dropbox = s.dropboxFolders()
 
 	m := &Map{Schema: scanSchema, Tool: "mm-link " + version, Created: time.Now().UTC().Format(time.RFC3339), Home: home}
 	if o.sysInfo != nil {
@@ -257,9 +262,22 @@ func buildMap(o scanOptions) (*Map, error) {
 	}
 	sort.Slice(m.Items, func(i, j int) bool { return m.Items[i].Path < m.Items[j].Path })
 	m.Totals = totalsOf(m.Items)
+	m.Apps = findApps(o, func(abs string) bool { return s.inCloud(abs, m.Items) }, func(abs string, err error) {
+		// Inside the home folder, the walk has already reported it.
+		if _, ok := s.relOf(abs); !ok {
+			s.problem(abs, err, Move)
+		}
+	})
+	for i := range m.Apps {
+		a := &m.Apps[i]
+		if rel, ok := s.relOf(a.Path); ok {
+			if c := choiceAbove(rel, m.Choices); c != "" {
+				a.Choice, a.Label = c, choiceLabel(c)
+			}
+		}
+	}
 	m.Problems, m.ProblemsTotal, m.ProblemsCopy = s.problems, s.nprob, s.ncopy
 	sort.SliceStable(m.Problems, func(i, j int) bool { return m.Problems[i].Path < m.Problems[j].Path })
-	m.Apps = findApps(o, func(abs string) bool { return s.inCloud(abs, m.Items) })
 	return m, nil
 }
 
@@ -279,7 +297,8 @@ func (s *scanner) listUnits(rel, abs string) []*Item {
 	var out []*Item
 	for _, e := range ents {
 		crel := joinRel(rel, e.Name())
-		if containers[crel] && e.IsDir() {
+		if containers[crel] && e.IsDir() && !s.inDropbox(crel) {
+			// A container Dropbox syncs stays one item, never listed.
 			out = append(out, s.listUnits(crel, filepath.Join(abs, e.Name()))...)
 			continue
 		}
@@ -307,7 +326,6 @@ func (s *scanner) abs(rel string) string {
 // its app still syncs, and links.
 func (s *scanner) classify(items []*Item) {
 	icloudDesk, icloudDocs := s.icloudFolders()
-	s.dropbox = s.dropboxFolders()
 	for _, it := range items {
 		r := s.ownRule(it.Path)
 		if r == nil {
@@ -534,22 +552,32 @@ func (s *scanner) inCloud(abs string, items []*Item) bool {
 		paths = append(paths, real)
 	}
 	for _, p := range paths {
-		for _, h := range []string{s.o.home, s.realHome} {
-			rel, ok := relInside(h, filepath.Clean(p))
-			if !ok {
-				continue
-			}
-			if s.inDropbox(rel) {
+		rel, ok := s.relOf(p)
+		if !ok {
+			continue
+		}
+		if s.inDropbox(rel) {
+			return true
+		}
+		for _, it := range items {
+			if it.Suggested == Cloud && (rel == it.Path || strings.HasPrefix(rel, it.Path+"/")) {
 				return true
-			}
-			for _, it := range items {
-				if it.Suggested == Cloud && (rel == it.Path || strings.HasPrefix(rel, it.Path+"/")) {
-					return true
-				}
 			}
 		}
 	}
 	return false
+}
+
+// relOf returns abs relative to the home folder, as given or with links resolved.
+func (s *scanner) relOf(abs string) (string, bool) {
+	abs = filepath.Clean(abs)
+	if rel, ok := relInside(s.o.home, abs); ok {
+		return rel, true
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return relInside(s.realHome, real)
+	}
+	return relInside(s.realHome, abs)
 }
 
 const whyDropbox = "Dropbox keeps it in the cloud: the new Mac downloads it after you sign in"
@@ -563,13 +591,10 @@ func labelAt(rel string, items []*Item, choices []Choice) Label {
 			return it.Label
 		}
 	}
-	best, l := -1, Move
-	for _, c := range choices {
-		if !c.Missing && !c.Ignored && (rel == c.Path || strings.HasPrefix(rel, c.Path+"/")) && len(c.Path) > best {
-			best, l = len(c.Path), choiceLabel(c.Choice)
-		}
+	if c := choiceAbove(rel, choices); c != "" {
+		return choiceLabel(c)
 	}
-	return l
+	return Move
 }
 
 // applyChoices sets each item's label from the user's closest choice above or at it,
@@ -610,6 +635,17 @@ func (s *scanner) applyChoices(items []*Item, choices []Choice) {
 			it.Label = choiceLabel(it.Choice)
 		}
 	}
+}
+
+// choiceAbove returns the closest choice at or above rel that applies, or "".
+func choiceAbove(rel string, choices []Choice) string {
+	best, out := -1, ""
+	for _, c := range choices {
+		if !c.Missing && !c.Ignored && (rel == c.Path || strings.HasPrefix(rel, c.Path+"/")) && len(c.Path) > best {
+			best, out = len(c.Path), c.Choice
+		}
+	}
+	return out
 }
 
 func choiceLabel(c string) Label {

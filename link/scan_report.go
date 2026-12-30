@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -269,21 +270,28 @@ func printApps(w io.Writer, m *Map, ro reportOptions) {
 	}
 	bySource := map[string][]string{}
 	for _, a := range m.Apps {
-		bySource[a.Source] = append(bySource[a.Source], a.Name)
+		key := a.Source
+		if a.Choice != "" {
+			key = "choice-" + a.Choice
+		}
+		bySource[key] = append(bySource[key], a.Name)
 	}
 	what := map[string]string{
 		"homebrew": "installed again", "app-store": "downloaded again", "iphone-app": "downloaded again",
 		"setapp": "install them again from Setapp", "adobe": "install them again from Creative Cloud",
 		"web-app": "made again by the browser, or moved", "installer": "moved; if one does not start, run its installer again",
 		"by-hand": "moved as they are", "apple": "nothing to do",
+		"choice-move": "moved", "choice-skip": "left on this Mac",
 	}
-	for _, s := range appSources {
+	groups := append(appSources[:len(appSources):len(appSources)],
+		struct{ key, name string }{"choice-move", "by your choice"}, struct{ key, name string }{"choice-skip", "by your choice"})
+	for _, s := range groups {
 		names := bySource[s.key]
 		if len(names) == 0 {
 			continue
 		}
 		info(w, "%4d %s: %s", len(names), s.name, what[s.key])
-		if s.key == "by-hand" || s.key == "installer" {
+		if s.key == "by-hand" || s.key == "installer" || strings.HasPrefix(s.key, "choice-") {
 			shown := names
 			if !ro.all && len(shown) > 3*ro.top {
 				shown = shown[:3*ro.top]
@@ -331,7 +339,11 @@ func printProblems(w io.Writer, m *Map, ro reportOptions) int {
 		if what == "" {
 			what = p.Error
 		}
-		info(w, "~/%s: %s", p.Path, what)
+		where := "~/" + p.Path
+		if filepath.IsAbs(p.Path) {
+			where = p.Path // an apps folder outside the home folder
+		}
+		info(w, "%s: %s", where, what)
 	}
 	if n < len(matter) {
 		info(w, "and %d more: %s --all", len(matter)-n, ro.command)
