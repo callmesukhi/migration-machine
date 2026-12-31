@@ -164,6 +164,21 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 
 	printApps(w, m, ro)
 
+	if len(m.Developer) > 0 {
+		section(w, "Developer settings and local skills available for selected capture")
+		for i, rel := range m.Developer {
+			if !ro.all && i >= ro.top {
+				info(w, "and %d more: %s --all", len(m.Developer)-i, ro.command)
+				break
+			}
+			if choice := choiceAbove(rel, m.Choices); choice != "" {
+				info(w, "%s: %s", choice, shellTilde(rel))
+			} else {
+				info(w, "%s --move %s", ro.command, shellTilde(rel))
+			}
+		}
+	}
+
 	if len(m.Choices) > 0 {
 		section(w, fmt.Sprintf("Your choices: %d", len(m.Choices)))
 		for _, c := range m.Choices {
@@ -204,7 +219,7 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 		info(w, "The full map is saved in %s (names and sizes only).", ro.mapFile)
 	}
 	info(w, "This scan changed nothing. Plain capture uses its fixed list.")
-	info(w, "For local personal files marked --move, use migrate --data NEW_DIR capture --selected.")
+	info(w, "For personal files, developer settings and skills marked --move, use migrate --data NEW_DIR capture --selected.")
 	switch {
 	case len(undecided) > 0 && unread > 0:
 		info(w, "Decide the %d item(s) under \"You decide\", deal with what could not be read, then run %s again.", len(undecided), ro.command)

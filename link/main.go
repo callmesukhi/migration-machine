@@ -128,6 +128,8 @@ func run(args []string, in io.Reader, out, errw io.Writer) int {
 		return cmdScan(args[1:], out, errw)
 	case "stage-selected":
 		return cmdSelected(args[1:], out, errw)
+	case "list-selected":
+		err = listSelected(args[1:], out)
 	case "brew-apps":
 		err = cmdBrewApps(args[1:], out, errw)
 	default:

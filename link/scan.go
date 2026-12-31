@@ -39,6 +39,7 @@ type Map struct {
 	Items         []*Item   `json:"items"`
 	Apps          []App     `json:"apps"`
 	Choices       []Choice  `json:"choices"`
+	Developer     []string  `json:"developer_selections,omitempty"`
 	Problems      []Problem `json:"problems"`
 	ProblemsTotal int       `json:"problems_total"`
 	ProblemsCopy  int       `json:"problems_copied"` // problems inside things that would be copied
@@ -161,6 +162,8 @@ type scanner struct {
 	own      map[string]*rule  // migration-machine's own folders inside home
 	seenMu   sync.Mutex
 	seen     map[[2]uint64]bool
+	devMu    sync.Mutex
+	devPaths []string
 	helpers  chan struct{} // walks of big folders share idle workers
 	probMu   sync.Mutex
 	problems []Problem
@@ -257,6 +260,8 @@ func buildMap(o scanOptions) (*Map, error) {
 	close(work)
 	wg.Wait()
 	stop()
+	sort.Strings(s.devPaths)
+	m.Developer = s.devPaths
 
 	for _, it := range m.Items {
 		it.finishParts()
@@ -727,6 +732,9 @@ func (s *scanner) measure(it *Item) {
 		return
 	}
 	st := statOf(fi)
+	if !isOwn(it.Rule) && st.dev == s.rootDev {
+		s.noteDeveloper(it.Path, fi)
+	}
 	if !fi.IsDir() {
 		s.count(it, nil, st)
 		return
@@ -794,6 +802,10 @@ func (s *scanner) walk(it *Item, abs, rel string, cur *Part, depth int) {
 			}
 		}
 		st := statOf(fi)
+		if (it.Kind == kindAgents || it.Path == "Library/Developer" || strings.HasPrefix(it.Path, "Library/Application Support/")) &&
+			depth <= 3 && st.dev == s.rootDev && !isOwn(it.Rule) && (target == nil || !isOwn(target.Rule)) {
+			s.noteDeveloper(crel, fi)
+		}
 		if dir {
 			if st.dev != s.rootDev {
 				it.trouble()

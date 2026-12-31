@@ -1000,24 +1000,18 @@ phase_secrets() {
   esac
   mnt="$BUNDLE_MNT"
   if [ -f "$MANIFEST/selected-files" ]; then
-    local list rel count=0
-    if ! make_private_tmp list selected || ! find "$mnt/selected" -type f -print0 > "$list/files"; then
-      fail "could not list the selected files"; return 1
+    local list rel
+    # shellcheck source=helper.sh
+    . "$LIB_DIR/helper.sh"
+    if ! make_private_tmp list selected || ! find_link ||
+       ! "$LINK_BIN" list-selected "$mnt/selected" "$(cat "$MANIFEST/selected-files")" > "$list/files"; then
+      fail "could not validate the selected files; nothing was restored"; return 1
     fi
     KEEP_DIR_MODES=1; BUNDLE_ROOT="$mnt/selected"
-    while IFS= read -r -d '' item; do
-      rel="${item#"$mnt/selected/"}"
-      case "$rel" in
-        Desktop/*|Documents/*|Downloads/*|Music/*|Movies/*|Pictures/*) ;;
-        *) fail "unexpected path in the selected files"; continue ;;
-      esac
-      place_file "$item" "$HOME/$rel" add
-      count=$((count + 1))
+    while IFS= read -r -d '' rel; do
+      place_file "$BUNDLE_ROOT/$rel" "$HOME/$rel" add
     done < "$list/files"
     KEEP_DIR_MODES=0; BUNDLE_ROOT=""
-    if [ "$count" != "$(cat "$MANIFEST/selected-files")" ] || [ "$count" = 0 ]; then
-      fail "the selected file count does not match the capture"
-    fi
     return 0
   fi
   log "  Bundle opened. Restoring secret material into your home folder..."
