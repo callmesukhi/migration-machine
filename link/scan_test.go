@@ -655,7 +655,7 @@ func TestScanReportExitCodes(t *testing.T) {
 	}
 	put(t, home, ".zsh_history", 10)
 	out, exit = report(scanHome(t, home, nil))
-	if exit != 3 || !strings.Contains(out, "Move it: migrate scan --move ~/.zsh_history") {
+	if exit != 3 || !strings.Contains(out, "Not supported by --move") || strings.Contains(out, "--move ~/.zsh_history") {
 		t.Errorf("exit %d:\n%s", exit, out)
 	}
 	for _, dash := range []string{"\u2014", "\u2013"} {

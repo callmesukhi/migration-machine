@@ -125,3 +125,34 @@ func TestSelectedRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestCombinedChoices(t *testing.T) {
+	home, state, data, install := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	put(t, home, "Documents/private/one", 4)
+	put(t, home, "Documents/private/two", 5)
+	choices := "skip\tDocuments/private\nmove\tDocuments/private/one\nskip\t.zshrc\n"
+	writeAt(t, state, "scan/choices.txt", []byte(choices))
+	dest := filepath.Join(t.TempDir(), "selected")
+	if err := stageCombined(home, state, data, install, dest, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	excluded, err := os.ReadFile(dest + ".exclude")
+	if err != nil || string(excluded) != "Documents/private\nDocuments/private/one\n.zshrc\n" {
+		t.Fatalf("fixed-list exclusions: %q, %v", excluded, err)
+	}
+	var list bytes.Buffer
+	if err := listSelected([]string{dest, "1"}, &list); err != nil || list.String() != "Documents/private/one\x00" {
+		t.Fatalf("selected: %q, %v", list.String(), err)
+	}
+}
+
+func TestCombinedGitHistory(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	put(t, home, "Documents/project/.git/objects/history", 4)
+	put(t, home, "Documents/project/private", 1)
+	writeAt(t, state, "scan/choices.txt", []byte("move\tDocuments\nskip\tDocuments/project/private\n"))
+	dest := filepath.Join(t.TempDir(), "selected")
+	if err := stageCombined(home, state, t.TempDir(), t.TempDir(), dest, false, io.Discard); err == nil || !strings.Contains(err.Error(), "git history") {
+		t.Fatalf("expected refusal, got %v", err)
+	}
+}

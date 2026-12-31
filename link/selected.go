@@ -127,9 +127,15 @@ func cmdSelected(args []string, out, errw io.Writer) int {
 	data := flags.String("data", "", "")
 	install := flags.String("install", "", "")
 	dest := flags.String("dest", "", "")
+	combined := flags.Bool("combined", false, "")
+	noEncryption := flags.Bool("no-encryption", false, "")
 	err := parseFlags(flags, args)
 	if err == nil {
-		err = stageSelected(*home, *state, *data, *install, *dest, out)
+		if *combined {
+			err = stageCombined(*home, *state, *data, *install, *dest, *noEncryption, out)
+		} else {
+			err = stageSelected(*home, *state, *data, *install, *dest, out)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(errw, "ERROR: %v\n", err)
@@ -139,12 +145,51 @@ func cmdSelected(args []string, out, errw io.Writer) int {
 }
 
 func stageSelected(home, state, data, install, dest string, out io.Writer) error {
-	if !filepath.IsAbs(home) || state == "" || data == "" || install == "" || dest == "" {
-		return refusef("expected home, state, data, install and staging folders")
-	}
 	choices, err := readChoices(filepath.Join(state, "scan/choices.txt"), home)
 	if err != nil {
 		return err
+	}
+	return stageChoices(home, state, data, install, dest, choices, out)
+}
+
+// The regular collectors must omit both skips and moves. Only the encrypted,
+// add-only selection owns moved files. Use one snapshot even if choices change.
+func stageCombined(home, state, data, install, dest string, noEncryption bool, out io.Writer) error {
+	file := filepath.Join(state, "scan/choices.txt")
+	fi, err := os.Lstat(file)
+	if err != nil || !fi.Mode().IsRegular() || dest == "" {
+		return refusef("cannot load saved scan choices from %s", file)
+	}
+	choices, err := readChoices(file, home)
+	if err != nil {
+		return err
+	}
+	if current, err := os.Lstat(file); err != nil || !os.SameFile(fi, current) {
+		return refusef("scan choices changed while loading; run capture again")
+	}
+	move := false
+	var exclusions strings.Builder
+	for _, c := range choices {
+		if strings.ContainsAny(c.Path, "\x00\t\r\n") {
+			return refusef("invalid scan choice: %q", c.Path)
+		}
+		move = move || c.Choice == choiceMove
+		fmt.Fprintln(&exclusions, c.Path)
+	}
+	if move {
+		if noEncryption {
+			return refusef("scan moves require encryption; enable CAPTURE_SECRETS or reset the moves")
+		}
+		if err := stageChoices(home, state, data, install, dest, choices, out); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(dest+".exclude", []byte(exclusions.String()), 0600)
+}
+
+func stageChoices(home, state, data, install, dest string, choices []Choice, out io.Writer) error {
+	if !filepath.IsAbs(home) || state == "" || data == "" || install == "" || dest == "" {
+		return refusef("expected home, state, data, install and staging folders")
 	}
 	real, err := filepath.EvalSymlinks(home)
 	if err != nil {
@@ -260,6 +305,14 @@ func stageSelected(home, state, data, install, dest string, out io.Writer) error
 				}
 				if strings.HasSuffix(strings.ToLower(entry.Name()), ".app") {
 					return refusef("app bundles are not supported in selected capture: ~/%s", rel)
+				}
+				if move && entry.Name() == ".git" {
+					repo := filepath.Dir(rel) + "/"
+					for _, c := range choices {
+						if c.Choice == choiceSkip && strings.HasPrefix(c.Path, repo) {
+							return refusef("git history may contain skipped files in ~/%s; skip the whole repository or its .git directory", repo)
+						}
+					}
 				}
 				delete(pending, rel)
 				return nil

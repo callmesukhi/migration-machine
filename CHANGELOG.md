@@ -23,10 +23,13 @@ All notable changes to this project are documented here. The format is based on
   where each came from, and says what it could not read and how to fix that.
   It never opens a file or a cloud folder. `--move`, `--skip` and `--reset`
   record your choices; `--json` prints the map. The map and your choices are
-  kept in `~/.migration-machine-state/scan/`, readable only by you. Capture
-  still moves its fixed list for now. See [docs/SCAN.md](docs/SCAN.md).
+  kept in `~/.migration-machine-state/scan/`, readable only by you.
+  See [docs/SCAN.md](docs/SCAN.md).
 
 ### Changed
+- Regular `capture` and `send` apply saved scan choices. Selected files join
+  the encrypted bundle and restore only when missing. `capture --selected`
+  still makes a separate transfer without the usual backup.
 - Capture records app identities alongside matching Brewfile entries. Restore,
   early install, provision and doctor keep apps already present by bundle ID.
   Audit now identifies casks from Homebrew metadata instead of looking for

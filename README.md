@@ -87,6 +87,8 @@ Both Macs on the same Wi-Fi (or joined by a Thunderbolt or USB-C cable):
 ```bash
 # OLD Mac: see everything this Mac has, and decide what moves
 ./migrate scan
+# Optional: ./migrate scan --move ~/Documents/Work --skip ~/Documents/Work/archive
+# Saved file choices apply to the next capture or send. Reset with ./migrate scan --reset all.
 
 # OLD Mac: find what a capture would miss, and fix it first
 ./migrate audit
@@ -184,7 +186,7 @@ migrate [--data DIR] audit [--root DIR]       old Mac: find what a capture would
 migrate [--data DIR] receive [--no-bonjour]   NEW Mac: wait for the old Mac and receive its data
 migrate [--data DIR] receive --install        ...and install apps and tools while it arrives
 migrate [--data DIR] send [--to HOST:PORT]    OLD Mac: capture, verify, and send to the new Mac
-migrate [--data DIR] capture                  export this Mac's config (OLD Mac)
+migrate [--data DIR] capture                  usual backup plus saved scan choices (OLD Mac)
 migrate --data NEW_DIR capture --selected     encrypt chosen personal files, developer settings and agent skills
 migrate [--data DIR] verify [--secrets]       check the data folder is complete and untampered
 migrate [--data DIR] verify --fingerprint ID  ...and that it is the capture you noted down

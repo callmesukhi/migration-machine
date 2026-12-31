@@ -10,8 +10,8 @@
 #                nothing.                                                   (OLD Mac)
 #   audit        List what exists only on this Mac: unpushed git work,
 #                local-only branches, apps outside Homebrew, launch agents.  (OLD Mac)
-#   capture      Export this Mac's config, keys and git work into the data
-#                directory. Use --selected with a new --data folder for
+#   capture      Export config, keys and git work with saved scan choices.
+#                Use --selected with a new --data folder for just the
 #                files, developer settings and skills marked --move.       (OLD Mac)
 #   receive      Wait for the old Mac and receive its data folder over the
 #                network: no drive needed. Start this first. Add --install

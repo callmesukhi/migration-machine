@@ -8,6 +8,7 @@ address, the old Mac runs OLD_ARGS plus `--to 127.0.0.1:PORT`. When both have sh
 their code, CODES decides what the people type:
 
   right   each code is typed on the other Mac
+  encrypted   like right, with a test passphrase for the old Mac's capture
   wrong   a wrong code is typed on the old Mac until it gives up
 
 Writes OUTDIR/{new,old}.out and OUTDIR/{new,old}.rc ("none" if it never started).
@@ -57,6 +58,9 @@ while True:
         m = PORT.search(out["new"])
         if m:
             procs["old"] = start([old_sh] + old_args + ["--to", "127.0.0.1:" + m.group(1).decode()])
+            if codes == "encrypted":
+                for _ in range(2):
+                    type_line(procs["old"], "Correct-Horse-Battery-9")
         elif "new" in closed:
             break
     for name in procs:
@@ -66,7 +70,7 @@ while True:
                 shown[name] = m.group(1).decode()
     if not typed and len(shown) == 2:
         typed = True
-        if codes == "right":
+        if codes in ("right", "encrypted"):
             type_line(procs["new"], shown["old"])
             type_line(procs["old"], shown["new"])
         elif codes == "wrong":

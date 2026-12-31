@@ -22,7 +22,7 @@
 # macOS bash 3.2 compatible (no associative arrays, no mapfile).
 #
 # Usage:
-#   migrate capture                       # capture everything that is enabled
+#   migrate capture                       # usual backup plus saved scan choices
 #   migrate --data NEW_DIR capture --selected  # encrypt chosen files, developer settings and skills
 #   CAPTURE_SECRETS=0 migrate capture     # skip the encrypted secrets bundle (and your repositories' work)
 #   CAPTURE_SCAN=0 migrate capture        # skip the credential scan (not advised)
@@ -129,9 +129,65 @@ SECRET_PATHS=".ssh .gnupg .aws .config/gh/hosts.yml .npmrc .netrc .git-credentia
 # ----------------------------------------------------------------------------
 note_map() { printf '%s\t%s\n' "$1" "$2" >> "$MAP"; }
 
+# A move owns its entire subtree just like a skip. Nested exceptions are
+# handled by stage-selected, never by a second plaintext or secrets copy.
+CHOICE_PATHS=()
+chosen_path() {
+  local p parent
+  for p in "${CHOICE_PATHS[@]}"; do
+    case "$1/" in "$p/"*) return 0 ;; esac
+    # On case-insensitive volumes a typed path can have a different spelling.
+    if [ -e "$p" ]; then
+      parent="$1"
+      while [ "$parent" != "$HOME" ] && [ "$parent" != "${parent%/*}" ]; do
+        if [ "$parent" -ef "$p" ]; then return 0; fi
+        parent="${parent%/*}"
+      done
+    fi
+  done
+  return 1
+}
+
+choice_excludes() {
+  local p suffix parent
+  CHOICE_ARGS=()
+  for p in "${CHOICE_PATHS[@]}"; do
+    case "$p" in "$1"/*) ;; *)
+      parent="${p%/*}"
+      while [ "$parent" != "$HOME" ] && [ "$parent" != "${parent%/*}" ]; do
+        if [ "$parent" -ef "$1" ]; then
+          fail "scan choice $(tilde "$p") uses a different spelling or link for $(tilde "$1"); reset it and use the exact path"
+          exit "$EXIT_USAGE"
+        fi
+        parent="${parent%/*}"
+      done
+      continue ;;
+    esac
+    suffix="${p#"$1"/}"
+    case "$suffix" in
+      *'*'*|*'?'*|*'['*|*'\'*) fail "cannot safely filter the literal path $(tilde "$p"); choose its parent instead"; exit "$EXIT_USAGE" ;;
+    esac
+    CHOICE_ARGS+=(--exclude "/$suffix")
+  done
+}
+
+# Check the result too: rsync's pattern matching can be case-sensitive even
+# when the underlying volume is not.
+check_excludes() {
+  local arg
+  for arg in "${CHOICE_ARGS[@]}"; do
+    [ "$arg" = --exclude ] && continue
+    if [ -e "$1$arg" ] || [ -L "$1$arg" ]; then
+      fail "a scan exclusion was not applied; check the exact spelling of $arg"
+      exit "$EXIT_FAIL"
+    fi
+  done
+}
+
 # Copy one file into payload/<rel>/. Skips if missing.
 copy_file() {
   local src="$1" rel="$2"
+  chosen_path "$src" && return 0
   [ -e "$src" ] || return 0
   local destdir="$S_PAYLOAD/$rel"
   mkdir -p "$destdir"
@@ -147,7 +203,9 @@ copy_file() {
 # Copy a directory into payload/<rel>/<name>/. Extra args are rsync excludes.
 copy_dir() {
   local src="$1" rel="$2"; shift 2
+  chosen_path "$src" && return 0
   [ -d "$src" ] || return 0
+  choice_excludes "$src"
   local base destdir ex n ok=0
   base="$(basename "$src")"
   destdir="$S_PAYLOAD/$rel/$base"
@@ -155,12 +213,17 @@ copy_dir() {
   if has_cmd rsync; then
     local exargs=()
     for ex in "$@"; do exargs+=( --exclude "$ex" ); done
-    if rsync -a ${exargs[@]+"${exargs[@]}"} "$src"/ "$destdir"/ 2>>"$LOG"; then ok=1; fi
+    if rsync -a "${CHOICE_ARGS[@]}" ${exargs[@]+"${exargs[@]}"} "$src"/ "$destdir"/ 2>>"$LOG"; then ok=1; fi
   fi
   if [ "$ok" -eq 0 ]; then
+    if [ "${#CHOICE_ARGS[@]}" -gt 0 ]; then
+      fail "cannot apply scan choices under $(tilde "$src"); refusing an unfiltered copy"
+      exit "$EXIT_FAIL"
+    fi
     cp -pR "$src"/. "$destdir"/ 2>>"$LOG" && ok=1
   fi
   if [ "$ok" -eq 1 ]; then
+    check_excludes "$destdir"
     note_map "payload/$rel/$base" "$src"
     n="$(find "$destdir" -type f 2>/dev/null | wc -l | tr -d ' ')"
     N_FILES=$((N_FILES + n))
@@ -201,6 +264,7 @@ capture_extra() {
 # by what it points to.
 stage_secret() {
   local src="$1" rel dest err other lnk
+  chosen_path "$src" && return 0
   [ -e "$src" ] || [ -L "$src" ] || return 0
   rel="$(home_rel "$src")"
   dest="$S_SECRETS/$rel"
@@ -216,6 +280,15 @@ stage_secret() {
   fi
   mkdir -p "$(dirname "$dest")"
   err="$STAGE/cp.err"
+  choice_excludes "$src"
+  if [ "${#CHOICE_ARGS[@]}" -gt 0 ] && [ -d "$src" ]; then
+    if ! rsync -a "${CHOICE_ARGS[@]}" "$src/" "$dest/" 2>>"$LOG"; then
+      fail "cannot apply scan choices to encrypted files under ~/$rel"
+      exit "$EXIT_FAIL"
+    fi
+    check_excludes "$dest"
+    return 0
+  fi
   # -H follows the path itself when it is a link (a ~/.ssh kept in a dotfiles folder),
   # as the plaintext copy does: the keys are staged, not a link back into this Mac's
   # live folder, which a later write into the staging copy would go through.
@@ -452,6 +525,10 @@ plist_is_empty() {
 # Export a preferences domain; domains with nothing in them are dropped, not counted.
 export_domain() {
   local domain="$1" out="$2"
+  if [ "$domain" = NSGlobalDomain ]; then
+    chosen_path "$HOME/Library/Preferences/.GlobalPreferences.plist" && return 1
+  fi
+  chosen_path "$HOME/Library/Preferences/$domain.plist" && return 1
   defaults export "$domain" "$out" 2>/dev/null || { rm -f "$out"; return 1; }
   if plist_is_empty "$out"; then rm -f "$out"; return 1; fi
   return 0
@@ -961,6 +1038,12 @@ capture_repos() {
       continue
     fi
     rel="${repo#"$HOME"/}"
+    if chosen_path "$repo"; then continue; fi
+    choice_excludes "$repo"
+    if [ "${#CHOICE_ARGS[@]}" -gt 0 ]; then
+      fail "scan choices inside ~/$rel would also travel in git history; skip the entire repository or reset those choices"
+      exit "$EXIT_USAGE"
+    fi
     case "$rel" in *"$TAB"*) warn "$(tilde "$repo") has a tab in its path, so it was not carried"; continue ;; esac
     n=$((n + 1)); id="$(printf 'r%04d' "$n")"
     rm -rf "$tmp/scratch" && mkdir "$tmp/scratch"
@@ -1216,6 +1299,25 @@ main() {
     exit $?
   fi
 
+  local choices p extra=()
+  choices="$(state_dir)/scan/choices.txt"
+  if [ -L "$choices" ] || { [ -e "$choices" ] && [ ! -f "$choices" ]; } ||
+     { [ -d "${choices%/*}" ] && [ ! -x "${choices%/*}" ]; }; then
+    fail "cannot safely read scan choices at $choices; nothing was published"
+    exit "$EXIT_FAIL"
+  fi
+  if [ -f "$choices" ]; then
+    # shellcheck source=helper.sh
+    . "$LIB_DIR/helper.sh"
+    find_link || exit "$EXIT_FAIL"
+    [ "$CAPTURE_SECRETS" = 1 ] || extra+=(--no-encryption)
+    "$LINK_BIN" stage-selected --combined "${extra[@]}" --home "$HOME" --state "$(state_dir)" \
+      --data "$BASE" --install "$MIGRATE_ROOT" --dest "$STAGE/selected" || exit $?
+    [ -f "$STAGE/selected.exclude" ] || { fail "could not load scan choices"; exit "$EXIT_FAIL"; }
+    while IFS= read -r p; do CHOICE_PATHS+=("$HOME/$p"); done < "$STAGE/selected.exclude" || exit "$EXIT_FAIL"
+    log "Applying ${#CHOICE_PATHS[@]} saved scan choice(s) to this capture."
+  fi
+
   [ "$CAPTURE_DEV" = "1" ]     && capture_dev
   [ "$CAPTURE_APPS" = "1" ]    && capture_apps
   [ "$CAPTURE_MACOS" = "1" ]   && capture_macos
@@ -1231,7 +1333,17 @@ main() {
     finish_code
     exit $?
   fi
-  [ "$CAPTURE_SECRETS" = "1" ] && build_bundle
+  if [ -d "$STAGE/selected" ]; then
+    local meta="$S_SECRETS/.migration-machine"
+    if [ -L "$meta" ] || [ -e "$meta/selected" ] || [ -L "$meta/selected" ] ||
+       ! mkdir -p "$meta" || ! mv "$STAGE/selected" "$meta/selected" ||
+       ! find "$meta/selected" -type f -print | wc -l | tr -d ' ' > "$S_MANIFEST/included-files"; then
+      fail "could not stage the selected files safely"; exit "$EXIT_FAIL"
+    fi
+    build_bundle && [ "$BUNDLE_STATE" = ok ] || exit "$EXIT_FAIL"
+  elif [ "$CAPTURE_SECRETS" = "1" ]; then
+    build_bundle
+  fi
   report_coverage
 
   write_reports
