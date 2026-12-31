@@ -44,6 +44,11 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/mmlife.XXXXXX")" || exit 1
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 ln -s "$BASH" "$T/bin/bash"   # sub-scripts that say "env bash" get the bash under test
+TEST_LINK_BIN=""
+if command -v go >/dev/null; then
+  (cd "$REPO/link" && go build -o "$T/mm-link" .) || exit 1
+  TEST_LINK_BIN="$T/mm-link"
+fi
 
 SB="" H="" D="" S="" P="" TM="" FL="" CS="" SYS=""
 XENV=()
@@ -64,6 +69,7 @@ mig() {
     PATH="$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
     MIGRATION_DATA="$D" MIGRATE_STATE_DIR="$S" MIGRATE_BREW_PATHS="" MIGRATE_UI=cli \
     FAKE_PREFS="$P" FAKE_LOG="$FL" FAKE_CODE_STATE="$CS" \
+    MIGRATE_APP_DIRS="$SYS/Applications:$H/Applications" MIGRATE_LINK_BIN="${TEST_LINK_BIN:-}" \
     MIGRATE_TEST_SYSTEM_ROOT="$SYS" MIGRATE_TEST_SUDO="$FAKEBIN/sudo" FAKE_SUDO_STATE="$SB/sudo" FAKE_SUDO_JAIL="$SB" \
     ${XENV[@]+"${XENV[@]}"} "$BASH" "$REPO/migrate" "$@"
 }
@@ -595,7 +601,8 @@ mkapp "$H/Apps" Hand com.example.hand
 mkapp "$H/Apps" Casked com.example.casked
 mkapp "$H/Apps" Store com.example.store; mkdir -p "$H/Apps/Store.app/Contents/_MASReceipt"
 mkapp "$H/Apps" Safari com.apple.Safari
-mkdir -p "$SB/caskroom/casked/1.0"; cp -R "$H/Apps/Casked.app" "$SB/caskroom/casked/1.0/Casked.app"
+mkdir -p "$SB/caskroom/casked/.metadata/1.0/now/Casks"
+echo '{"artifacts":[{"app":["Casked.app"]}]}' > "$SB/caskroom/casked/.metadata/1.0/now/Casks/casked.json"
 XENV=(MIGRATE_APP_DIRS="$H/Apps" FAKE_CASKROOM="$SB/caskroom")
 run "" audit
 check "A4 a hand-installed app is flagged by name" out_has "1 app(s) were installed by hand"
@@ -603,6 +610,42 @@ check "A4 the hand-installed app is named" out_has "Hand"
 check "A4 a cask app is not flagged" out_has "1 app(s) are Homebrew casks"
 check "A4 an App Store app is counted, not flagged" out_has "1 app(s) came from the Mac App Store"
 check "A4 an Apple app is ignored" out_lacks "Safari"
+
+if [ -n "$TEST_LINK_BIN" ]; then
+  sandbox appkeep; seed_home
+  mkapp "$H/Applications" iTerm com.example.iterm
+  mkapp "$H/Applications" Xcode com.apple.dt.Xcode
+  mkdir -p "$H/Applications/Xcode.app/Contents/_MASReceipt" "$SB/caskroom/iterm2/.metadata/1.0/now/Casks"
+  echo '{"artifacts":[{"app":["iTerm.app"]}]}' > "$SB/caskroom/iterm2/.metadata/1.0/now/Casks/iterm2.json"
+  XENV=(CAPTURE_SECRETS=0 FAKE_CASKROOM="$SB/caskroom" FAKE_BREW_DUMP_MAS=1)
+  run "" capture
+  check "App identities recorded for both sources" test "$(grep -c '^# migration-machine-apps-v1 ' "$D/manifest/Brewfile")" = 2
+  original="$(sha_of "$D/manifest/Brewfile")"
+  newhome_for_restore
+  mkapp "$H/Applications/Utilities" Local com.example.iterm
+  XENV=(FAKE_BREW_INPUT="$SB/input")
+  run "" restore --plan --only brew
+  check "App plan reports the renamed app" out_has 'KEEP "Local"'
+  check "App plan still includes missing Xcode" file_has "$SB/input" 'mas "Xcode"'
+  mkapp "$H/Applications" Xcode com.apple.dt.Xcode
+  run "" restore --yes --only brew
+  check "App restore succeeds" rc_is 0
+  check "App restore passes only non-app entries to brew" test "$(cat "$SB/input")" = "$(printf 'tap "homebrew/bundle"\nbrew "jq"')"
+  check "App filtering leaves the original Brewfile intact" test "$(sha_of "$D/manifest/Brewfile")" = "$original"
+  rm -f "$SB/input"
+  run "" doctor
+  check "Doctor checks the same filtered list" test "$(cat "$SB/input")" = "$(printf 'tap "homebrew/bundle"\nbrew "jq"')"
+  rm -f "$SB/input"
+  env -i HOME="$H" TMPDIR="$TM" BASE="$D" PATH="$FAKEBIN:/usr/bin:/bin:/usr/sbin:/sbin" \
+    MIGRATE_APP_DIRS="$H/Applications" MIGRATE_LINK_BIN="$TEST_LINK_BIN" MIGRATE_BREW_PATHS="" \
+    FAKE_BREW_INPUT="$SB/input" "$BASH" "$REPO/steps/packages.sh"
+  check "Provision checks the same filtered list" test "$(cat "$SB/input")" = "$(printf 'tap "homebrew/bundle"\nbrew "jq"')"
+  mkapp "$H/Applications" Xcode com.example.other
+  rm -f "$SB/input"
+  run "" restore --yes --only brew
+  check "Conflicting app identity stops installation" rc_is 1
+  check "No unfiltered retry on a conflict" absent "$SB/input"
+fi
 
 # Launch agents, crontab, shell history.
 sandbox a5
@@ -1801,6 +1844,7 @@ else
       for kv in HOME="$H" TMPDIR="$TM" LC_ALL=C SHELL=/bin/zsh \
           PATH="${2:-$FAKEBIN:$T/bin:$LGO:/usr/bin:/bin:/usr/sbin:/sbin}" GOCACHE="$GOC" \
           MIGRATION_DATA="$D" MIGRATE_STATE_DIR="$S" MIGRATE_BREW_PATHS= MIGRATE_UI=cli \
+          MIGRATE_APP_DIRS="$SYS/Applications:$H/Applications" \
           FAKE_PREFS="$P" FAKE_LOG="$FL" FAKE_CODE_STATE="$CS" MIGRATE_LINK_BIND=127.0.0.1 \
           ${XENV[@]+"${XENV[@]}"}; do
         printf ' %q' "$kv"
@@ -1830,7 +1874,12 @@ else
   }
 
   # --- X1: capture on the old Mac, send, receive, check, plan -------------------
-  sandbox l1; seed_home; XENV=(CAPTURE_SECRETS=0); OLDSB="$SB"; OD="$D"; side old; XENV=()
+  sandbox l1; seed_home
+  mkapp "$H/Applications" iTerm com.example.iterm
+  mkdir -p "$SB/caskroom/iterm2/.metadata/1.0/now/Casks"
+  echo '{"artifacts":[{"app":["iTerm.app"]}]}' > "$SB/caskroom/iterm2/.metadata/1.0/now/Casks/iterm2.json"
+  XENV=(CAPTURE_SECRETS=0 FAKE_CASKROOM="$SB/caskroom")
+  OLDSB="$SB"; OD="$D"; side old; XENV=()
   sandbox l1new; NEWSB="$SB"; ND="$H/Migration Data"; D="$ND"; side new
   pair right send
   check "X1 neither Mac hung" test "$PRC" = 0
@@ -1880,7 +1929,9 @@ else
   }
   check "X8 the old Mac's data folder has a Brewfile" exists "$OD/manifest/Brewfile"
   # This new Mac has neither the Command Line Tools nor Homebrew yet.
-  sandbox l8new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"; install_side
+  sandbox l8new; NEWSB="$SB"; ND="$D/migration-data"; D="$ND"
+  mkapp "$H/Applications/Tools" Renamed com.example.iterm
+  install_side FAKE_BREW_INSTALLED="$SB/installed"
   pair right send --skip-capture
   NFL="$NEWSB/fake.log"
   check "X8 neither Mac hung" test "$PRC" = 0
@@ -1890,7 +1941,10 @@ else
   check "X8 the Command Line Tools and Homebrew are installed" \
     bash -c '[ -d "$1/Library/Developer/CommandLineTools" ] && [ -x "$1/opt/homebrew/bin/brew" ]' _ "$NEWSB/sys"
   check "X8 the Brewfile is handed over as soon as it is checked" has "$NOUT" "manifest/Brewfile is here and checked"
-  check "X8 and installed from that early copy" grep -q 'brew bundle install --file=.*/install/early/manifest/Brewfile' "$NFL"
+  check "X8 installs from a private filtered copy" grep -q 'brew bundle install --file=.*/install/Brewfile --no-upgrade' "$NFL"
+  check "X8 renamed app kept during early install" has "$NOUT" 'KEEP "Renamed"'
+  check "X8 Homebrew receives only the remaining entries" test "$(cat "$SB/installed")" = "$(printf 'tap "homebrew/bundle"\nbrew "jq"')"
+  check "X8 received Brewfile still includes the cask" file_has "$ND/manifest/Brewfile" 'cask "iterm2"'
   check "X8 after the admin steps, once sudo forgot the password" \
     bash -c 'awk "/^brew-installer/ { a = NR } /^brew bundle install/ { b = NR } /^brew bundle: sudo forgotten/ { f = NR } /^brew bundle: sudo remembered/ { r = NR } END { exit !(a && b && a < b && f && !r) }" "$1"' _ "$NFL"
   check "X8 it reports the result" has "$NOUT" "Everything in the Brewfile is installed"

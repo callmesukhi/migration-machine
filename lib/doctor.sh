@@ -98,7 +98,11 @@ doctor_brew() {
     return
   fi
   local out rc=0 n
-  out="$(brew bundle check --file="$MANIFEST/Brewfile" --verbose 2>&1)" || rc=$?
+  # shellcheck source=brew-apps.sh
+  . "$LIB_DIR/brew-apps.sh"
+  if ! prepare_brewfile "$MANIFEST/Brewfile"; then check_fail "could not check installed apps"; return 1; fi
+  if brewfile_empty; then check_pass "no Brewfile entries left to install"; return 0; fi
+  out="$(brew bundle check --file="$BREW_FILE" --no-upgrade --verbose 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ]; then
     check_pass "every package in the Brewfile is installed"
   else

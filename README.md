@@ -77,7 +77,7 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 - **Walks you through the rest.** Apple lets only you turn app permissions back on and sign in again. `migrate finish` lists exactly what the old Mac had (Full Disk Access, Accessibility, Screen Recording and Input Monitoring per app, GitHub CLI, AWS SSO and Docker sign-ins kept in the Keychain, iCloud, the App Store), opens the right System Settings page or runs the sign-in command, checks that it worked, and saves a final report.
 - **Undoes** a restore from its journal (`migrate undo`).
 - Provisions a fresh Mac: Xcode Command Line Tools, a package manager (Homebrew or MacPorts), your packages, your dotfiles repo, macOS settings, captured app config, Touch ID for sudo and the old Mac's own `/etc/hosts` entries; each step runs only if it is not already satisfied, with progress in swiftDialog when a GUI session exists and a clean CLI list otherwise.
-- **Installs while it copies.** With `migrate receive --install`, the new Mac sets up the Command Line Tools, Homebrew and everything in your Brewfile while the rest of the data folder is still arriving.
+- **Installs while it copies.** With `migrate receive --install`, the new Mac sets up the Command Line Tools, Homebrew and missing Brewfile entries while the rest of the data folder is still arriving. When capture identified an app by its bundle ID, a matching copy stays put even if you renamed it.
 - **Asks for your password once, and forgets it.** The steps that need admin rights run first, together: they are listed, installer packages are checked, then you type your password one time. When they finish the password is forgotten (`sudo -k`). A system file is backed up before it changes, and `migrate undo` puts it back.
 
 ## A safe migration, start to finish
@@ -161,7 +161,7 @@ cd migration-machine
 
 The data lands in `~/migration-data` on the new Mac (choose another folder with `--data`).
 
-Using Homebrew? Start the new Mac with `./migrate receive --install` instead. It installs the Command Line Tools, Homebrew and everything in the Brewfile while the files arrive: your password is asked once, before the Macs pair, and the Brewfile is sent first. Leave `--install` out if the old Mac used MacPorts.
+Using Homebrew? Start the new Mac with `./migrate receive --install` instead. It installs the Command Line Tools, Homebrew and missing Brewfile entries while the files arrive: your password is asked once, before the Macs pair, and the Brewfile is sent first. Leave `--install` out if the old Mac used MacPorts.
 
 Then, on the new Mac:
 

@@ -12,7 +12,7 @@
 #
 #   --install         install apps and tools while the files arrive: the Command
 #                     Line Tools and Homebrew first (your password is asked once,
-#                     before anything arrives), then everything in the Brewfile,
+#                     before anything arrives), then missing Brewfile entries,
 #                     which is sent first. Nothing asks for a password after
 #                     that; what needs one is left for migrate restore. Leave it
 #                     out if the old Mac used MacPorts instead of Homebrew.
@@ -191,9 +191,17 @@ install_worker() {
   done
   brew_env
   has_cmd brew || { echo nobrew > "$w/brew.rc"; exit 0; }
+  # shellcheck source=brew-apps.sh
+  . "$LIB_DIR/brew-apps.sh"
+  if ! prepare_brewfile "$bf" "$w" > "$BREW_LOG" 2>&1; then
+    echo appcheck > "$w/brew.rc"; exit 0
+  fi
+  if brewfile_empty; then
+    echo 0 > "$w/brew.rc"; exit 0
+  fi
   # Make sure sudo remembers no password while brew bundle runs.
   /bin/bash "$LIB_DIR/admin.sh" --forget >/dev/null 2>&1
-  "$LINK_BIN" detach -- "$(command -v brew)" bundle install --file="$bf" > "$BREW_LOG" 2>&1 &
+  "$LINK_BIN" detach -- "$(command -v brew)" bundle install --file="$BREW_FILE" --no-upgrade >> "$BREW_LOG" 2>&1 &
   WCHILD=$!; wait "$WCHILD"; rc=$?; WCHILD=""
   echo "$rc" > "$w/brew.rc"
 }
@@ -238,7 +246,8 @@ install_finish() {
       said=1
     elif [ -e "$BREW_LOG" ]; then
       if [ "$said" -lt 2 ]; then
-        bf="$INSTALL_DIR/early/manifest/Brewfile"
+        bf="$INSTALL_DIR/Brewfile"
+        [ -f "$bf" ] || bf="$INSTALL_DIR/early/manifest/Brewfile"
         [ -f "$bf" ] || bf="$MIGRATION_DATA/manifest/Brewfile"
         total="$(grep -cE '^(tap|brew|cask|mas|vscode|whalebrew) ' "$bf" 2>/dev/null)"
         log "Installing what the Brewfile lists, ${total:-0} entries (details: $(tilde "$BREW_LOG"))..."
@@ -264,7 +273,9 @@ install_finish() {
       warn "not every admin step finished (details: $(tilde "$ADMIN_LOG")). migrate restore tries again."
     fi
   fi
+  if [ -f "$BREW_LOG" ]; then grep '^KEEP ' "$BREW_LOG" || true; fi
   case "$b_rc" in
+    appcheck) warn "could not check existing apps, so no Brewfile entries were installed (details: $(tilde "$BREW_LOG"))" ;;
     0) log "Everything in the Brewfile is installed." ;;
     nobrewfile) log "The data folder has no Brewfile, so there was nothing to install with Homebrew." ;;
     nobrew) warn "Homebrew is not installed, so nothing from the Brewfile was installed. migrate restore installs it." ;;

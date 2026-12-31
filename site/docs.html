@@ -66,7 +66,7 @@ migrate wizard</pre></div>
     <p>Both Macs awake, on the same Wi-Fi or joined by a Thunderbolt or USB-C cable. No drive, no cloud folder, no account. First do the two old-Mac steps below (Full Disk Access, then <code>audit</code>). Then, on the <b>new</b> Mac:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate receive">copy</button></div>
 <pre>./migrate receive      # waits for the old Mac and prints its address</pre></div>
-    <p>Using Homebrew? Run <code>./migrate receive --install</code> instead. It also installs the Command Line Tools, Homebrew and everything in your Brewfile while the files arrive. Your password is asked once, before the Macs pair, and the Brewfile is sent first. Leave it out if the old Mac used MacPorts.</p>
+    <p>Using Homebrew? Run <code>./migrate receive --install</code> instead. It installs the Command Line Tools, Homebrew and missing Brewfile entries while the files arrive. Apps with a matching bundle ID stay on the new Mac, even if renamed. Your password is asked once, before the Macs pair, and the Brewfile is sent first. Leave it out if the old Mac used MacPorts.</p>
     <p>On the <b>old</b> Mac. It captures (set the secrets passphrase when asked), checks the capture, and finds the new Mac:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate send">copy</button></div>
 <pre>./migrate send         # or: ./migrate send --to 192.168.1.20:51234</pre></div>

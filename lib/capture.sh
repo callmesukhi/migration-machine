@@ -284,6 +284,9 @@ capture_brewfile() {
       fail "package list NOT captured: brew bundle dump failed and the fallback failed too (see $LOG)"
     fi
   fi
+  # shellcheck source=brew-apps.sh
+  . "$LIB_DIR/brew-apps.sh"
+  record_brew_apps "$out" || exit "$EXIT_FAIL"
   brew list --versions > "$S_MANIFEST/brew-list-versions.txt" 2>>"$LOG"
   brew --version > "$S_MANIFEST/brew-version.txt" 2>>"$LOG"
 }

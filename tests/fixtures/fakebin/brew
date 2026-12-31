@@ -20,6 +20,12 @@ case "$1" in
         --file=*)   file="${a#--file=}" ;;
       esac
     done
+    if [ -n "${FAKE_BREW_INPUT:-}" ] && [ "$sub" != dump ]; then
+      cp "$file" "$FAKE_BREW_INPUT" || exit 1
+    fi
+    if [ -n "${FAKE_BREW_INSTALLED:-}" ] && [ "$sub" = install ]; then
+      cp "$file" "$FAKE_BREW_INSTALLED" || exit 1
+    fi
     case "$sub" in
       dump)
         if [ -n "${FAKE_BREW_DUMP_FAIL:-}" ]; then echo "Error: dump failed" >&2; exit 1; fi

@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - 'lib/**'
+      - 'link/**'
       - 'steps/**'
       - 'migrate'
       - 'tests/**'
@@ -33,6 +34,10 @@ jobs:
             arch: Intel
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache: false
       - name: Update Homebrew (nightly and manual runs, to catch upstream changes early)
         if: github.event_name != 'pull_request'
         run: brew update
