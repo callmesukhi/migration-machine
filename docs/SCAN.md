@@ -70,7 +70,9 @@ files at those paths. Unselected files retain the usual restore behavior.
 `--skip` excludes matching paths from file copies, including encrypted ones.
 Generated inventories such as installed packages are not file copies.
 Git history can contain skipped files, so skip the entire repository or reset
-choices inside it. Capture stops if it cannot safely filter a folder, if
+choices inside it. For a repository copied as an ordinary folder outside the
+Git search roots, you can also skip its `.git` directory along with the files.
+Capture stops if it cannot safely filter a folder, if
 encryption is off with moves saved, or if a move is unsupported.
 
 Choices persist. Use `./migrate scan --reset all` to return to the usual

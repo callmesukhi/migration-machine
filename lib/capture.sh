@@ -174,13 +174,23 @@ choice_excludes() {
 # Check the result too: rsync's pattern matching can be case-sensitive even
 # when the underlying volume is not.
 check_excludes() {
-  local arg
+  local arg parent
   for arg in "${CHOICE_ARGS[@]}"; do
     [ "$arg" = --exclude ] && continue
     if [ -e "$1$arg" ] || [ -L "$1$arg" ]; then
       fail "a scan exclusion was not applied; check the exact spelling of $arg"
       exit "$EXIT_FAIL"
     fi
+    # Ordinary copies can include repositories outside the Git search roots.
+    # Check the staged ancestors so an explicitly excluded .git stays allowed.
+    parent="$1$arg"
+    while [ "$parent" != "$1" ]; do
+      parent="${parent%/*}"
+      if [ -e "$parent/.git" ] || [ -L "$parent/.git" ]; then
+        fail "git history in $(tilde "$2${parent#"$1"}") may contain excluded files; skip the entire repository or its .git directory"
+        exit "$EXIT_USAGE"
+      fi
+    done
   done
 }
 
@@ -223,7 +233,7 @@ copy_dir() {
     cp -pR "$src"/. "$destdir"/ 2>>"$LOG" && ok=1
   fi
   if [ "$ok" -eq 1 ]; then
-    check_excludes "$destdir"
+    check_excludes "$destdir" "$src"
     note_map "payload/$rel/$base" "$src"
     n="$(find "$destdir" -type f 2>/dev/null | wc -l | tr -d ' ')"
     N_FILES=$((N_FILES + n))
@@ -286,7 +296,7 @@ stage_secret() {
       fail "cannot apply scan choices to encrypted files under ~/$rel"
       exit "$EXIT_FAIL"
     fi
-    check_excludes "$dest"
+    check_excludes "$dest" "$src"
     return 0
   fi
   # -H follows the path itself when it is a link (a ~/.ssh kept in a dotfiles folder),

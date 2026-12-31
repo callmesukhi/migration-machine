@@ -2092,6 +2092,22 @@ else
   lrun "$SB/scan.sh" scan --everything
   check "Y4 an unknown option is refused (exit 2)" rc_is 2
 
+  sandbox ygit; seed_home
+  mkdir -p "$H/code" "$H/.config/nvim"
+  echo private > "$H/.config/nvim/private.lua"
+  gitq "$H/.config/nvim" init && gitq "$H/.config/nvim" add private.lua &&
+    gitq "$H/.config/nvim" commit -m private || exit 1
+  run "" scan --skip "$H/.config/nvim/private.lua"
+  XENV=(CAPTURE_SECRETS=0)
+  run "" capture
+  check "Git config refuses a skip with recoverable history outside repo roots" rc_is 2
+  check "Git config never publishes the history" absent "$D/payload/config/nvim/.git"
+  run "" scan --skip "$H/.config/nvim/.git"
+  run "" capture
+  check "Git config can exclude history and the private file together" rc_is 0
+  check "Git config excluded history stays behind" absent "$D/payload/config/nvim/.git"
+  check "Git config excluded file stays behind" absent "$D/payload/config/nvim/private.lua"
+
   sandbox y6; seed_home
   mkdir -p "$H/.config/nvim"
   echo keep > "$H/.config/nvim/init.lua"
