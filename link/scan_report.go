@@ -138,7 +138,8 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 		printEntries(w, es, ro, total)
 	}
 
-	section(w, "Already in the cloud: not copied, never opened")
+	section(w, "Cloud-managed folders: not copied, never opened")
+	m.Uploads.print(w)
 	cloud := groups[Cloud]
 	sort.Slice(cloud, func(i, j int) bool { return cloud[i].path < cloud[j].path })
 	if len(cloud) == 0 {
@@ -227,10 +228,12 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 		info(w, "Decide the %d item(s) under \"You decide\", then run %s again.", len(undecided), ro.command)
 	case unread > 0:
 		info(w, "Deal with what could not be read (see above), then run %s again.", ro.command)
+	case m.Uploads.needsReview():
+		info(w, "Cloud uploads need review before you retire this Mac.")
 	default:
 		info(w, "Everything is decided.")
 	}
-	if len(undecided) > 0 || unread > 0 {
+	if len(undecided) > 0 || unread > 0 || m.Uploads.needsReview() {
 		return 3
 	}
 	return 0

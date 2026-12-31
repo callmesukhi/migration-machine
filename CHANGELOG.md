@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- Scan and capture flag unfinished iCloud uploads visible to macOS and warn
+  when cloud sync cannot be verified. Capture still saves local files.
 - `migrate scan --all` lists selectable developer settings and local coding
   agent skills. Selected restore checks every path and the count before writing.
 - `migrate --data NEW_DIR capture --selected` encrypts personal files, developer settings and skills

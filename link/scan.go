@@ -40,6 +40,7 @@ type Map struct {
 	Apps          []App     `json:"apps"`
 	Choices       []Choice  `json:"choices"`
 	Developer     []string  `json:"developer_selections,omitempty"`
+	Uploads       *Uploads  `json:"uploads,omitempty"`
 	Problems      []Problem `json:"problems"`
 	ProblemsTotal int       `json:"problems_total"`
 	ProblemsCopy  int       `json:"problems_copied"` // problems inside things that would be copied
@@ -147,6 +148,7 @@ type scanOptions struct {
 
 	// Hooks, so tests can stand in for macOS.
 	cloudDomain func(abs string) string // the File Provider domain of a folder, or ""
+	uploads     func(string) (Uploads, error)
 	sysInfo     func(home string) MacInfo
 	pkgOf       func(app string) string // the installer package an app came from, or ""
 }
@@ -235,6 +237,19 @@ func buildMap(o scanOptions) (*Map, error) {
 
 	m.Items = s.listUnits("", home)
 	s.classify(m.Items)
+	icloud, other := false, len(s.dropbox) > 0
+	for _, it := range m.Items {
+		if it.Suggested != Cloud || it.Link != "" {
+			continue
+		}
+		switch it.Rule {
+		case "icloud-drive", "icloud-desktop-documents":
+			icloud = true
+		default:
+			other = true
+		}
+	}
+	m.Uploads = checkUploads(s.realHome, icloud, other, o.uploads)
 	s.applyChoices(m.Items, m.Choices)
 	// A folder that could not be listed counts as a problem only if it would be
 	// copied, which is known now that rules and choices are applied.
@@ -372,14 +387,14 @@ func (s *scanner) classify(items []*Item) {
 		case r.ID == "cloud-storage":
 			name := path.Base(it.Path)
 			if d := s.cloudDomain(s.abs(it.Path)); d != "" {
-				it.Why = providerName(name) + " keeps it in the cloud: the new Mac downloads it after you sign in"
+				it.Why = providerName(name) + " manages this folder; check uploads in the app"
 			} else {
 				it.Suggested, it.Measured = Ask, true
 				it.Why = "an old " + providerName(name) + " folder that no longer syncs: its files may exist only on this Mac"
 			}
 		case (it.Path == "Desktop" && icloudDesk) || (it.Path == "Documents" && icloudDocs):
 			it.Suggested, it.Kind, it.Measured, it.Rule = Cloud, kindCloud, false, "icloud-desktop-documents"
-			it.Why = it.Path + " is in iCloud Drive (Desktop and Documents Folders is on): the new Mac downloads it"
+			it.Why = "iCloud Drive manages " + it.Path + "; check uploads in Finder"
 		case s.inDropbox(it.Path):
 			it.Suggested, it.Measured, it.Rule = Cloud, false, "dropbox-live"
 			it.Why = whyDropbox
@@ -469,7 +484,7 @@ func (s *scanner) classifyLink(it *Item, items []*Item) {
 		if o != it && (rel == o.Path || strings.HasPrefix(rel, o.Path+"/")) {
 			if o.Suggested == Cloud {
 				it.Suggested, it.Kind = Cloud, kindCloud
-				it.Why = "a link into " + o.Path + ", which is already in the cloud"
+				it.Why = "a link into the cloud-managed folder " + o.Path
 				it.Label = it.Suggested
 				return
 			}
@@ -596,7 +611,7 @@ func (s *scanner) relOf(abs string) (string, bool) {
 	return relInside(s.realHome, abs)
 }
 
-const whyDropbox = "Dropbox keeps it in the cloud: the new Mac downloads it after you sign in"
+const whyDropbox = "Dropbox manages this folder; check uploads in Dropbox"
 
 // labelAt returns the label of the item at rel, or else of the closest choice at or
 // above rel, or else Move: for a folder that could not be listed, what is inside is
@@ -1125,7 +1140,7 @@ func cmdScan(args []string, out, errw io.Writer) int {
 		home: *home, appDirs: splitList(*apps), caskrooms: splitList(*caskroom), choices: *choices,
 		own:      map[string]string{"install": *ownInstall, "state": *ownState, "data": *ownData},
 		progress: errw, every: 5 * time.Second,
-		cloudDomain: defaultCloudDomain, sysInfo: defaultSysInfo, pkgOf: defaultPkgOf,
+		cloudDomain: defaultCloudDomain, uploads: defaultUploads, sysInfo: defaultSysInfo, pkgOf: defaultPkgOf,
 	}
 	if !*asJSON {
 		section(out, "Scanning this Mac (read-only)")

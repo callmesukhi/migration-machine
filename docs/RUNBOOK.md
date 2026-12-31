@@ -53,7 +53,7 @@ How it works and what it protects against: [TRANSFER.md](TRANSFER.md).
 
 4. Set a strong passphrase for the encrypted secrets bundle when prompted, and store it in your password manager. Losing it makes the bundle unrecoverable.
 5. Write down the **fingerprint** capture prints (`Fingerprint: 3fa9c2d1e07b44aa`). It is how you will know on the new Mac that the folder is the one you made and nobody changed it on the way.
-6. Read the end of capture's output. It names every file it withheld because it looked like a credential, every optional thing that was skipped, and exits 3 if anything needs a decision. The full report is in `~/Sync/migration/manifest/capture-report.txt`.
+6. Read the end of capture's output. It names every file it withheld because it looked like a credential, every optional thing that was skipped, and exits 3 if anything needs a decision. The full report is in `~/Sync/migration/manifest/capture-report.txt`. If uploads need review, check Finder and your sync apps. A verified transfer does not prove that files excluded from it finished uploading.
 7. Prove the capture, including that your passphrase really opens the bundle:
 
    ```bash
