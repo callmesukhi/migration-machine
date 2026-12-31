@@ -16,11 +16,21 @@ case "${CFG_PACKAGEMANAGER:-brew}" in
       echo "No Brewfile at $bf; nothing to install. (Run 'migrate capture' on the old Mac first.)"
       exit 0
     fi
-    [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
-    [ -x /usr/local/bin/brew ]    && eval "$(/usr/local/bin/brew shellenv)"
+    LIB_DIR="$(cd "$(dirname "$0")/../lib" && pwd)"
+    # shellcheck source=../lib/common.sh
+    . "$LIB_DIR/common.sh"
+    # shellcheck source=../lib/brew-apps.sh
+    . "$LIB_DIR/brew-apps.sh"
+    install_traps
+    brew_env
     command -v brew >/dev/null 2>&1 || { echo "brew not on PATH; run the package-manager step first."; exit 1; }
+    prepare_brewfile "$bf" || exit 1
+    if brewfile_empty; then
+      echo "No Brewfile entries left to install."
+      exit 0
+    fi
     echo "Running brew bundle (this can take a while) ..."
-    brew bundle install --file="$bf"
+    brew bundle install --file="$BREW_FILE" --no-upgrade
     ;;
 
   port)

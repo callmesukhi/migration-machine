@@ -17,7 +17,7 @@ Use this when both Macs are awake and on the same Wi-Fi, or joined by a Thunderb
 
    It says `Waiting for the old Mac`, and prints the address to use if the old Mac cannot find it.
 
-   Using Homebrew? Run `./migrate receive --install` instead. It also installs the Command Line Tools, Homebrew and everything in the Brewfile while the files arrive. It asks your password once, now, before pairing; nothing asks for it after that. Leave `--install` out if the old Mac used MacPorts.
+   Using Homebrew? Run `./migrate receive --install` instead. It also installs the Command Line Tools, Homebrew and missing Brewfile entries while the files arrive. It asks your password once, now, before pairing; nothing asks for it after that. Leave `--install` out if the old Mac used MacPorts.
 3. On the **old** Mac, send:
 
    ```bash
@@ -95,6 +95,10 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
    ```bash
    ./migrate --data ~/Sync/migration restore --plan --diff
    ```
+
+   **What `KEEP` means for apps:** Capture records app names, bundle IDs and versions in comments beside matching Brewfile entries. It uses Homebrew's Caskroom metadata for casks and the displayed Brewfile name for App Store apps with receipts. The new Mac checks `/Applications`, `~/Applications` and their immediate subfolders. A matching ID keeps even a renamed app. If the old Mac has a newer numeric version, the tool tells you rather than upgrading it. Preferences are still restored separately.
+
+   `receive --install`, restore, provision and doctor use a temporary filtered list. If the same name has a different ID, or only part of a multi-app cask is present, review the conflict before retrying. Older captures, unmatched entries and custom Brewfiles without identity comments rely on Homebrew's own checks with `--no-upgrade`. This is not a block on dependency upgrades required by Homebrew.
 
 3. Restore. Whatever it replaces is copied to `~/.migration-machine-state/restores/<run>/backup` first, and the run can be undone:
 

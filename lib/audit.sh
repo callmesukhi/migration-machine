@@ -208,7 +208,11 @@ audit_apps() {
   if has_cmd brew; then
     caskroom="$(brew --caskroom 2>/dev/null)"
     if [ -n "$caskroom" ] && [ -d "$caskroom" ]; then
-      casks="$(find "$caskroom" -maxdepth 3 -name '*.app' 2>/dev/null | sed 's#.*/##')"
+      # shellcheck source=brew-apps.sh
+      . "$LIB_DIR/brew-apps.sh"
+      if ! casks="$(brew_apps --mode names --caskroom "$caskroom")"; then
+        check_warn "could not read Homebrew app metadata; some casks may appear as manual installs"
+      fi
     fi
   fi
   local old_ifs="$IFS"; IFS=':'
@@ -221,14 +225,17 @@ audit_apps() {
       [ -d "$app" ] || continue
       name="$(basename "$app")"
       id="$(app_bundle_id "$app")"
-      case "$id" in com.apple.*) continue ;; esac
+      case "$id" in com.apple.Safari) continue ;; esac
+      if [ -L "$app" ] && [ "${app#/Applications/}" != "$app" ]; then
+        case "$(cd "$app" && pwd -P)" in /System/*) continue ;; esac
+      fi
       if [ -d "$app/Contents/_MASReceipt" ]; then mas=$((mas + 1)); continue; fi
       if printf '%s\n' "$casks" | grep -qxF "$name"; then cask=$((cask + 1)); continue; fi
       manual=$((manual + 1))
       list="$list${list:+, }${name%.app}"
     done
   done
-  check_info "$cask app(s) are Homebrew casks: the Brewfile reinstalls them"
+  check_info "$cask app(s) are Homebrew casks: restore keeps matching apps already installed"
   check_info "$mas app(s) came from the Mac App Store: sign in to the App Store on the new Mac and re-download (or use mas)"
   if [ "$manual" -gt 0 ]; then
     check_warn "$manual app(s) were installed by hand and are in no Brewfile: $list"

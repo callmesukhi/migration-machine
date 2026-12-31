@@ -23,6 +23,10 @@ All notable changes to this project are documented here. The format is based on
   still moves its fixed list for now. See [docs/SCAN.md](docs/SCAN.md).
 
 ### Changed
+- Capture records app identities alongside matching Brewfile entries. Restore,
+  early install, provision and doctor keep apps already present by bundle ID.
+  Audit now identifies casks from Homebrew metadata instead of looking for
+  app bundles that Homebrew moved out of the Caskroom.
 - Restore keeps existing files in the Alfred, Hammerspoon and espanso data
   folders. App and macOS preference imports preserve new-Mac-only settings
   inside nested dictionaries. Undo removes the top-level keys the import added.

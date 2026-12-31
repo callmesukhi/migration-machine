@@ -490,20 +490,27 @@ phase_brew() {
     return 0
   fi
   local entries
-  entries="$(grep -cE '^(tap|brew|cask|mas|vscode|whalebrew) ' "$MANIFEST/Brewfile")"
+  # shellcheck source=brew-apps.sh
+  . "$LIB_DIR/brew-apps.sh"
+  prepare_brewfile "$MANIFEST/Brewfile" || return 1
+  if brewfile_empty; then
+    log "No Brewfile entries left to install."
+    return 0
+  fi
+  entries="$(grep -cE '^(tap|brew|cask|mas|vscode|whalebrew) ' "$BREW_FILE")"
   brew_env
 
   if [ "$PLAN" = "1" ]; then
     if has_cmd brew; then
       plan_line "BREW" "$entries entries in the Brewfile"
-      brew bundle check --file="$MANIFEST/Brewfile" --verbose 2>/dev/null | sed 's/^/       /' | head -40
+      brew bundle check --file="$BREW_FILE" --no-upgrade --verbose 2>/dev/null | sed 's/^/       /' | head -40
     else
       plan_line "BREW" "would install Homebrew, then $entries entries from the Brewfile"
     fi
     return 0
   fi
 
-  confirm "Install Homebrew (if missing) and everything in the Brewfile ($entries entries)?" || { log "Skipped."; return 0; }
+  confirm "Install Homebrew (if missing) and the remaining Brewfile entries ($entries)?" || { log "Skipped."; return 0; }
   if ! has_cmd brew; then
     # Homebrew's installer needs your password: admin.sh lists it, asks once, and
     # forgets the password again when it is done.
@@ -518,7 +525,7 @@ phase_brew() {
     return 1
   fi
   log "  Running brew bundle (this can take a while)..."
-  brew bundle install --file="$MANIFEST/Brewfile" 2>&1 | tee -a "$LOG"
+  brew bundle install --file="$BREW_FILE" --no-upgrade 2>&1 | tee -a "$LOG"
   if [ "${PIPESTATUS[0]}" -ne 0 ]; then
     fail "brew bundle did not finish cleanly: some packages failed to install (see above). Re-run: migrate restore --only brew"
   else
