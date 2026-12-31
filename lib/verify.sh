@@ -119,6 +119,14 @@ check_capture_report() {
 
 check_content() {
   local n
+  if [ -f "$MANIFEST/selected-files" ]; then
+    if [ "$(bundle_state "$MANIFEST")" != ok ] || ! grep -Eq '^[1-9][0-9]*$' "$MANIFEST/selected-files"; then
+      check_fail "the selected capture has no verified file count or encrypted bundle"
+    else
+      check_pass "selected files travel only in the encrypted bundle"
+    fi
+    return
+  fi
   n="$(find "$PAYLOAD" -type f 2>/dev/null | wc -l | tr -d ' ')"
   if [ "${n:-0}" -eq 0 ]; then
     check_warn "payload/ holds no files: only the secrets bundle and inventories would be restored"

@@ -2023,6 +2023,42 @@ else
   check "Y4 recording and scanning at once is refused (exit 2)" rc_is 2
   lrun "$SB/scan.sh" scan --everything
   check "Y4 an unknown option is refused (exit 2)" rc_is 2
+
+  if [ "$MAC" = 1 ]; then
+    sandbox y5; seed_home; side scan
+    mkdir -p "$H/Documents/drafts"
+    echo original > "$H/Documents/existing"
+    echo excluded > "$H/Documents/drafts/skip"
+    echo included > "$H/Documents/drafts/keep me"
+    lrun "$SB/scan.sh" scan --move '~/Documents' --skip '~/Documents/drafts' --move '~/Documents/drafts/keep me'
+    check "Y5 choices recorded" rc_is 0
+    D="$SB/selection"
+    XENV=("MIGRATE_LINK_BIN=$LROOT/bin/mm-link")
+    run "$GOODIN" capture --selected
+    check "Y5 selected capture is encrypted" rc_is 0
+    check "Y5 no plaintext documents" absent "$D/payload/Documents"
+    check "Y5 selected capture verifies" mig verify
+    run "" capture
+    check "Y5 normal capture cannot erase a selection" rc_is 2
+    OLDSB="$SB"; side old
+    sandbox y5new; NEWSB="$SB"; D="$SB/received"; side new
+    pair right send --skip-capture
+    check "Y5 transfer sends the selection without recapturing" test "$ORC" = 0
+    check "Y5 receive verifies the selected files" test "$NRC" = 0
+    check "Y5 receive does not restore automatically" absent "$H/Documents"
+    mkdir -p "$H/Documents"
+    echo local > "$H/Documents/existing"
+    run "$PASS1\n" restore --yes
+    check "Y5 selected restore succeeds" rc_is 0
+    check "Y5 nested move wins" file_has "$H/Documents/drafts/keep me" included
+    check "Y5 skipped sibling stays behind" absent "$H/Documents/drafts/skip"
+    check "Y5 existing files stay" file_has "$H/Documents/existing" local
+    check "Y5 no unrelated configuration" absent "$H/.zshrc"
+    check "Y5 no unrelated key folder" absent "$H/.ssh"
+    run "" undo --yes
+    check "Y5 undo removes just the addition" absent "$H/Documents/drafts/keep me"
+    check "Y5 undo leaves local files" file_has "$H/Documents/existing" local
+  fi
 fi
 
 printf '\n== repositories ==\n'

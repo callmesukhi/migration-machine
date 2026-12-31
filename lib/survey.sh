@@ -24,8 +24,8 @@
 # macOS may ask whether this terminal may see your files or other apps' data.
 # Allow it for a complete map: what could not be read is listed.
 #
-# For now this is a map: migrate capture still moves its fixed list. The next
-# version of capture follows the map and your choices.
+# migrate --data NEW_DIR capture --selected encrypts personal files marked
+# --move and respects nested skips. Plain capture still uses its fixed list.
 #
 # Exit codes: 0 everything is decided | 1 failed | 2 refused, nothing was done
 #             | 3 something is waiting for your decision, or could not be read

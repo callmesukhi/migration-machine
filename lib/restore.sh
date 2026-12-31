@@ -275,17 +275,17 @@ add_app_file() {
 }
 
 place_file() {
-  local src="$1" dest="$2" kind b tmp sha rel mode policy=replace
+  local src="$1" dest="$2" kind b tmp sha rel mode policy="${3:-replace}"
   case "$dest" in *"$TAB"*|*"$NL"*) warn "skipping a path that contains a tab or newline: $dest"; N_SKIP=$((N_SKIP + 1)); return 0 ;; esac
   # Apply this by destination: extras and the encrypted bundle can carry these too.
   case "$dest/" in
     "$HOME"/.hammerspoon/*|"$HOME"/Library/Application\ Support/Alfred/*|"$HOME"/Library/Application\ Support/espanso/*)
-      policy=add
-      if link_above "$HOME" "$dest" >/dev/null; then
-        warn "not writing app data through a linked folder: $(tilde "$dest")"
-        N_SKIP=$((N_SKIP + 1)); return 0
-      fi ;;
+      policy=add ;;
   esac
+  if [ "$policy" = add ] && link_above "$HOME" "$dest" >/dev/null; then
+    warn "not writing through a linked folder: $(tilde "$dest")"
+    N_SKIP=$((N_SKIP + 1)); return 0
+  fi
   if [ -d "$dest" ] && [ ! -L "$dest" ]; then
     warn "cannot place $(tilde "$dest"): a folder is in the way"
     N_SKIP=$((N_SKIP + 1))
@@ -299,8 +299,8 @@ place_file() {
   if [ "$kind" = "SAME" ]; then N_SAME=$((N_SAME + 1)); return 0; fi
   if [ "$policy" = add ] && [ "$kind" = CHG ]; then
     N_APP_KEPT=$((N_APP_KEPT + 1))
-    if [ "$PLAN" = 1 ]; then plan_line KEEP "$(tilde "$dest")" "(existing app data)"
-    else log "  KEEP  $(tilde "$dest") (existing app data)"; fi
+    if [ "$PLAN" = 1 ]; then plan_line KEEP "$(tilde "$dest")" "(existing file)"
+    else log "  KEEP  $(tilde "$dest") (existing file)"; fi
     return 0
   fi
 
@@ -976,7 +976,11 @@ phase_secrets() {
     plan_line "SECRETS" "encrypted bundle $(human_size "$dmg"); you will be asked for its passphrase; its contents are listed only after it is opened"
     return 0
   fi
-  confirm "Open the encrypted secrets bundle and restore keys/credentials?" || { log "Skipped."; return 0; }
+  local prompt="Open the encrypted secrets bundle and restore keys/credentials?"
+  if [ -f "$MANIFEST/selected-files" ]; then
+    prompt="Add missing selected files without replacing existing files?"
+  fi
+  confirm "$prompt" || { log "Skipped."; return 0; }
 
   local mnt item errs_before="$N_ERROR" skips_before="$N_SKIP" arc=0
   open_bundle || arc=$?
@@ -988,6 +992,27 @@ phase_secrets() {
     *) fail "could not open the secrets bundle (wrong passphrase, or the file is damaged). Nothing was restored from it."; return 1 ;;
   esac
   mnt="$BUNDLE_MNT"
+  if [ -f "$MANIFEST/selected-files" ]; then
+    local list rel count=0
+    if ! make_private_tmp list selected || ! find "$mnt/selected" -type f -print0 > "$list/files"; then
+      fail "could not list the selected files"; return 1
+    fi
+    KEEP_DIR_MODES=1; BUNDLE_ROOT="$mnt/selected"
+    while IFS= read -r -d '' item; do
+      rel="${item#"$mnt/selected/"}"
+      case "$rel" in
+        Desktop/*|Documents/*|Downloads/*|Music/*|Movies/*|Pictures/*) ;;
+        *) fail "unexpected path in the selected files"; continue ;;
+      esac
+      place_file "$item" "$HOME/$rel" add
+      count=$((count + 1))
+    done < "$list/files"
+    KEEP_DIR_MODES=0; BUNDLE_ROOT=""
+    if [ "$count" != "$(cat "$MANIFEST/selected-files")" ] || [ "$count" = 0 ]; then
+      fail "the selected file count does not match the capture"
+    fi
+    return 0
+  fi
   log "  Bundle opened. Restoring secret material into your home folder..."
   ensure_private_dir "$HOME/.ssh"
   KEEP_DIR_MODES=1; BUNDLE_ROOT="$mnt"
@@ -1211,13 +1236,21 @@ main() {
     log "Anything overwritten is backed up on this Mac, and the run can be undone with: migrate undo"
   fi
 
+  if [ -f "$MANIFEST/selected-files" ]; then
+    if ! should_run secrets || [ "$(bundle_state "$MANIFEST")" != ok ]; then
+      fail "selected files require the encrypted bundle; run migrate restore without --only on a verified selected capture"
+      exit "$EXIT_FAIL"
+    fi
+    ALL_PHASES=secrets
+    log "Selected files only: existing files stay on this Mac."
+  fi
   for ph in $ALL_PHASES; do
     "phase_$ph"
   done
   close_bundle
 
   section "Summary"
-  [ "$N_APP_KEPT" -eq 0 ] || log "Keeping $N_APP_KEPT existing app data file(s) on this Mac."
+  [ "$N_APP_KEPT" -eq 0 ] || log "Keeping $N_APP_KEPT existing file(s) on this Mac."
   if [ "$PLAN" = "1" ]; then
     log "Plan: $N_NEW new file(s), $N_CHG changed, $N_SAME already identical, $N_DEF preference domain(s) to import."
     [ $((N_REPO_NEW + N_REPO_SAME + N_REPO_KEPT)) -gt 0 ] && log "Repositories: $N_REPO_NEW to restore, $N_REPO_SAME already restored, $N_REPO_KEPT left alone."

@@ -38,6 +38,32 @@ Cloud folders are recognised by what the cloud app itself says, not by their nam
 
 Scan never walks into a cloud folder, so it never makes macOS download a file. That includes the list of apps: an apps folder in a cloud, or a link that leads into one, is not opened.
 
+## Capture selected personal files
+
+For a separate, encrypted move of personal files, use a new data folder. This
+does not run the usual configuration backup. On the old Mac:
+
+```bash
+./migrate scan --move ~/Documents/Work --skip ~/Documents/Work/archive
+./migrate scan
+./migrate --data ~/work-transfer capture --selected
+./migrate --data ~/work-transfer verify
+./migrate --data ~/work-transfer send --skip-capture
+```
+
+Start `migrate receive` on the new Mac before sending. Point `migrate restore`
+at the received data folder. Restore asks for the passphrase, adds missing files
+and keeps existing ones. `migrate undo` can remove those additions.
+
+Only explicit `--move` choices under Desktop, Documents, Downloads, Movies,
+Music and Pictures are supported. The closest choice wins, including a move
+inside a skip. Reset moves outside these folders first. Capture reads the
+current files, not the saved size estimates. It skips recognised Dropbox and
+iCloud folders, links, other disks, special files and `.DS_Store`. It refuses
+app bundles and missing selections. It copies regular file contents, not empty
+folders, Finder tags, extended attributes or permissions lists. Close files
+before capture. This is not a live backup.
+
 ## Your choices
 
 ```bash
@@ -128,7 +154,7 @@ A hard link is counted once, in whichever folder scan reaches first, so totals a
 
 ## Limits
 
-- This is a map. `migrate capture` still moves its fixed list; the next version of capture follows the map and your choices.
+- Plain `migrate capture` and `migrate send` still use their fixed list, not your scan choices. Use `capture --selected` and `send --skip-capture` for the separate personal file transfer.
 - Choices inside a cloud folder do nothing, because scan does not walk into cloud folders.
 - Files still waiting to upload to a cloud are not detected yet.
 - Only your home folder and the apps in `/Applications` and `~/Applications` are mapped. Files elsewhere (another disk, `/usr/local`, `/opt`) are not.
