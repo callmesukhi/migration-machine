@@ -139,7 +139,7 @@ var unitRules = compileRules([]rule{
 
 	// Cloud folders are never opened. Library/CloudStorage/* is refined by the scanner:
 	// a folder its app no longer syncs is local data, not cloud.
-	{ID: "icloud-drive", Path: "Library/Mobile Documents", Label: Cloud, Kind: kindCloud, NoWalk: true, Why: "iCloud Drive: the new Mac downloads it after you sign in to iCloud"},
+	{ID: "icloud-drive", Path: "Library/Mobile Documents", Label: Cloud, Kind: kindCloud, NoWalk: true, Why: "iCloud Drive manages this folder; check uploads in Finder"},
 	{ID: "cloud-storage", Path: "Library/CloudStorage/*", Label: Cloud, Kind: kindCloud, NoWalk: true, Why: "a cloud folder: the new Mac downloads it after you sign in"},
 	{ID: "icloud-archive", Path: "iCloud Drive (Archive)*", Label: Move, Kind: kindFiles, Why: "a copy macOS kept when iCloud Drive was turned off: moved"},
 	{ID: "dropbox", Path: "Dropbox", Label: Ask, Kind: kindCloud, Why: whyOldCloud},

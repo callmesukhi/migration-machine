@@ -124,6 +124,20 @@ check "C1 Brewfile is captured" file_has "$D/manifest/Brewfile" 'brew "jq"'
 check "C1 brew was never called with --describe" bash -c '! grep -q -- --describe "$1"' _ "$FL"
 check "C1 no staging folder left behind" bash -c 'ls "$1"/migcap.* >/dev/null 2>&1 && exit 1 || exit 0' _ "$TM"
 
+if [ -n "$TEST_LINK_BIN" ]; then
+  sandbox cloudreview; seed_home; XENV=(CAPTURE_SECRETS=0)
+  mkdir -p "$H/Library/CloudStorage/OneDrive"
+  echo local > "$H/Library/CloudStorage/OneDrive/unfinished"
+  run "" capture
+  check "Cloud review warns without losing the local backup" rc_is 3
+  check "Cloud review asks for a provider check" out_has "Check each sync app"
+  check "Cloud review still publishes the local capture" exists "$D/SHA256SUMS"
+  check "Cloud review records a warning for verify" file_has "$D/manifest/capture-report.txt" "COMPLETE WITH WARNINGS"
+  check "Cloud review tells the recipient what to check" file_has "$D/manifest/capture-report.txt" "Check each sync app"
+  run "" verify
+  check "Cloud review remains visible after transfer" rc_is 3
+fi
+
 # --- C2/C3: Brewfile fallback and honest failure ----------------------------
 sandbox c2; seed_home; XENV=(CAPTURE_SECRETS=0 FAKE_BREW_DUMP_FAIL=1)
 run "" capture

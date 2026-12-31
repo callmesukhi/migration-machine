@@ -211,7 +211,7 @@ func TestScanLinks(t *testing.T) {
 			t.Errorf("%s: label %s rule %s link %q, want %s", rel, it.Label, it.Rule, it.Link, want)
 		}
 	}
-	if it := itemAt(t, m, "Desktop"); !strings.Contains(it.Why, "already in the cloud") || it.Kind != kindCloud {
+	if it := itemAt(t, m, "Desktop"); !strings.Contains(it.Why, "cloud-managed folder") || it.Kind != kindCloud {
 		t.Errorf("Desktop: %+v", it)
 	}
 	if it := itemAt(t, m, "tmp-link"); !strings.Contains(it.Why, "only the link is moved") {

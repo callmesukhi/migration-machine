@@ -1162,6 +1162,7 @@ write_reports() {
     echo "  files stored:    $N_FILES"
     echo "  secret files:    $N_SECRET_ITEMS (encrypted bundle: $BUNDLE_STATE)"
     echo "  repositories:    $N_REPOS ($N_REPOS_WORK with work that exists only on this Mac)"
+    if [ -s "$STAGE/upload-check" ]; then cat "$STAGE/upload-check"; fi
     echo "  withheld files:  $N_WITHHELD"
     if [ -s "$WITHHELD" ]; then
       while IFS="$(printf '\t')" read -r _ origin; do echo "    $origin"; done < "$WITHHELD"
@@ -1180,6 +1181,23 @@ main() {
   log "Migration capture started $(date)"
   log "Data folder: $BASE"
   log "macOS: $(sw_vers -productVersion 2>/dev/null)  Host: $(hostname 2>/dev/null)"
+
+  if [ -e "$HOME/Library/Mobile Documents" ] || [ -e "$HOME/Library/CloudStorage" ] ||
+     [ -e "$HOME/.dropbox/info.json" ] || [ -e "$HOME/Library/Preferences/com.apple.finder.plist" ]; then
+    # shellcheck source=helper.sh
+    . "$LIB_DIR/helper.sh"
+    local upload_rc=0
+    (find_link >&2 && "$LINK_BIN" check-uploads) > "$STAGE/upload-check" 2>>"$LOG" || upload_rc=$?
+    if [ "$upload_rc" = 0 ] || [ "$upload_rc" = 3 ]; then
+      tee -a "$LOG" < "$STAGE/upload-check"
+    fi
+    case "$upload_rc" in
+      0) ;;
+      3) warn "Cloud uploads need review. This capture is not a backup of cloud folders." ;;
+      *) echo "  Cloud uploads could not be checked. Confirm sync before erasing the old Mac." > "$STAGE/upload-check"
+         warn "Could not check cloud uploads. Confirm sync before erasing the old Mac." ;;
+    esac
+  fi
 
   if [ "$SELECTED" = 1 ]; then
     # shellcheck source=helper.sh

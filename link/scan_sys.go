@@ -4,11 +4,62 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os/exec"
 	"strings"
 	"syscall"
 	"time"
 )
+
+const uploadCounter = `
+ObjC.import("Foundation")
+function countUploads(q) {
+    const counts = {checked: 0, pending: 0, failed: 0, unknown: 0}
+    const n = Number(q.resultCount)
+    for (let i = 0; i < n; i++) {
+        const item = q.resultAtIndex(i)
+        const value = key => ObjC.unwrap(item.valueForAttribute(key))
+        if (value($.NSMetadataUbiquitousItemUploadingErrorKey)) counts.failed++
+        else if (value($.NSMetadataUbiquitousItemIsUploadingKey)) counts.pending++
+        else {
+            const uploaded = value($.NSMetadataUbiquitousItemIsUploadedKey)
+            if (uploaded == null) { counts.unknown++; continue }
+            if (!uploaded) counts.pending++
+        }
+        counts.checked++
+    }
+    return JSON.stringify(counts)
+}`
+
+// Foundation's ubiquitous scopes expose only the items accessible to this
+// process. An empty result is not evidence that the account is up to date.
+const uploadQuery = uploadCounter + `
+function run(args) {
+    if (ObjC.unwrap($.NSHomeDirectory()) !== args[0]) throw Error("not the current user home")
+    const q = $.NSMetadataQuery.alloc.init
+    q.searchScopes = $([$.NSMetadataQueryUbiquitousDocumentsScope,
+        $.NSMetadataQueryUbiquitousDataScope, $.NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope])
+    q.predicate = $.NSPredicate.predicateWithFormat('kMDItemFSName LIKE "*"')
+    if (!q.startQuery) throw Error("metadata query unavailable")
+    try {
+        while (q.isGathering)
+            $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05))
+        q.disableUpdates
+        return countUploads(q)
+    } finally { q.stopQuery }
+}`
+
+func defaultUploads(home string) (Uploads, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", uploadQuery, home).Output()
+	if err != nil {
+		return Uploads{}, err
+	}
+	var u Uploads
+	err = json.Unmarshal(b, &u)
+	return u, err
+}
 
 // output runs a macOS tool with a time limit and returns what it printed, or "".
 func output(timeout time.Duration, name string, args ...string) string {

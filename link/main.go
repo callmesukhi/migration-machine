@@ -126,6 +126,8 @@ func run(args []string, in io.Reader, out, errw io.Writer) int {
 		err = cmdReceive(args[1:], in, out, errw)
 	case "scan":
 		return cmdScan(args[1:], out, errw)
+	case "check-uploads":
+		return cmdUploads(out, errw)
 	case "stage-selected":
 		return cmdSelected(args[1:], out, errw)
 	case "list-selected":

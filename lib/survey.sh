@@ -28,7 +28,7 @@
 # settings and skills marked --move. Plain capture still uses its fixed list.
 #
 # Exit codes: 0 everything is decided | 1 failed | 2 refused, nothing was done
-#             | 3 something is waiting for your decision, or could not be read
+#             | 3 a choice, unreadable path or cloud upload needs review
 #
 set -o pipefail
 

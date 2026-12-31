@@ -24,7 +24,7 @@ Some things only you can decide, like an old OneDrive folder that no longer sync
 | --- | --- | --- |
 | Move | copied as it is | `~/.ssh`, `~/.zshrc`, `~/code`, editor settings, app data |
 | Make again | installed or downloaded again, not copied | `node_modules`, `.venv`, `~/.cargo/registry`, Homebrew and App Store apps |
-| In a cloud | the new Mac downloads it after you sign in | iCloud Drive, Dropbox, OneDrive, Google Drive |
+| Cloud-managed | skipped; confirm uploads before relying on the new Mac to download it | iCloud Drive, Dropbox, OneDrive, Google Drive |
 | Leave | not needed on the new Mac | caches, logs, crash reports, the Trash |
 | You decide | scan cannot tell, so it asks you | shell history, an old cloud folder that no longer syncs |
 
@@ -37,6 +37,20 @@ Cloud folders are recognised by what the cloud app itself says, not by their nam
 - a Dropbox folder counts only when the Dropbox app lists it, wherever it is in your home folder. If that is one of the big folders scan normally lists one entry at a time, like `~/.config`, it stays one entry and is not listed.
 
 Scan never walks into a cloud folder, so it never makes macOS download a file. That includes the list of apps: an apps folder in a cloud, or a link that leads into one, is not opened.
+
+### Check uploads before erasing the old Mac
+
+`scan` and `capture` ask macOS for iCloud upload metadata. They count items
+waiting to upload, uploading, failed or missing a status. Only counts are
+reported. An empty result, denied access or an eight-second timeout means
+**unverified**, not synced. Even a clean result covers only items macOS
+exposes to this process, not the whole account.
+
+For other providers, check the sync app yourself. A pending, failed or
+unverified upload means exit 3. Capture can still publish the local backup,
+and its report carries the warning to the new Mac. No unsynced file is
+automatically copied out of a cloud folder. Resolve errors, wait for sync,
+then confirm the latest files on the new Mac before erasing the old one.
 
 ## Capture selected files, developer settings and skills
 
@@ -158,7 +172,7 @@ Exit codes:
 | 0 | everything is decided, and everything that would be copied could be read |
 | 1 | the scan failed |
 | 2 | refused (a bad option or path); nothing was done |
-| 3 | something is waiting for your decision, or something that would be copied could not be read |
+| 3 | a choice, unreadable path or cloud upload needs review |
 | 130 | stopped with Ctrl-C |
 
 ## The map file
@@ -172,6 +186,7 @@ Exit codes:
 - `apps`: `name`, `path`, `id`, `version`, `source` (`app-store`, `iphone-app`, `homebrew`, `setapp`, `adobe`, `web-app`, `installer`, `by-hand`, `apple`), `label`, `why`, `cask` or `package` when known, and `choice` when one of your choices covers it.
 - `choices`: `path`, `choice`, `missing` when the path is gone, and `ignored` when it is at or inside one of migration-machine's own folders.
 - `developer_selections`: available developer settings and skill paths relative to home, omitted when none were found. These are suggestions, not saved choices.
+- `uploads` (when cloud folders are detected): `icloud` and `other_providers` indicate which checks apply. `checked` counts iCloud items with a known status, including `pending` and `failed`. `unknown` counts items with no status. Zero checked items never confirms sync.
 - `problems`: `path` (relative to the home folder, or a full path for an apps folder outside it, like `/Applications`), `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count. An apps folder that cannot be read counts; one that does not exist does not.
 - `seconds`: how long the scan took.
 
@@ -181,6 +196,5 @@ A hard link is counted once, in whichever folder scan reaches first, so totals a
 
 - Plain `migrate capture` and `migrate send` still use their fixed list, not your scan choices. Use `capture --selected` and `send --skip-capture` for the separate selected transfer. Use the current release on both Macs: restore uses the bundled helper to check all paths and the file count before adding files.
 - Choices inside a cloud folder do nothing, because scan does not walk into cloud folders.
-- Files still waiting to upload to a cloud are not detected yet.
 - Only your home folder and the apps in `/Applications` and `~/Applications` are mapped. Files elsewhere (another disk, `/usr/local`, `/opt`) are not.
 - The rules are a best guess. When one is wrong for you, a choice overrides it.

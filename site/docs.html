@@ -84,7 +84,7 @@ migrate wizard</pre></div>
     </ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate audit">copy</button></div>
 <pre>./migrate audit        # add --root ~/clients for code outside the usual folders</pre></div>
-    <ol start="3"><li><b>Map it.</b> <code>migrate scan</code> only reads too. It labels everything in your home folder and your apps: move it, make it again, already in a cloud, leave it, or yours to decide. It also says what it could not read. Record a decision with <code>--move</code> or <code>--skip</code>. Run <code>migrate scan --all</code> to see available developer settings and local agent skills. Transfer your choices separately with <code>migrate --data NEW_DIR capture --selected</code>. Plain capture still uses its fixed list. Details in <a href="https://github.com/callmesukhi/migration-machine/blob/main/docs/SCAN.md" target="_blank" rel="noopener">docs/SCAN.md</a>.</li></ol>
+    <ol start="3"><li><b>Map it.</b> <code>migrate scan</code> labels your home folders and apps without changing them. Cloud-managed folders are skipped. Check unfinished iCloud uploads in Finder and confirm sync in other cloud apps before erasing the old Mac. Record a decision with <code>--move</code> or <code>--skip</code>. Run <code>migrate scan --all</code> to see available developer settings and local agent skills. Transfer your choices separately with <code>migrate --data NEW_DIR capture --selected</code>. Plain capture still uses its fixed list. Details in <a href="https://github.com/callmesukhi/migration-machine/blob/main/docs/SCAN.md" target="_blank" rel="noopener">docs/SCAN.md</a>.</li></ol>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate scan">copy</button></div>
 <pre>./migrate scan                          # the map; exits 3 while something waits for you
 ./migrate scan --skip ~/Documents/old   # leave it on this Mac</pre></div>
@@ -154,7 +154,7 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
     <h2 id="commands">Commands</h2>
     <div class="tbl"><table class="ref">
       <tr><th>Command</th><th>What it does</th></tr>
-      <tr><td><code>migrate scan [--all] [--json]</code></td><td>Map everything in your home folder and your apps, and what a move does with each: move, make again, already in a cloud, leave, or you decide. Read-only (OLD Mac).</td></tr>
+      <tr><td><code>migrate scan [--all] [--json]</code></td><td>Map your home folder and apps, check available iCloud upload metadata and flag unverified sync. Read-only (OLD Mac).</td></tr>
       <tr><td><code>migrate scan --move|--skip|--reset PATH</code></td><td>Record your decision for a file or folder in your home folder. <code>--reset all</code> forgets every choice.</td></tr>
       <tr><td><code>migrate audit</code></td><td>Find what exists only on this Mac: unpushed git work, secret-looking files, hand-installed apps. Read-only (OLD Mac).</td></tr>
       <tr><td><code>migrate receive [--no-bonjour]</code></td><td>Wait for the old Mac, receive its data folder, check it, and preview the restore (NEW Mac, start it first).</td></tr>
