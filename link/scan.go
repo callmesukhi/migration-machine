@@ -682,7 +682,9 @@ func readChoices(file, home string) ([]Choice, error) {
 	defer f.Close()
 	var out []Choice
 	byPath := map[string]int{}
-	sc := bufio.NewScanner(io.LimitReader(f, 4<<20))
+	const maxChoices = 4 << 20
+	limited := &io.LimitedReader{R: f, N: maxChoices + 1}
+	sc := bufio.NewScanner(limited)
 	sc.Buffer(make([]byte, 64<<10), 64<<10)
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
@@ -703,6 +705,9 @@ func readChoices(file, home string) ([]Choice, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fatalf("cannot read your choices (%s): %v", file, err)
+	}
+	if limited.N == 0 {
+		return nil, refusef("choices exceed 4 MiB; refusing to ignore later choices")
 	}
 	return out, nil
 }

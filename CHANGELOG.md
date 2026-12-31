@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- `migrate --data NEW_DIR capture --selected` encrypts local personal files
+  explicitly chosen with `scan --move`, respecting nested skips. Restore adds
+  missing files only. Use `send --skip-capture` to send this separate capture.
 - `migrate scan`: a read-only map of the old Mac. It labels everything in your
   home folder: move it, make it again (`node_modules`, `.venv`, caches of
   package managers), already in a cloud (iCloud Drive, Dropbox, OneDrive,

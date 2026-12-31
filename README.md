@@ -185,6 +185,7 @@ migrate [--data DIR] receive [--no-bonjour]   NEW Mac: wait for the old Mac and 
 migrate [--data DIR] receive --install        ...and install apps and tools while it arrives
 migrate [--data DIR] send [--to HOST:PORT]    OLD Mac: capture, verify, and send to the new Mac
 migrate [--data DIR] capture                  export this Mac's config (OLD Mac)
+migrate --data NEW_DIR capture --selected     encrypt only local personal files marked --move
 migrate [--data DIR] verify [--secrets]       check the data folder is complete and untampered
 migrate [--data DIR] verify --fingerprint ID  ...and that it is the capture you noted down
 migrate [--data DIR] restore --plan [--diff]  NEW Mac: show what would change, change nothing

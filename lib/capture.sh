@@ -23,6 +23,7 @@
 #
 # Usage:
 #   migrate capture                       # capture everything that is enabled
+#   migrate --data NEW_DIR capture --selected  # only personal files marked --move, encrypted
 #   CAPTURE_SECRETS=0 migrate capture     # skip the encrypted secrets bundle (and your repositories' work)
 #   CAPTURE_SCAN=0 migrate capture        # skip the credential scan (not advised)
 #   CAPTURE_REPOS=0 migrate capture       # do not carry your git repositories
@@ -58,6 +59,22 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 : "${MIGRATION_DATA:=$HOME/migration-data}"
 BASE="$MIGRATION_DATA"
+SELECTED=0
+case "${1:-}" in
+  --selected) SELECTED=1; shift ;;
+  --help|-h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
+esac
+if [ "$#" -ne 0 ]; then echo "Unknown capture argument: $1" >&2; exit 2; fi
+if [ "$SELECTED" = 1 ]; then
+  if [ "$CAPTURE_SECRETS" != 1 ] || ! command -v hdiutil >/dev/null; then
+    echo "Selected capture requires macOS and an encrypted bundle (CAPTURE_SECRETS=1)." >&2; exit 2
+  fi
+  if ! mkdir -m 700 "$BASE" 2>/dev/null; then
+    echo "Use --data with a new folder for selected files, separate from your usual capture." >&2; exit 2
+  fi
+elif [ -f "$BASE/manifest/selected-files" ]; then
+  echo "This folder holds selected files. Use send --skip-capture or choose another --data folder." >&2; exit 2
+fi
 SECRETS_DIR="$BASE/secrets"
 LOGS="$BASE/logs"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -1160,6 +1177,23 @@ main() {
   log "Migration capture started $(date)"
   log "Data folder: $BASE"
   log "macOS: $(sw_vers -productVersion 2>/dev/null)  Host: $(hostname 2>/dev/null)"
+
+  if [ "$SELECTED" = 1 ]; then
+    # shellcheck source=helper.sh
+    . "$LIB_DIR/helper.sh"
+    find_link || exit "$EXIT_FAIL"
+    "$LINK_BIN" stage-selected --home "$HOME" --state "$(state_dir)" --data "$BASE" \
+      --install "$MIGRATE_ROOT" --dest "$STAGE/selected" || exit $?
+    mv "$STAGE/selected" "$S_SECRETS/selected" || exit "$EXIT_FAIL"
+    build_bundle && [ "$BUNDLE_STATE" = ok ] || exit "$EXIT_FAIL"
+    echo "$N_SECRET_ITEMS" > "$S_MANIFEST/selected-files" || exit "$EXIT_FAIL"
+    write_reports || exit "$EXIT_FAIL"
+    publish || exit "$EXIT_FAIL"
+    log "Encrypted $N_SECRET_ITEMS selected file(s). Fingerprint: $(integrity_fingerprint "$BASE" | cut -c1-16)"
+    log "Send this folder with migrate --data $(printf '%q' "$BASE") send --skip-capture"
+    finish_code
+    exit $?
+  fi
 
   [ "$CAPTURE_DEV" = "1" ]     && capture_dev
   [ "$CAPTURE_APPS" = "1" ]    && capture_apps

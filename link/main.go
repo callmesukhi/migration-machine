@@ -126,6 +126,8 @@ func run(args []string, in io.Reader, out, errw io.Writer) int {
 		err = cmdReceive(args[1:], in, out, errw)
 	case "scan":
 		return cmdScan(args[1:], out, errw)
+	case "stage-selected":
+		return cmdSelected(args[1:], out, errw)
 	default:
 		fmt.Fprintf(errw, "ERROR: unknown command %q\n\n%s", args[0], usage)
 		return 2
