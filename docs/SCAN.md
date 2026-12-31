@@ -54,12 +54,33 @@ then confirm the latest files on the new Mac before erasing the old one.
 
 ## Capture selected files, developer settings and skills
 
-For a separate, encrypted move of selected files, use a new data folder. This
-does not run the usual configuration backup. On the old Mac:
+Regular `migrate capture` and `migrate send` now apply saved file choices.
+Start `migrate receive` on the new Mac, then on the old Mac:
 
 ```bash
 ./migrate scan --move ~/Documents/Work --skip ~/Documents/Work/archive
 ./migrate scan
+./migrate send
+```
+
+The usual backup and selected files travel together. The selected files go
+only in the encrypted bundle, even when a regular collector would copy them
+in plaintext. Restore adds them during the secrets step and keeps existing
+files at those paths. Unselected files retain the usual restore behavior.
+`--skip` excludes matching paths from file copies, including encrypted ones.
+Generated inventories such as installed packages are not file copies.
+Git history can contain skipped files, so skip the entire repository or reset
+choices inside it. For a repository copied as an ordinary folder outside the
+Git search roots, you can also skip its `.git` directory along with the files.
+Capture stops if it cannot safely filter a folder, if
+encryption is off with moves saved, or if a move is unsupported.
+
+Choices persist. Use `./migrate scan --reset all` to return to the usual
+backup. `send --skip-capture` sends an existing backup unchanged.
+
+For **only** the selected files, use a new data folder instead:
+
+```bash
 ./migrate --data ~/work-transfer capture --selected
 ./migrate --data ~/work-transfer verify
 ./migrate --data ~/work-transfer send --skip-capture
@@ -105,15 +126,15 @@ before capture. This is not a live backup.
 ## Your choices
 
 ```bash
-./migrate scan --move ~/.zsh_history       # copy it to the new Mac
+./migrate scan --move ~/Documents/Work     # copy it to the new Mac
 ./migrate scan --skip ~/Documents/old      # leave it on this Mac
-./migrate scan --reset ~/.zsh_history      # forget that choice
+./migrate scan --reset ~/Documents/Work    # forget that choice
 ./migrate scan --reset all                 # forget every choice
 ./migrate scan                             # see the map with your choices
 ```
 
-- A choice covers everything inside the folder, unless you choose differently for something inside it. Scan's rules do not apply inside a choice: `--move ~/code` copies the `node_modules` folders in it too. Your code is moved anyway, so record a choice only where you want to overrule scan.
-- A choice always beats a rule, so `--skip` works on anything, and `--move` works on caches too.
+- A choice covers everything inside a folder unless you choose differently for something inside it. Scan's normal exclusions, such as `node_modules`, do not apply inside an explicit move.
+- The map can record choices outside the supported move list. Reset unsupported moves before capture.
 - The one exception is migration-machine's own folders: where it is installed, its records for this Mac (`~/.migration-machine-state`) and the data folder. Choices never change them, wherever they are, because the data folder is what travels and the records hold this Mac's undo backups. A choice for one of them, or for something inside one, is shown with "(migration-machine's own folder: a choice does not change it)". A choice for a folder that holds one still applies to everything else in it.
 - A choice for an app in `~/Applications` shows in the apps list too, under "by your choice".
 - A folder in a cloud is never opened, whatever you choose.
@@ -194,7 +215,7 @@ A hard link is counted once, in whichever folder scan reaches first, so totals a
 
 ## Limits
 
-- Plain `migrate capture` and `migrate send` still use their fixed list, not your scan choices. Use `capture --selected` and `send --skip-capture` for the separate selected transfer. Use the current release on both Macs: restore uses the bundled helper to check all paths and the file count before adding files.
+- Use the same updated version on both Macs. Restore uses the bundled helper to check selected paths and the file count before adding them. Scan suggestions are not automatic selections.
 - Choices inside a cloud folder do nothing, because scan does not walk into cloud folders.
 - Only your home folder and the apps in `/Applications` and `~/Applications` are mapped. Files elsewhere (another disk, `/usr/local`, `/opt`) are not.
 - The rules are a best guess. When one is wrong for you, a choice overrides it.

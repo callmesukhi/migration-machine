@@ -210,7 +210,11 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 			if e.note != "" && e.note != "not measured" {
 				info(w, "  (%s)", e.note)
 			}
-			info(w, "  Move it: %s --move %s", ro.command, shellTilde(e.path))
+			if selectable(e.path, true) || selectable(e.path, false) {
+				info(w, "  Move it: %s --move %s", ro.command, shellTilde(e.path))
+			} else {
+				info(w, "  Not supported by --move. Back it up separately if needed.")
+			}
 			info(w, "  Skip it: %s --skip %s", ro.command, shellTilde(e.path))
 		}
 	}
@@ -219,8 +223,8 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 	if ro.mapFile != "" {
 		info(w, "The full map is saved in %s (names and sizes only).", ro.mapFile)
 	}
-	info(w, "This scan changed nothing. Plain capture uses its fixed list.")
-	info(w, "For personal files, developer settings and skills marked --move, use migrate --data NEW_DIR capture --selected.")
+	info(w, "This scan changed nothing. Capture and send apply your saved file choices.")
+	info(w, "For just the selected files, use migrate --data NEW_DIR capture --selected.")
 	switch {
 	case len(undecided) > 0 && unread > 0:
 		info(w, "Decide the %d item(s) under \"You decide\", deal with what could not be read, then run %s again.", len(undecided), ro.command)

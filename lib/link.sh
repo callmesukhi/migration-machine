@@ -4,7 +4,7 @@
 #
 #   migrate receive   (NEW Mac, start it first) wait for the old Mac, receive the
 #                     data folder, check it, and show what restore would do
-#   migrate send      (OLD Mac) capture, verify, then send the data folder
+#   migrate send      (OLD Mac) capture with saved scan choices, verify, then send
 #
 # Usage:
 #   migrate receive [--install] [--no-bonjour] [--port N] [--wait 30m]

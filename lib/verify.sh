@@ -119,6 +119,14 @@ check_capture_report() {
 
 check_content() {
   local n
+  if [ -f "$MANIFEST/included-files" ]; then
+    if [ -f "$MANIFEST/selected-files" ] || [ "$(bundle_state "$MANIFEST")" != ok ] ||
+       ! grep -Eq '^[1-9][0-9]*$' "$MANIFEST/included-files"; then
+      check_fail "invalid combined capture: check the selected file count and encrypted bundle"
+    else
+      check_pass "the encrypted bundle includes files selected with scan"
+    fi
+  fi
   if [ -f "$MANIFEST/selected-files" ]; then
     if [ "$(bundle_state "$MANIFEST")" != ok ] || ! grep -Eq '^[1-9][0-9]*$' "$MANIFEST/selected-files"; then
       check_fail "the selected capture has no verified file count or encrypted bundle"

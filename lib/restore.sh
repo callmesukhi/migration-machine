@@ -936,6 +936,7 @@ place_bundle_meta() {
     case "$rel" in
       .migration-machine/withheld/manifest/app-prefs-*.plist|.migration-machine/withheld/manifest/macos-defaults/*.plist) continue ;;
       .migration-machine/repos/*) continue ;;   # the repos phase rebuilds these
+      .migration-machine/selected/*) if [ -f "$MANIFEST/included-files" ]; then continue; fi ;;
     esac
     is_junk_name "$(basename "$f")" && continue
     place_file "$f" "$HOME/$rel"
@@ -980,12 +981,17 @@ phase_secrets() {
     return 0
   fi
   if [ "$PLAN" = "1" ]; then
+    if [ -f "$MANIFEST/included-files" ]; then
+      plan_line "SELECTED" "$(cat "$MANIFEST/included-files") file(s) in the encrypted bundle; existing files stay"
+    fi
     plan_line "SECRETS" "encrypted bundle $(human_size "$dmg"); you will be asked for its passphrase; its contents are listed only after it is opened"
     return 0
   fi
   local prompt="Open the encrypted secrets bundle and restore keys/credentials?"
   if [ -f "$MANIFEST/selected-files" ]; then
     prompt="Add missing selected files without replacing existing files?"
+  elif [ -f "$MANIFEST/included-files" ]; then
+    prompt="Open the encrypted bundle to add missing selected files and restore keys/credentials?"
   fi
   confirm "$prompt" || { log "Skipped."; return 0; }
 
@@ -999,20 +1005,24 @@ phase_secrets() {
     *) fail "could not open the secrets bundle (wrong passphrase, or the file is damaged). Nothing was restored from it."; return 1 ;;
   esac
   mnt="$BUNDLE_MNT"
-  if [ -f "$MANIFEST/selected-files" ]; then
-    local list rel
+  if [ -f "$MANIFEST/selected-files" ] || [ -f "$MANIFEST/included-files" ]; then
+    local list rel selected="$mnt/selected" count_file="$MANIFEST/selected-files"
+    if [ -f "$MANIFEST/included-files" ]; then
+      selected="$mnt/.migration-machine/selected"
+      count_file="$MANIFEST/included-files"
+    fi
     # shellcheck source=helper.sh
     . "$LIB_DIR/helper.sh"
-    if ! make_private_tmp list selected || ! find_link ||
-       ! "$LINK_BIN" list-selected "$mnt/selected" "$(cat "$MANIFEST/selected-files")" > "$list/files"; then
-      fail "could not validate the selected files; nothing was restored"; return 1
+    if link_above "$mnt" "$selected" >/dev/null || ! make_private_tmp list selected || ! find_link ||
+       ! "$LINK_BIN" list-selected "$selected" "$(cat "$count_file")" > "$list/files"; then
+      fail "could not validate the selected files; nothing from the bundle was restored"; return 1
     fi
-    KEEP_DIR_MODES=1; BUNDLE_ROOT="$mnt/selected"
+    KEEP_DIR_MODES=1; BUNDLE_ROOT="$selected"
     while IFS= read -r -d '' rel; do
       place_file "$BUNDLE_ROOT/$rel" "$HOME/$rel" add
     done < "$list/files"
     KEEP_DIR_MODES=0; BUNDLE_ROOT=""
-    return 0
+    if [ -f "$MANIFEST/selected-files" ]; then return 0; fi
   fi
   log "  Bundle opened. Restoring secret material into your home folder..."
   ensure_private_dir "$HOME/.ssh"
@@ -1231,6 +1241,12 @@ main() {
     exit "$EXIT_FAIL"
   fi
   verify_data_folder || exit "$EXIT_FAIL"
+  if [ -f "$MANIFEST/included-files" ] && { [ -f "$MANIFEST/selected-files" ] ||
+     [ "$(bundle_state "$MANIFEST")" != ok ] || [ ! -s "$SECRETS_DIR/secrets.dmg" ] ||
+     ! grep -Eq '^[1-9][0-9]*$' "$MANIFEST/included-files"; }; then
+    fail "selected files require a valid combined capture and encrypted bundle"
+    exit "$EXIT_FAIL"
+  fi
   if [ "$PLAN" = "1" ]; then
     log "*** PLAN ONLY: nothing will be changed ***"
   else

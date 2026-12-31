@@ -24,8 +24,8 @@
 # macOS may ask whether this terminal may see your files or other apps' data.
 # Allow it for a complete map: what could not be read is listed.
 #
-# migrate --data NEW_DIR capture --selected encrypts personal files, developer
-# settings and skills marked --move. Plain capture still uses its fixed list.
+# capture and send apply saved choices to the usual backup. Use capture
+# --selected with a new data folder for only the files marked --move.
 #
 # Exit codes: 0 everything is decided | 1 failed | 2 refused, nothing was done
 #             | 3 a choice, unreadable path or cloud upload needs review

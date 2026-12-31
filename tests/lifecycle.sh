@@ -2040,7 +2040,7 @@ else
   lrun "$SB/scan.sh" scan
   check "Y1 a scan with something to decide exits 3" rc_is 3
   check "Y1 it says it only reads" out_has "Scanning this Mac (read-only)"
-  check "Y1 shell history is left for you to decide" out_has "Move it: migrate scan --move ~/.zsh_history"
+  check "Y1 shell history is left for you to decide" out_has "Skip it: migrate scan --skip ~/.zsh_history"
   check "Y1 node_modules is made again, not copied" out_has "~/code/app/node_modules"
   check "Y1 caches are left behind" out_has "~/Library/Caches"
   check "Y1 the home folder is unchanged" test "$before" = "$(snap "$H")"
@@ -2091,6 +2091,89 @@ else
   check "Y4 recording and scanning at once is refused (exit 2)" rc_is 2
   lrun "$SB/scan.sh" scan --everything
   check "Y4 an unknown option is refused (exit 2)" rc_is 2
+
+  sandbox ygit; seed_home
+  mkdir -p "$H/code" "$H/.config/nvim"
+  echo private > "$H/.config/nvim/private.lua"
+  gitq "$H/.config/nvim" init && gitq "$H/.config/nvim" add private.lua &&
+    gitq "$H/.config/nvim" commit -m private || exit 1
+  run "" scan --skip "$H/.config/nvim/private.lua"
+  XENV=(CAPTURE_SECRETS=0)
+  run "" capture
+  check "Git config refuses a skip with recoverable history outside repo roots" rc_is 2
+  check "Git config never publishes the history" absent "$D/payload/config/nvim/.git"
+  run "" scan --skip "$H/.config/nvim/.git"
+  run "" capture
+  check "Git config can exclude history and the private file together" rc_is 0
+  check "Git config excluded history stays behind" absent "$D/payload/config/nvim/.git"
+  check "Git config excluded file stays behind" absent "$D/payload/config/nvim/private.lua"
+
+  sandbox y6; seed_home
+  mkdir -p "$H/.config/nvim"
+  echo keep > "$H/.config/nvim/init.lua"
+  echo skip > "$H/.config/nvim/private.lua"
+  run "" scan --skip "$H/.zshrc" --skip "$H/.config/nvim/private.lua"
+  XENV=(CAPTURE_SECRETS=0)
+  run "" capture
+  check "Y6 skip-only capture needs no encryption" rc_is 0
+  check "Y6 skipped dotfile omitted" absent "$D/payload/dotfiles/.zshrc"
+  check "Y6 nested skip honored by regular capture" absent "$D/payload/config/nvim/private.lua"
+  check "Y6 sibling still captured" file_has "$D/payload/config/nvim/init.lua" keep
+  run "" scan --move "$H/.config/nvim"
+  run "" capture
+  check "Y6 moves refuse disabled encryption" rc_is 2
+  check "Y6 refusal preserves prior capture" file_has "$D/payload/config/nvim/init.lua" keep
+  mv "$S/scan/choices.txt" "$S/scan/saved"
+  ln -s missing "$S/scan/choices.txt"
+  run "" capture
+  check "Y6 a broken choice file cannot silently disable skips" rc_is 1
+  rm "$S/scan/choices.txt"; mv "$S/scan/saved" "$S/scan/choices.txt"
+
+  if [ "$MAC" = 1 ]; then
+    mkdir -p "$H/code/app"
+    gitq "$H/code/app" init
+    echo private > "$H/code/app/private"
+    run "" scan --skip "$H/code/app/private"
+    XENV=()
+    run "" capture
+    check "Y6 no partial repository exclusion through git history" rc_is 2
+    check "Y6 repository conflict explains the fix" out_has "skip the entire repository"
+    run "" scan --reset "$H/code/app/private" --skip "$H/code/app"
+    run "" capture
+    check "Y6 missing passphrase stops combined capture" rc_is 1
+    check "Y6 encryption failure preserves previous backup" file_has "$D/payload/config/nvim/init.lua" keep
+    mkdir -p "$H/Documents" "$H/.agents/skills/review"
+    echo document > "$H/Documents/note"
+    echo instructions > "$H/.agents/skills/review/SKILL.md"
+    echo plugin > "$H/.config/nvim/plugin.lua"
+    run "" scan --move "$H/Documents/note" --move "$H/.agents/skills/review" --skip "$H/.ssh/config"
+    XENV=(); OLDSB="$SB"; side old
+    sandbox y6new; NEWSB="$SB"; D="$SB/received"; side new
+    pair encrypted send
+    check "Y6 normal send captures choices" test "$ORC" = 0
+    check "Y6 combined receive succeeds" test "$NRC" = 0
+    check "Y6 plan mentions selected files" has "$NOUT" "SELECTED"
+    check "Y6 usual config travels too" exists "$D/payload/dotfiles/.gitconfig"
+    check "Y6 skipped repository is not carried" absent "$D/manifest/repos.tsv"
+    check "Y6 selected editor files never published in plaintext" absent "$D/payload/config/nvim"
+    check "Y6 combined count excludes ordinary secrets" test "$(cat "$D/manifest/included-files")" = 4
+    mkdir -p "$H/.config/nvim"
+    echo destination > "$H/.config/nvim/init.lua"
+    run "$PASS1\n" restore --yes
+    check "Y6 combined restore succeeds" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
+    check "Y6 selected settings protected" file_has "$H/.config/nvim/init.lua" destination
+    check "Y6 missing settings added" file_has "$H/.config/nvim/plugin.lua" plugin
+    check "Y6 skipped settings absent" absent "$H/.config/nvim/private.lua"
+    check "Y6 skipped SSH config absent in both copies" absent "$H/.ssh/config"
+    check "Y6 ordinary encrypted files restored" exists "$H/.ssh/id_ed25519"
+    check "Y6 regular dotfiles restored" exists "$H/.gitconfig"
+    check "Y6 selected personal file restored" file_has "$H/Documents/note" document
+    check "Y6 selected skill restored" exists "$H/.agents/skills/review/SKILL.md"
+    check "Y6 no duplicate selection under metadata" absent "$H/.migration-machine/selected"
+    run "" undo --yes
+    check "Y6 undo removes added selection" absent "$H/Documents/note"
+    check "Y6 undo keeps local settings" file_has "$H/.config/nvim/init.lua" destination
+  fi
 
   if [ "$MAC" = 1 ]; then
     sandbox y5; seed_home; side scan
