@@ -15,15 +15,35 @@ case "$1" in
       head -c 42 /dev/zero | tr '\0' 'x' > "$3"
     fi
     ;;
-  import)  cp "$3" "$d/$2.plist" ;;
-  read)
-    if [ -n "${3:-}" ]; then
-      # a single key: tests put its value in $FAKE_PREFS/.values/DOMAIN.KEY
-      [ -f "$d/.values/$2.$3" ] && cat "$d/.values/$2.$3"
-    else
-      [ -f "$d/$2.plist" ]
-    fi ;;
-  delete)  rm -f "$d/$2.plist" ;;
+  import|delete|read)
+    if [ "$1" = read ]; then
+      if [ -z "${3:-}" ]; then [ -f "$d/$2.plist" ]; exit $?; fi
+      if [ -f "$d/.values/$2.$3" ]; then cat "$d/.values/$2.$3"; exit $?; fi
+    elif [ "$1" = delete ] && [ "$#" = 2 ]; then
+      rm -f "$d/$2.plist"; exit $?
+    fi
+    # Like defaults import, merge at the top level only, not inside dictionaries.
+    python3 -I - "$1" "$d/$2.plist" "$3" <<'PY'
+import os, plistlib, sys
+action, path, arg = sys.argv[1:]
+data = {}
+if os.path.isfile(path):
+    with open(path, 'rb') as f:
+        data = plistlib.load(f)
+if action == 'import':
+    with open(arg, 'rb') as f:
+        data.update(plistlib.load(f))
+elif action == 'read':
+    if arg not in data:
+        sys.exit(1)
+    print(data[arg])
+    sys.exit(0)
+else:
+    del data[arg]
+with open(path, 'wb') as f:
+    plistlib.dump(data, f)
+PY
+    ;;
   domains) ls "$d" | sed 's/\.plist$//' | paste -sd, - ;;
   *)       exit 1 ;;
 esac

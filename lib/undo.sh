@@ -370,7 +370,7 @@ undo_pref() {
     N_FAILED=$((N_FAILED + 1)); return
   fi
   if [ "$had" = "1" ]; then
-    if defaults import "$domain" "$bp" 2>>"$LOG"; then
+    if put_back_preferences "$domain" "$bp"; then
       say "PREFS" "$domain" "(put back what it was)"; N_PREFS=$((N_PREFS + 1))
       printf '%s\n' "$domain" >> "$done_list"
       [ "$kind" = "sys" ] && RESTART_UI=1

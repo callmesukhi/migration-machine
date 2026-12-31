@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format is based on
   still moves its fixed list for now. See [docs/SCAN.md](docs/SCAN.md).
 
 ### Changed
+- Restore keeps existing files in the Alfred, Hammerspoon and espanso data
+  folders. App and macOS preference imports preserve new-Mac-only settings
+  inside nested dictionaries. Undo removes the top-level keys the import added.
 - The code that finds or builds `mm-link` moved from `lib/link.sh` to
   `lib/helper.sh`, so `scan`, `send` and `receive` share it. Messages call it
   "the helper" instead of "the transfer helper".
