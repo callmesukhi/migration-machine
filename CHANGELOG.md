@@ -7,7 +7,9 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
-- `migrate --data NEW_DIR capture --selected` encrypts local personal files
+- `migrate scan --all` lists selectable developer settings and local coding
+  agent skills. Selected restore checks every path and the count before writing.
+- `migrate --data NEW_DIR capture --selected` encrypts personal files, developer settings and skills
   explicitly chosen with `scan --move`, respecting nested skips. Restore adds
   missing files only. Use `send --skip-capture` to send this separate capture.
 - `migrate scan`: a read-only map of the old Mac. It labels everything in your

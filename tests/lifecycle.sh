@@ -2084,6 +2084,17 @@ else
     echo original > "$H/Documents/existing"
     echo excluded > "$H/Documents/drafts/skip"
     echo included > "$H/Documents/drafts/keep me"
+    mkdir -p "$H/.agents/skills/code review/scripts" "$H/.config/nvim/lua"
+    echo instructions > "$H/.agents/skills/code review/SKILL.md"
+    echo helper > "$H/.agents/skills/code review/scripts/check"
+    chmod 700 "$H/.agents/skills/code review/scripts/check"
+    echo unrelated > "$H/.agents/history"
+    echo source > "$H/.config/nvim/init.lua"
+    echo plugin > "$H/.config/nvim/lua/plugin.lua"
+    lrun "$SB/scan.sh" scan --all
+    check "Y5 scan shows a selectable skill" out_has "scan --move ~/'.agents/skills/code review'"
+    lrun "$SB/scan.sh" scan --move '~/.agents/skills/code review' --move '~/.config/nvim' --move '~/Library/Application Support/Code/User/settings.json'
+    check "Y5 developer choices recorded" rc_is 0
     lrun "$SB/scan.sh" scan --move '~/Documents' --skip '~/Documents/drafts' --move '~/Documents/drafts/keep me'
     check "Y5 choices recorded" rc_is 0
     D="$SB/selection"
@@ -2102,16 +2113,33 @@ else
     check "Y5 receive does not restore automatically" absent "$H/Documents"
     mkdir -p "$H/Documents"
     echo local > "$H/Documents/existing"
+    mkdir -p "$H/.config/nvim"
+    echo local > "$H/.config/nvim/init.lua"
+    saved_count="$(cat "$D/manifest/selected-files")"
+    echo 999 > "$D/manifest/selected-files"; reseal
+    run "$PASS1\n" restore --yes
+    check "Y5 wrong file count blocks restore" rc_is 1
+    check "Y5 no partial skill on a failed preflight" absent "$H/.agents"
+    check "Y5 no partial settings on a failed preflight" absent "$H/.config/nvim/lua/plugin.lua"
+    echo "$saved_count" > "$D/manifest/selected-files"; reseal
     run "$PASS1\n" restore --yes
     check "Y5 selected restore succeeds" rc_is 0
     check "Y5 nested move wins" file_has "$H/Documents/drafts/keep me" included
     check "Y5 skipped sibling stays behind" absent "$H/Documents/drafts/skip"
     check "Y5 existing files stay" file_has "$H/Documents/existing" local
+    check "Y5 local editor config stays" file_has "$H/.config/nvim/init.lua" local
+    check "Y5 missing editor file added" file_has "$H/.config/nvim/lua/plugin.lua" plugin
+    check "Y5 VS Code settings added" file_has "$H/Library/Application Support/Code/User/settings.json" "editor.fontSize"
+    check "Y5 local skill arrives" file_has "$H/.agents/skills/code review/SKILL.md" instructions
+    check "Y5 skill helper stays executable" test -x "$H/.agents/skills/code review/scripts/check"
+    check "Y5 unrelated agent data stays behind" absent "$H/.agents/history"
     check "Y5 no unrelated configuration" absent "$H/.zshrc"
     check "Y5 no unrelated key folder" absent "$H/.ssh"
     run "" undo --yes
     check "Y5 undo removes just the addition" absent "$H/Documents/drafts/keep me"
     check "Y5 undo leaves local files" file_has "$H/Documents/existing" local
+    check "Y5 undo removes the skill" absent "$H/.agents/skills/code review/SKILL.md"
+    check "Y5 undo leaves local editor config" file_has "$H/.config/nvim/init.lua" local
   fi
 fi
 

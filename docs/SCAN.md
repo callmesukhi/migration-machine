@@ -38,9 +38,9 @@ Cloud folders are recognised by what the cloud app itself says, not by their nam
 
 Scan never walks into a cloud folder, so it never makes macOS download a file. That includes the list of apps: an apps folder in a cloud, or a link that leads into one, is not opened.
 
-## Capture selected personal files
+## Capture selected files, developer settings and skills
 
-For a separate, encrypted move of personal files, use a new data folder. This
+For a separate, encrypted move of selected files, use a new data folder. This
 does not run the usual configuration backup. On the old Mac:
 
 ```bash
@@ -55,9 +55,33 @@ Start `migrate receive` on the new Mac before sending. Point `migrate restore`
 at the received data folder. Restore asks for the passphrase, adds missing files
 and keeps existing ones. `migrate undo` can remove those additions.
 
-Only explicit `--move` choices under Desktop, Documents, Downloads, Movies,
-Music and Pictures are supported. The closest choice wins, including a move
-inside a skip. Reset moves outside these folders first. Capture reads the
+Run `./migrate scan --all` to see which developer settings and local skills are
+available. Pick the ones you want before capture. For example, if you have
+Neovim and a local skill called `review`:
+
+```bash
+./migrate scan --move ~/.config/nvim --move ~/.agents/skills/review
+```
+
+You can select any of these paths or a file or folder inside a listed directory:
+
+- Personal files under Desktop, Documents, Downloads, Movies, Music and Pictures.
+- `skills/` under `~/.agents`, `~/.copilot`, `~/.claude`, `~/.codex`, `~/.cursor`,
+  `~/.gemini`, `~/.config/opencode` or `~/.config/github-copilot`. Scan lists
+  individual skills with a `SKILL.md` file. Select a skill folder to bring its
+  scripts and references too. Review scripts before using them on the new Mac.
+- `~/.config/` folders for `nvim`, `helix`, `tmux`, `alacritty`, `kitty`,
+  `wezterm`, `ghostty` and `zellij`, plus `~/.config/starship.toml`, `~/.vimrc`,
+  `~/.ideavimrc`, `~/.tmux.conf`, `~/.editorconfig`, `~/.wezterm.lua` and `~/.ripgreprc`.
+- `settings.json`, `keybindings.json` and `snippets/` in the default User folder
+  of VS Code, Cursor and VSCodium. Xcode supports `KeyBindings`, `CodeSnippets`,
+  `FontAndColorThemes` and `IDETemplateMacros.plist` under `~/Library/Developer/Xcode/UserData`.
+
+Only explicit `--move` choices are included. Whole agent profiles and the entire
+`~/.config` directory are not supported. This mode adds missing files, not
+installed tools or extensions. It never merges the contents of an existing
+settings file. The closest choice wins, including a move inside a skip.
+Reset unsupported moves first. Capture reads the
 current files, not the saved size estimates. It skips recognised Dropbox and
 iCloud folders, links, other disks, special files and `.DS_Store`. It refuses
 app bundles and missing selections. It copies regular file contents, not empty
@@ -147,6 +171,7 @@ Exit codes:
 - `parts`: groups inside an item with another label. Each has `rule`, `label`, `choice`, `kind`, `why`, `count`, `paths` (up to a few examples), `bytes`, `size`, `files`.
 - `apps`: `name`, `path`, `id`, `version`, `source` (`app-store`, `iphone-app`, `homebrew`, `setapp`, `adobe`, `web-app`, `installer`, `by-hand`, `apple`), `label`, `why`, `cask` or `package` when known, and `choice` when one of your choices covers it.
 - `choices`: `path`, `choice`, `missing` when the path is gone, and `ignored` when it is at or inside one of migration-machine's own folders.
+- `developer_selections`: available developer settings and skill paths relative to home, omitted when none were found. These are suggestions, not saved choices.
 - `problems`: `path` (relative to the home folder, or a full path for an apps folder outside it, like `/Applications`), `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count. An apps folder that cannot be read counts; one that does not exist does not.
 - `seconds`: how long the scan took.
 
@@ -154,7 +179,7 @@ A hard link is counted once, in whichever folder scan reaches first, so totals a
 
 ## Limits
 
-- Plain `migrate capture` and `migrate send` still use their fixed list, not your scan choices. Use `capture --selected` and `send --skip-capture` for the separate personal file transfer.
+- Plain `migrate capture` and `migrate send` still use their fixed list, not your scan choices. Use `capture --selected` and `send --skip-capture` for the separate selected transfer. Use the current release on both Macs: restore uses the bundled helper to check all paths and the file count before adding files.
 - Choices inside a cloud folder do nothing, because scan does not walk into cloud folders.
 - Files still waiting to upload to a cloud are not detected yet.
 - Only your home folder and the apps in `/Applications` and `~/Applications` are mapped. Files elsewhere (another disk, `/usr/local`, `/opt`) are not.

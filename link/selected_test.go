@@ -1,13 +1,87 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestSelectedDeveloperFiles(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	paths := []string{".config/nvim/init.lua", ".tmux.conf", ".config/opencode/skills/Review/SKILL.md", ".copilot/skills/test/SKILL.md"}
+	for _, rel := range paths {
+		put(t, home, rel, 8)
+	}
+	put(t, home, ".copilot/skills/test/drafts/note", 2)
+	put(t, home, ".copilot/sessions/chat", 1)
+	put(t, home, ".config/opencode/history", 1)
+	link(t, filepath.Join(home, ".copilot/sessions"), home, ".copilot/skills/test/linked")
+	m := scanHome(t, home, nil)
+	want := []string{".config/nvim", ".config/opencode/skills", ".config/opencode/skills/Review", ".copilot/skills", ".copilot/skills/test", ".tmux.conf"}
+	if !slices.Equal(m.Developer, want) {
+		t.Fatalf("developer selections: %v", m.Developer)
+	}
+	writeAt(t, state, "scan/choices.txt", []byte("move\t.config/nvim\nmove\t.tmux.conf\nmove\t.config/opencode/skills/Review\nmove\t.copilot/skills\nskip\t.copilot/skills/test/drafts\n"))
+	dest := filepath.Join(t.TempDir(), "selected")
+	if err := stageSelected(home, state, t.TempDir(), t.TempDir(), dest, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var list bytes.Buffer
+	if err := listSelected([]string{dest, "4"}, &list); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(paths)
+	if list.String() != strings.Join(paths, "\x00")+"\x00" {
+		t.Fatalf("restore list: %q", list.String())
+	}
+	if err := listSelected([]string{dest, "5"}, io.Discard); err == nil {
+		t.Fatal("wrong count accepted")
+	}
+	put(t, dest, ".copilot/sessions/chat", 1)
+	if err := listSelected([]string{dest, "5"}, io.Discard); err == nil {
+		t.Fatal("unrelated agent state allowed through restore")
+	}
+}
+
+func TestSelectedDeveloperBoundaries(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	for _, rel := range []string{".config", ".codex", ".codex/skills-old", ".claude/history", ".config/gh", ".vimrc"} {
+		put(t, home, rel+"/unrelated", 1)
+		writeAt(t, state, "scan/choices.txt", []byte("move\t"+rel+"\n"))
+		if err := stageSelected(home, state, t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "selected"), io.Discard); err == nil {
+			t.Errorf("accepted %s", rel)
+		}
+	}
+}
+
+func TestSelectedEditorFiles(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	base := "Library/Application Support/Cursor/User/"
+	snippets := "Library/Developer/Xcode/UserData/CodeSnippets"
+	put(t, home, base+"settings.json", 3)
+	put(t, home, base+"globalStorage/state.vscdb", 4)
+	put(t, home, snippets+"/example.codesnippet", 1)
+	m := scanHome(t, home, nil)
+	if !slices.Equal(m.Developer, []string{base + "settings.json", snippets}) {
+		t.Fatalf("editor selections: %v", m.Developer)
+	}
+	writeAt(t, state, "scan/choices.txt", []byte("move\t"+base+"settings.json\nmove\t"+snippets+"\n"))
+	dest := filepath.Join(t.TempDir(), "selected")
+	if err := stageSelected(home, state, t.TempDir(), t.TempDir(), dest, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := listSelected([]string{dest, "2"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, base, "globalStorage")); !os.IsNotExist(err) {
+		t.Fatal("copied unrelated editor data")
+	}
+}
 
 func TestSelectedFiles(t *testing.T) {
 	home, state := t.TempDir(), t.TempDir()

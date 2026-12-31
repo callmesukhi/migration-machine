@@ -23,7 +23,7 @@
 #
 # Usage:
 #   migrate capture                       # capture everything that is enabled
-#   migrate --data NEW_DIR capture --selected  # only personal files marked --move, encrypted
+#   migrate --data NEW_DIR capture --selected  # encrypt chosen files, developer settings and skills
 #   CAPTURE_SECRETS=0 migrate capture     # skip the encrypted secrets bundle (and your repositories' work)
 #   CAPTURE_SCAN=0 migrate capture        # skip the credential scan (not advised)
 #   CAPTURE_REPOS=0 migrate capture       # do not carry your git repositories

@@ -7,8 +7,116 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
+
+// A directory selection covers its descendants, never the enclosing agent profile.
+var developerDirs = map[string]bool{
+	".agents/skills": true, ".copilot/skills": true, ".claude/skills": true,
+	".codex/skills": true, ".cursor/skills": true, ".gemini/skills": true,
+	".config/opencode/skills": true, ".config/github-copilot/skills": true,
+	".config/nvim": true, ".config/helix": true, ".config/tmux": true,
+	".config/alacritty": true, ".config/kitty": true, ".config/wezterm": true,
+	".config/ghostty": true, ".config/zellij": true,
+	"Library/Developer/Xcode/UserData/KeyBindings":        true,
+	"Library/Developer/Xcode/UserData/CodeSnippets":       true,
+	"Library/Developer/Xcode/UserData/FontAndColorThemes": true,
+}
+
+var developerFiles = map[string]bool{
+	".vimrc": true, ".ideavimrc": true, ".tmux.conf": true, ".editorconfig": true,
+	".wezterm.lua": true, ".config/starship.toml": true, ".ripgreprc": true,
+	"Library/Developer/Xcode/UserData/IDETemplateMacros.plist": true,
+}
+
+func init() {
+	for _, editor := range []string{"Code", "Cursor", "VSCodium"} {
+		base := "Library/Application Support/" + editor + "/User/"
+		developerFiles[base+"settings.json"] = true
+		developerFiles[base+"keybindings.json"] = true
+		developerDirs[base+"snippets"] = true
+	}
+}
+
+// Reuse the scan walk: no additional directory reads or skill contents needed.
+func (s *scanner) noteDeveloper(rel string, info fs.FileInfo) {
+	if info.Mode().IsRegular() && info.Name() == "SKILL.md" {
+		rel = filepath.Dir(rel)
+		parent := filepath.Dir(rel)
+		if !developerDirs[parent] || !strings.HasSuffix(parent, "/skills") {
+			return
+		}
+	} else if !(info.IsDir() && developerDirs[rel] || info.Mode().IsRegular() && developerFiles[rel]) {
+		return
+	}
+	if strings.ContainsAny(rel, "\t\r\n") {
+		return
+	}
+	s.devMu.Lock()
+	s.devPaths = append(s.devPaths, rel)
+	s.devMu.Unlock()
+}
+
+func selectable(rel string, dir bool) bool {
+	if !fs.ValidPath(rel) || strings.ContainsAny(rel, "\t\r\n") {
+		return false
+	}
+	root, _, _ := strings.Cut(rel, "/")
+	switch root {
+	case "Desktop", "Documents", "Downloads", "Music", "Movies", "Pictures":
+		return dir || rel != root
+	}
+	if developerFiles[rel] {
+		return !dir
+	}
+	if developerDirs[rel] {
+		return dir
+	}
+	for p := filepath.Dir(rel); p != "."; p = filepath.Dir(p) {
+		if developerDirs[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate the complete mounted selection before the shell places the first file.
+func listSelected(args []string, out io.Writer) error {
+	if len(args) != 2 {
+		return refusef("expected a selected folder and file count")
+	}
+	want, err := strconv.Atoi(args[1])
+	if err != nil || want <= 0 {
+		return refusef("invalid selected file count")
+	}
+	count := 0
+	err = filepath.WalkDir(args[0], func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if strings.HasSuffix(strings.ToLower(entry.Name()), ".app") {
+				return refusef("unexpected app bundle in the selected files")
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(args[0], name)
+		if err != nil || !entry.Type().IsRegular() || !selectable(rel, false) {
+			return refusef("unexpected path in the selected files: %q", rel)
+		}
+		count++
+		_, err = fmt.Fprintf(out, "%s\x00", rel)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if count != want {
+		return refusef("the selected file count does not match the capture")
+	}
+	return nil
+}
 
 // The report samples paths within a group. Never use those samples as a copy list.
 // Re-evaluate the saved choices against the current tree in a fresh private stage.
@@ -54,10 +162,8 @@ func stageSelected(home, state, data, install, dest string, out io.Writer) error
 			continue
 		}
 		root, _, _ := strings.Cut(c.Path, "/")
-		switch root {
-		case "Desktop", "Documents", "Downloads", "Music", "Movies", "Pictures":
-		default:
-			return refusef("selected capture supports local personal folders only; reset the move for ~/%s", c.Path)
+		if !selectable(c.Path, true) && !selectable(c.Path, false) {
+			return refusef("unsupported selection ~/%s; choose personal files, developer settings or a skills folder, not a whole profile", c.Path)
 		}
 		if root == "Desktop" && desktop || root == "Documents" && documents || s.inDropbox(c.Path) {
 			return refusef("~/%s is in a synced folder; not copying it", c.Path)
@@ -142,6 +248,9 @@ func stageSelected(home, state, data, install, dest string, out io.Writer) error
 			}
 			if strings.ContainsAny(rel, "\t\r\n") {
 				return refusef("cannot journal a selected path with tabs or line breaks: %q", rel)
+			}
+			if move && !selectable(rel, entry.IsDir()) {
+				return refusef("unexpected file or folder at ~/%s", rel)
 			}
 			if entry.IsDir() {
 				for _, dir := range excluded {
