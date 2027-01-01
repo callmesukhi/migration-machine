@@ -164,6 +164,7 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 	}
 
 	printApps(w, m, ro)
+	printAppData(w, m, ro)
 
 	printSelections := func(title string, paths []string) {
 		if len(paths) == 0 {
@@ -288,6 +289,42 @@ func sizeOrBlank(e reportEntry) string {
 		return ""
 	}
 	return humanBytes(e.bytes)
+}
+
+func printAppData(w io.Writer, m *Map, ro reportOptions) {
+	if len(m.AppData) == 0 {
+		return
+	}
+	section(w, "Local app data (whole folder sizes, not transfer sizes)")
+	info(w, "Quit the app before copying. Only the listed asset folders can be selected here.")
+	shown := 0
+	for _, row := range m.AppData {
+		if !ro.all && (len(row.Folders) == 0 || shown >= ro.top) {
+			continue
+		}
+		shown++
+		name := row.App
+		if name == "" {
+			name = "Unmatched"
+		} else if row.Match == "name" {
+			name += " (name match)"
+		}
+		note := ""
+		if row.Incomplete {
+			note = " (partial)"
+		}
+		info(w, "%s: %s in %d file(s)%s, %s", name, humanBytes(row.Bytes), row.Files, note, shellTilde(row.Path))
+		for _, folder := range row.Folders {
+			if choice := choiceAbove(folder, m.Choices); choice != "" {
+				info(w, "  %s: %s", choice, shellTilde(folder))
+			} else {
+				info(w, "  %s --move %s", ro.command, shellTilde(folder))
+			}
+		}
+	}
+	if shown < len(m.AppData) {
+		info(w, "%s --all shows all %d app data locations.", ro.command, len(m.AppData))
+	}
 }
 
 func printApps(w io.Writer, m *Map, ro reportOptions) {

@@ -87,6 +87,7 @@ Both Macs on the same Wi-Fi (or joined by a Thunderbolt or USB-C cable):
 ```bash
 # OLD Mac: see everything this Mac has, and decide what moves
 ./migrate scan
+# Use ./migrate scan --all to see local app storage and selectable templates, presets and themes.
 # Optional: ./migrate scan --move ~/Clients --skip ~/Clients/archive
 # Review just your selected files and sizes: ./migrate scan --preview
 # Saved file choices apply to the next capture or send. Reset with ./migrate scan --reset all.
