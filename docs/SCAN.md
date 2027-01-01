@@ -66,7 +66,8 @@ Start `migrate receive` on the new Mac, then on the old Mac:
 The usual backup and selected files travel together. The selected files go
 only in the encrypted bundle, even when a regular collector would copy them
 in plaintext. Restore adds them during the secrets step and keeps existing
-files at those paths. Unselected files retain the usual restore behavior.
+files at those paths, even with `--replace-existing`. Regular file copies also
+keep existing files by default.
 `--skip` excludes matching paths from file copies, including encrypted ones.
 Generated inventories such as installed packages are not file copies.
 Git history can contain skipped files, so skip the entire repository or reset

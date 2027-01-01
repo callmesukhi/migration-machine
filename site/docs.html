@@ -102,10 +102,10 @@ migrate wizard</pre></div>
     <p>Used <code>receive</code>? It already checked the folder and showed the plan: skip to <b>Restore</b> below. Otherwise, check the folder is complete and is the capture you noted. <code>verify</code> refuses one that is still syncing, has files missing or changed, or has a different fingerprint:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration verify --fingerprint 3fa9c2d1e07b44aa">copy</button></div>
 <pre>./migrate --data ~/Sync/migration verify --fingerprint 3fa9c2d1e07b44aa</pre></div>
-    <p>Then look before you leap. <code>--plan</code> lists every file it would add (<code>NEW</code>) or change (<code>CHG</code>) and every preference domain it would import, and changes nothing. Add <code>--diff</code> for text changes (anything that looks like a credential is hidden):</p>
+    <p>Preview first. <code>--plan</code> shows files to add (<code>NEW</code>), local versions to keep (<code>KEEP</code>) and preferences to import. The encrypted bundle stays closed. Add <code>--diff</code> to compare text files (anything that looks like a credential is hidden):</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration restore --plan --diff">copy</button></div>
 <pre>./migrate --data ~/Sync/migration restore --plan --diff</pre></div>
-    <p>Restore. Whatever it replaces is copied to <code>~/.migration-machine-state/restores/</code> on this Mac first (kept apart from the install folder, so updating the tool never deletes it), and the run can be undone:</p>
+    <p>Restore adds missing files and keeps existing ones, even with <code>--yes</code>. App and macOS preferences merge separately. To preview deliberate replacements (<code>CHG</code>), use <code>migrate restore --only dotfiles --replace-existing --plan</code>. Remove <code>--plan</code> to apply:</p>
     <div class="cb"><div class="hd"><span>bash</span><button class="copy" data-copy="./migrate --data ~/Sync/migration restore">copy</button></div>
 <pre>./migrate --data ~/Sync/migration restore</pre></div>
     <p>The last phase clones your repositories, so the new Mac needs the network and access to your remotes. It runs after the secrets phase, which restores your SSH keys; for HTTPS remotes, sign in first (<code>gh auth login</code>). Each repository is checked against the old Mac's state, and one that is already there is left alone. If that copy has the old Mac's work but not its hooks, settings or the Git LFS contents only the old Mac had (you cloned it by hand, say), restore says so; move it aside and run restore again to get them.</p>
@@ -169,7 +169,7 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
       <tr><td><code>migrate provision -m M --no-admin</code></td><td>Skip the steps that need your password; run everything else.</td></tr>
       <tr><td><code>migrate provision -m FILE --trust</code></td><td>Use a manifest from outside the install or data folder. Read it first.</td></tr>
       <tr><td><code>migrate restore --plan [--diff]</code></td><td>Show every file it would add or change. Changes nothing.</td></tr>
-      <tr><td><code>migrate restore [--yes]</code></td><td>Restore captured config (no provisioning). Backs up whatever it replaces.</td></tr>
+      <tr><td><code>migrate restore [--yes]</code></td><td>Add missing files and keep local versions. Preference imports merge settings.</td></tr>
       <tr><td><code>migrate restore --only PHASE</code></td><td>One phase: brew, dotfiles, config, editors, apps, macos, browser, fonts, extras, toolchains, secrets, repos.</td></tr>
       <tr><td><code>migrate doctor [--online]</code></td><td>Compare this Mac with the capture: pass, warn or fail per area (NEW Mac).</td></tr>
       <tr><td><code>migrate finish [--list|--reset] [--offline]</code></td><td>Walk through the app permissions and sign-ins only you can do, check each one, and save a final report (NEW Mac). <code>--offline</code> does not ask GitHub whether a saved sign-in still works.</td></tr>

@@ -5,8 +5,8 @@
 # RUN THIS ON YOUR NEW MAC, after the data folder has fully arrived.
 #
 # Safety model:
-#   - Look before you leap: `--plan` lists every file it would add (NEW) or
-#     change (CHG) and every preference domain it would import. It changes nothing.
+#   - `--plan` lists files to add (NEW), keep (KEEP) or explicitly replace (CHG)
+#     and preference domains to import. Existing files stay by default.
 #   - Non-destructive: a file it would overwrite is first copied to a backup
 #     kept on THIS Mac (~/.migration-machine-state/restores/<run>/backup), never in the
 #     data folder (which may sync to the cloud). The first backup of a file wins,
@@ -24,6 +24,7 @@
 #   migrate restore --plan --diff # also show text diffs (files with credentials excluded)
 #   migrate restore               # interactive, confirm each phase
 #   migrate restore --yes         # run all phases without prompting
+#   migrate restore --replace-existing --only dotfiles  # explicitly replace conflicting files
 #   migrate restore --only PHASE  # one phase:
 #       brew dotfiles config editors apps macos browser fonts extras toolchains secrets repos
 #   migrate restore --fingerprint ID   # refuse unless the folder is the capture you noted
@@ -43,6 +44,7 @@ ALL_PHASES="brew dotfiles config editors apps macos browser fonts extras toolcha
 PLAN=0
 DIFF=0
 ASSUME_YES=0
+FILE_POLICY=add
 ONLY=""
 SKIP_VERIFY=0
 FINGERPRINT=""
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
     --plan|--dry-run) PLAN=1 ;;
     --diff)           DIFF=1 ;;
     --yes|-y)         ASSUME_YES=1 ;;
+    --replace-existing) FILE_POLICY=replace ;;
     --skip-verify)    SKIP_VERIFY=1 ;;
     --fingerprint)    shift; FINGERPRINT="${1:-}" ;;
     --only)
@@ -95,7 +98,7 @@ install_traps
 N_NEW=0
 N_CHG=0
 N_SAME=0
-N_APP_KEPT=0
+N_KEPT=0
 N_DEF=0
 N_SKIP=0   # files place_file left alone (a folder in the way, an unsafe name)
 KEEP_DIR_MODES=0   # 1 in the secrets phase: new folders keep the bundle's privacy
@@ -172,7 +175,7 @@ same_content() {
   fi
   # A script that lost its executable bit is not "already restored", even when its
   # bytes match, and neither is a key or credential that other users can read here
-  # but could not on the old Mac. Both go through the journaled replace.
+  # but could not on the old Mac. Both must appear in the plan.
   [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2" && same_exec "$1" "$2" && no_wider_access "$1" "$2"
 }
 
@@ -202,6 +205,13 @@ dir_deny() {
 # A folder restore creates copies its counterpart's limits, so it keeps them out too.
 placed_mode() {
   local m s d x deny=0 have=0
+  # Set permissions on the staged copy, never on unrelated destination files.
+  case "${2:-}" in
+    "$HOME"/.ssh/*.pub) printf '644'; return ;;
+    "$HOME"/.ssh/known_hosts*) ;;
+    "$HOME"/.ssh/*|"$HOME"/.gnupg/*|"$HOME"/.netrc|"$HOME"/.git-credentials|"$HOME"/.npmrc|"$HOME"/.pypirc|"$HOME"/.aws/credentials)
+      printf '600'; return ;;
+  esac
   m="$(mode_of "$1")"
   if [ "$KEEP_DIR_MODES" = "1" ] && [ -n "$m" ] && [ -n "$BUNDLE_ROOT" ] && [ -n "${2:-}" ]; then
     s="$(dirname "$1")"; d="$(dirname "$2")"
@@ -219,7 +229,7 @@ placed_mode() {
 # plan_detail SRC DEST -> "+N -M lines" for text files (never prints content).
 plan_detail() {
   local src="$1" dest="$2" adds dels
-  [ -f "$src" ] && [ -f "$dest" ] || return 0
+  [ ! -L "$src" ] && [ ! -L "$dest" ] && [ -f "$src" ] && [ -f "$dest" ] || return 0
   if cmp -s "$src" "$dest"; then printf '(permissions only)'; return 0; fi
   grep -qI . "$src" 2>/dev/null || { printf '(binary)'; return 0; }
   adds="$(diff "$dest" "$src" 2>/dev/null | grep -c '^>')"
@@ -243,6 +253,7 @@ mkdir_like() {
   if [ -e "$d" ] || [ -L "$d" ]; then return 0; fi
   mkdir_like "$(dirname "$s")" "$(dirname "$d")" || return 1
   mkdir -m 700 "$d" || return 1
+  case "$d/" in "$HOME"/.aws/|"$HOME"/.gnupg/*) return 0 ;; esac
   um="$(umask)"
   if [ -d "$s" ] && m="$(mode_of "$s")" && [ -n "$m" ]; then
     chmod "$(printf '%o' $(( 8#700 | (8#$m & 8#077 & ~8#$um) )))" "$d"
@@ -259,7 +270,7 @@ keep_private() {
   [ -z "$m" ] || [ "$m" = "$(mode_of "$2")" ] || chmod "$m" "$2" 2>>"$LOG"
 }
 
-add_app_file() {
+add_file() {
   local src="$1" dest="$2" tmp
   # Both system calls fail if the destination appeared after the initial check.
   if [ -L "$src" ]; then
@@ -275,14 +286,14 @@ add_app_file() {
 }
 
 place_file() {
-  local src="$1" dest="$2" kind b tmp sha rel mode policy="${3:-replace}"
+  local src="$1" dest="$2" kind b tmp sha rel mode policy="${3:-$FILE_POLICY}"
   case "$dest" in *"$TAB"*|*"$NL"*) warn "skipping a path that contains a tab or newline: $dest"; N_SKIP=$((N_SKIP + 1)); return 0 ;; esac
   # Apply this by destination: extras and the encrypted bundle can carry these too.
   case "$dest/" in
     "$HOME"/.hammerspoon/*|"$HOME"/Library/Application\ Support/Alfred/*|"$HOME"/Library/Application\ Support/espanso/*)
       policy=add ;;
   esac
-  if [ "$policy" = add ] && link_above "$HOME" "$dest" >/dev/null; then
+  if link_above "$HOME" "$dest" >/dev/null; then
     warn "not writing through a linked folder: $(tilde "$dest")"
     N_SKIP=$((N_SKIP + 1)); return 0
   fi
@@ -298,16 +309,21 @@ place_file() {
 
   if [ "$kind" = "SAME" ]; then N_SAME=$((N_SAME + 1)); return 0; fi
   if [ "$policy" = add ] && [ "$kind" = CHG ]; then
-    N_APP_KEPT=$((N_APP_KEPT + 1))
-    if [ "$PLAN" = 1 ]; then plan_line KEEP "$(tilde "$dest")" "(existing file)"
-    else log "  KEEP  $(tilde "$dest") (existing file)"; fi
-    return 0
+    kind=KEEP
+    N_KEPT=$((N_KEPT + 1))
+    if [ "$PLAN" != 1 ]; then
+      log "  KEEP  $(tilde "$dest") (existing file)"
+      return 0
+    fi
   fi
 
   if [ "$PLAN" = "1" ]; then
-    plan_line "$kind" "$(tilde "$dest")" "$([ "$kind" = CHG ] && plan_detail "$src" "$dest")"
-    if [ "$kind" = "NEW" ]; then N_NEW=$((N_NEW + 1)); else N_CHG=$((N_CHG + 1)); fi
-    if [ "$DIFF" = "1" ] && [ "$kind" = "CHG" ] && [ -f "$src" ] && [ -f "$dest" ] \
+    plan_line "$kind" "$(tilde "$dest")" "$([ "$kind" != NEW ] && plan_detail "$src" "$dest")"
+    case "$kind" in
+      NEW) N_NEW=$((N_NEW + 1)) ;;
+      CHG) N_CHG=$((N_CHG + 1)) ;;
+    esac
+    if [ "$DIFF" = "1" ] && [ "$kind" != NEW ] && [ ! -L "$src" ] && [ ! -L "$dest" ] && [ -f "$src" ] && [ -f "$dest" ] \
        && grep -qI . "$src" 2>/dev/null; then
       if file_has_secret "$src" || file_has_secret "$dest" || plist_has_secret "$src" || plist_has_secret "$dest"; then
         printf '       (diff hidden: one side looks like it holds a credential)\n'
@@ -335,8 +351,8 @@ place_file() {
     return 1
   fi
   tmp="$dest.migrate-tmp.$$"
-  if { [ "$policy" = add ] && add_app_file "$src" "$dest" 2>>"$LOG"; } ||
-     { [ "$policy" = replace ] && cp -pP "$src" "$tmp" 2>>"$LOG" && keep_private "$src" "$tmp" "$dest" && swap_in "$tmp" "$dest" 2>>"$LOG"; }; then
+  if { [ "$kind" = NEW ] && add_file "$src" "$dest" 2>>"$LOG"; } ||
+     { [ "$kind" = CHG ] && cp -pP "$src" "$tmp" 2>>"$LOG" && keep_private "$src" "$tmp" "$dest" && swap_in "$tmp" "$dest" 2>>"$LOG"; }; then
     sha="$(sha256_of "$dest")"
     # The mode it ends with is recorded too, so undo can tell a later chmod from no change.
     if [ -L "$dest" ]; then mode=""; else mode="$(mode_of "$dest")"; fi
@@ -361,7 +377,7 @@ place_file() {
     fi
     log "  $kind  $(tilde "$dest")"
   else
-    [ "$policy" = add ] || rm -f "$tmp"
+    [ "$kind" = NEW ] || rm -f "$tmp"
     fail "could not write $(tilde "$dest")"
     return 1
   fi
@@ -386,7 +402,7 @@ place() {
 
 ensure_private_dir() {
   [ "$PLAN" = "1" ] && return 0
-  mkdir -p "$1" && chmod 700 "$1" 2>/dev/null
+  [ -e "$1" ] || [ -L "$1" ] || mkdir -m 700 "$1" || fail "could not create $(tilde "$1")"
 }
 
 # ----------------------------------------------------------------------------
@@ -864,45 +880,8 @@ phase_toolchains() {
 }
 
 # ----------------------------------------------------------------------------
-# PHASE: secrets (open the encrypted bundle privately, restore, fix permissions)
+# PHASE: secrets (open the encrypted bundle privately and restore missing files)
 # ----------------------------------------------------------------------------
-# journal_final_modes -> a MOD row for every file of this run whose mode changed after it
-# was journaled (fix_secret_permissions), so undo does not take it for your own chmod.
-journal_final_modes() {
-  [ -n "$JOURNAL" ] && [ -f "$JOURNAL" ] || return 0
-  local dest m now
-  while IFS="$TAB" read -r dest m; do
-    [ -n "$dest" ] && [ "$m" != "-" ] && [ -f "$dest" ] && [ ! -L "$dest" ] || continue
-    now="$(mode_of "$dest")"
-    [ -z "$now" ] || [ "$now" = "$m" ] && continue
-    if ! journal_add "MOD$TAB$now$TAB$dest"; then
-      warn "could not record the new permissions of $(tilde "$dest") in the undo journal; undo will keep that file unless you use --force"
-      return 1
-    fi
-  done < <(awk -F'\t' '
-    ($1 == "NEW" || $1 == "CHG") { if (!($3 in m)) o[++n] = $3; m[$3] = ($5 == "" ? "-" : $5) }
-    $1 == "MOD" { m[$3] = $2 }
-    END { for (i = 1; i <= n; i++) printf "%s\t%s\n", o[i], m[o[i]] }' "$JOURNAL")
-}
-
-fix_secret_permissions() {
-  if [ -d "$HOME/.ssh" ]; then
-    chmod 700 "$HOME/.ssh"
-    find "$HOME/.ssh" -type f ! -name '*.pub' ! -name 'known_hosts*' -exec chmod 600 {} \; 2>/dev/null
-    find "$HOME/.ssh" -type f -name '*.pub' -exec chmod 644 {} \; 2>/dev/null
-  fi
-  if [ -d "$HOME/.gnupg" ]; then
-    chmod 700 "$HOME/.gnupg"
-    find "$HOME/.gnupg" -type d -exec chmod 700 {} \; 2>/dev/null
-    find "$HOME/.gnupg" -type f -exec chmod 600 {} \; 2>/dev/null
-  fi
-  local f
-  for f in .netrc .git-credentials .npmrc .pypirc; do
-    [ -f "$HOME/$f" ] && chmod 600 "$HOME/$f"
-  done
-  [ -d "$HOME/.aws" ] && chmod 700 "$HOME/.aws" && [ -f "$HOME/.aws/credentials" ] && chmod 600 "$HOME/.aws/credentials"
-  return 0
-}
 
 # Preference exports that capture withheld because they hold a credential travel in
 # the bundle under .migration-machine/withheld/manifest/. They are imported through
@@ -1025,6 +1004,7 @@ phase_secrets() {
     if [ -f "$MANIFEST/selected-files" ]; then return 0; fi
   fi
   log "  Bundle opened. Restoring secret material into your home folder..."
+  local kept_before="$N_KEPT"
   ensure_private_dir "$HOME/.ssh"
   KEEP_DIR_MODES=1; BUNDLE_ROOT="$mnt"
   for item in "$mnt"/.[!.]* "$mnt"/*; do
@@ -1041,11 +1021,11 @@ phase_secrets() {
 
   # The repos phase reads the same bundle; it is closed once that is done.
   should_run repos && [ -s "$MANIFEST/repos.tsv" ] || close_bundle
-  log "  Fixing permissions..."
-  fix_secret_permissions
-  journal_final_modes
   if [ "$N_SKIP" -gt "$skips_before" ]; then
     fail "$((N_SKIP - skips_before)) secret item(s) were skipped (see the warnings above), so the secrets step is NOT marked as done. Fix the cause and run: migrate restore --only secrets"
+  elif [ "$N_ERROR" -eq "$errs_before" ] && [ "$N_KEPT" -gt "$kept_before" ]; then
+    rm -f "$(receipt_dir)/secrets" || fail "could not clear the previous secrets receipt"
+    warn "Kept existing files from the secrets step. Review the KEEP lines; the bundle is not marked fully restored."
   elif [ "$N_ERROR" -eq "$errs_before" ]; then
     receipt_write secrets "$(sha256_of "$dmg") restored from $dmg"
     if [ -n "$JOURNAL" ] && ! journal_add "REC${TAB}secrets"; then
@@ -1249,8 +1229,10 @@ main() {
   fi
   if [ "$PLAN" = "1" ]; then
     log "*** PLAN ONLY: nothing will be changed ***"
+  elif [ "$FILE_POLICY" = replace ]; then
+    log "Replacement requested. Files are backed up on this Mac before replacement."
   else
-    log "Anything overwritten is backed up on this Mac, and the run can be undone with: migrate undo"
+    log "Keeping existing files. Preference imports merge settings separately."
   fi
 
   if [ -f "$MANIFEST/selected-files" ]; then
@@ -1267,7 +1249,7 @@ main() {
   close_bundle
 
   section "Summary"
-  [ "$N_APP_KEPT" -eq 0 ] || log "Keeping $N_APP_KEPT existing file(s) on this Mac."
+  [ "$N_KEPT" -eq 0 ] || log "Keeping $N_KEPT existing file(s) on this Mac."
   if [ "$PLAN" = "1" ]; then
     log "Plan: $N_NEW new file(s), $N_CHG changed, $N_SAME already identical, $N_DEF preference domain(s) to import."
     [ $((N_REPO_NEW + N_REPO_SAME + N_REPO_KEPT)) -gt 0 ] && log "Repositories: $N_REPO_NEW to restore, $N_REPO_SAME already restored, $N_REPO_KEPT left alone."
@@ -1277,7 +1259,7 @@ main() {
     [ "$N_SKIP" -gt 0 ] && log "Skipped: $N_SKIP file(s) could not be placed (see the warnings above)."
     [ $((N_REPO_NEW + N_REPO_SAME + N_REPO_KEPT)) -gt 0 ] && log "Repositories: $N_REPO_NEW restored, $N_REPO_SAME already restored, $N_REPO_KEPT left alone."
     if [ -n "$RUN_DIR" ]; then
-      log "Overwritten originals and the undo journal: $RUN_DIR"
+      log "Backups and undo journal: $RUN_DIR"
       log "Undo this run with: migrate undo"
     fi
     log "Result: $(result_word)  ($N_WARN warning(s), $N_ERROR error(s))"

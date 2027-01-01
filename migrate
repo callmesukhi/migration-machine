@@ -19,7 +19,7 @@
 #   send         Capture, verify, and send the data folder to the new Mac.  (OLD Mac)
 #   verify       Check the data directory is complete and untampered.
 #   provision    Provision a fresh Mac from a manifest + data.              (NEW Mac)
-#   restore      Restore captured config, keys and repositories.
+#   restore      Add missing files, keep existing ones and merge preferences.
 #                Start with: restore --plan                                 (NEW Mac)
 #   doctor       Check the new Mac against what was captured: pass/warn/fail. (NEW Mac)
 #   finish       The steps only you can do (app permissions, sign-ins), one
