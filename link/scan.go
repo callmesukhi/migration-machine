@@ -121,10 +121,11 @@ type Tally struct {
 
 // Choice is one line of the choices file: the user's decision for a path.
 type Choice struct {
-	Path    string `json:"path"`
-	Choice  string `json:"choice"`
-	Missing bool   `json:"missing,omitempty"`
-	Ignored bool   `json:"ignored,omitempty"` // at or inside one of migration-machine's own folders
+	Path      string `json:"path"`
+	Choice    string `json:"choice"`
+	Missing   bool   `json:"missing,omitempty"`
+	Ignored   bool   `json:"ignored,omitempty"` // at or inside one of migration-machine's own folders
+	automatic bool
 }
 
 // Problem is a place the scan could not look into.

@@ -102,9 +102,9 @@ func selectableUnder(rel string, dir, local bool) bool {
 		return false
 	}
 	if local {
-		return dir || strings.Contains(rel, "/")
+		return true
 	}
-	if developerFiles[rel] {
+	if developerFiles[rel] || portableConfig(rel) {
 		return !dir
 	}
 	if browser, _ := bookmark(rel); browser != "" {
@@ -192,7 +192,7 @@ func listSelected(args []string, out io.Writer) error {
 		rel, err := filepath.Rel(args[0], name)
 		root, _, _ := strings.Cut(rel, "/")
 		if _, ok := local[root]; !ok {
-			local[root] = localFolder(root)
+			local[root] = localFolder(root) || codeRoot(root)
 		}
 		if err != nil || !entry.Type().IsRegular() || !selectableUnder(rel, false, local[root]) {
 			return refusef("unexpected path in the selected files: %q", rel)
@@ -228,10 +228,13 @@ func cmdSelected(args []string, out, errw io.Writer) int {
 	combined := flags.Bool("combined", false, "")
 	noEncryption := flags.Bool("no-encryption", false, "")
 	preview := flags.Bool("preview", false, "")
+	whole := flags.Bool("whole-home", false, "")
 	err := parseFlags(flags, args)
 	if err == nil {
 		if *preview && (*combined || *dest != "") {
 			err = refusef("preview requires no staging destination")
+		} else if *whole {
+			err = stageHome(*home, *state, *data, *install, *dest, *preview, *noEncryption, out)
 		} else if *combined {
 			err = stageCombined(*home, *state, *data, *install, *dest, *noEncryption, out)
 		} else if !*preview && *dest == "" {
@@ -270,6 +273,10 @@ func stageCombined(home, state, data, install, dest string, noEncryption bool, o
 	if current, err := os.Lstat(file); err != nil || !os.SameFile(fi, current) {
 		return refusef("scan choices changed while loading; run capture again")
 	}
+	return stagePlan(home, state, data, install, dest, choices, noEncryption, out)
+}
+
+func stagePlan(home, state, data, install, dest string, choices []Choice, noEncryption bool, out io.Writer) error {
 	move := false
 	var exclusions strings.Builder
 	for _, c := range choices {
@@ -277,7 +284,14 @@ func stageCombined(home, state, data, install, dest string, noEncryption bool, o
 			return refusef("invalid scan choice: %q", c.Path)
 		}
 		move = move || c.Choice == choiceMove
+		if c.automatic && !strings.Contains(c.Path, "/") && codeRoot(c.Path) {
+			// Git repositories under code roots still use the repository collector.
+			continue
+		}
 		fmt.Fprintln(&exclusions, c.Path)
+	}
+	if dest == "" {
+		return stageChoices(home, state, data, install, dest, choices, out)
 	}
 	if move {
 		if noEncryption {
@@ -311,7 +325,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 			continue
 		}
 		root, _, _ := strings.Cut(c.Path, "/")
-		if !selectable(c.Path, true) && !selectable(c.Path, false) {
+		if !(c.automatic && codeRoot(root)) && !selectable(c.Path, true) && !selectable(c.Path, false) {
 			return refusef("unsupported selection ~/%s; choose a folder listed by migrate scan --all, not a whole profile", c.Path)
 		}
 		if strings.EqualFold(root, "Desktop") && desktop || strings.EqualFold(root, "Documents") && documents || s.inDropbox(c.Path) {
@@ -371,7 +385,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 	}
 	for _, dir := range dirs {
 		info, err := os.Stat(dir)
-		if preview && dir == data && os.IsNotExist(err) {
+		if (dir == state || preview && dir == data) && os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
@@ -386,8 +400,14 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 	}
 	count := 0
 	var size int64
+	parts := newPartIndex(partRules)
+	index := choiceIndex{}
+	for _, c := range choices {
+		index[c.Path] = c
+	}
 	for _, root := range slices.Sorted(maps.Keys(roots)) {
-		local := localFolder(root)
+		code := codeRoot(root)
+		local := localFolder(root) || code
 		err := filepath.WalkDir(s.abs(root), func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -396,7 +416,8 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 			if err != nil {
 				return err
 			}
-			move := choiceAbove(rel, choices) == choiceMove
+			choice := index.closest(rel)
+			move := choice.Choice == choiceMove
 			delete(unseenSkips, rel)
 			if !move && !parents[rel] {
 				if entry.IsDir() {
@@ -425,7 +446,47 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 			if strings.ContainsAny(rel, "\t\r\n") {
 				return refusef("cannot journal a selected path with tabs or line breaks: %q", rel)
 			}
+			if move && choice.automatic {
+				reason := ""
+				if code && entry.IsDir() {
+					if _, err := os.Lstat(filepath.Join(name, ".git")); err == nil {
+						reason = "handled separately by repository capture; check migrate audit"
+					} else if !os.IsNotExist(err) {
+						return err
+					}
+				}
+				if r := parts.find(rel, entry.Name(), !entry.IsDir(), s.exists); r != nil && r.Label != Move {
+					reason = r.Why
+				}
+				if entry.IsDir() && strings.HasSuffix(strings.ToLower(entry.Name()), ".app") {
+					reason = "install the app separately"
+				}
+				if reason != "" {
+					delete(pending, rel)
+					for skip := range unseenSkips {
+						if strings.HasPrefix(skip, rel+"/") && !parents[rel] {
+							delete(unseenSkips, skip)
+						}
+					}
+					fmt.Fprintf(out, "  SKIP %s: %s\n", shellTilde(rel), reason)
+					if parents[rel] {
+						index[rel] = Choice{Path: rel, Choice: choiceSkip}
+						return nil
+					}
+					if entry.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+			}
 			if move && !selectableUnder(rel, entry.IsDir(), local) {
+				if choice.automatic && appAssetRoot(rel) != "" {
+					fmt.Fprintf(out, "  SKIP %s: not a portable app asset\n", shellTilde(rel))
+					if entry.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				}
 				return refusef("unsupported file or folder at ~/%s; exclude it with migrate scan --skip %s", rel, shellTilde(rel))
 			}
 			if entry.IsDir() {
@@ -474,6 +535,21 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 		return refusef("could not confirm the skip for ~/%s; check its spelling or reset the choice", rel)
 	}
 	if count == 0 {
+		onlyAuto := true
+		for _, c := range choices {
+			if c.Choice == choiceMove && !c.automatic {
+				onlyAuto = false
+			}
+		}
+		if onlyAuto {
+			if !preview {
+				if err := os.Remove(dest); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintln(out, "No additional home files to include.")
+			return nil
+		}
 		return refusef("no regular files selected; nothing was published")
 	}
 	if preview {

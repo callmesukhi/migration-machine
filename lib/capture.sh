@@ -23,6 +23,7 @@
 #
 # Usage:
 #   migrate capture                       # usual backup plus saved scan choices
+#   migrate capture --home                # also include supported local home files
 #   migrate --data NEW_DIR capture --selected  # encrypt chosen files, developer settings and skills
 #   CAPTURE_SECRETS=0 migrate capture     # skip the encrypted secrets bundle (and your repositories' work)
 #   CAPTURE_SCAN=0 migrate capture        # skip the credential scan (not advised)
@@ -60,8 +61,10 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${MIGRATION_DATA:=$HOME/migration-data}"
 BASE="$MIGRATION_DATA"
 SELECTED=0
+WHOLE=0
 case "${1:-}" in
   --selected) SELECTED=1; shift ;;
+  --home) WHOLE=1; shift ;;
   --help|-h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
 esac
 if [ "$#" -ne 0 ]; then echo "Unknown capture argument: $1" >&2; exit 2; fi
@@ -1316,16 +1319,20 @@ main() {
     fail "cannot safely read scan choices at $choices; nothing was published"
     exit "$EXIT_FAIL"
   fi
-  if [ -f "$choices" ]; then
+  if [ -f "$choices" ] || [ "$WHOLE" = 1 ]; then
     # shellcheck source=helper.sh
     . "$LIB_DIR/helper.sh"
     find_link || exit "$EXIT_FAIL"
     [ "$CAPTURE_SECRETS" = 1 ] || extra+=(--no-encryption)
+    [ "$WHOLE" = 0 ] || extra+=(--whole-home)
     "$LINK_BIN" stage-selected --combined "${extra[@]}" --home "$HOME" --state "$(state_dir)" \
       --data "$BASE" --install "$MIGRATE_ROOT" --dest "$STAGE/selected" || exit $?
     [ -f "$STAGE/selected.exclude" ] || { fail "could not load scan choices"; exit "$EXIT_FAIL"; }
+    if [ -f "$STAGE/selected.incomplete" ]; then
+      warn "The home scan was incomplete. Run migrate scan to check unreadable locations before retiring this Mac."
+    fi
     while IFS= read -r p; do CHOICE_PATHS+=("$HOME/$p"); done < "$STAGE/selected.exclude" || exit "$EXIT_FAIL"
-    log "Applying ${#CHOICE_PATHS[@]} saved scan choice(s) to this capture."
+    log "Applying ${#CHOICE_PATHS[@]} scan choice(s) to this capture."
   fi
 
   [ "$CAPTURE_DEV" = "1" ]     && capture_dev

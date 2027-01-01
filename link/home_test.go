@@ -1,0 +1,60 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestHomePlan(t *testing.T) {
+	home, state, install := t.TempDir(), t.TempDir(), t.TempDir()
+	data := filepath.Join(home, "Delivery")
+	for _, p := range []string{
+		"notes.txt", "Clients/new", "Clients/package.json", "Clients/node_modules/module/a",
+		"code/loose", "code/project/.git/HEAD", "code/project/tracked", ".gitconfig",
+		"Clients/node_modules/module/b", "Clients/private", "Clients/archive/keep", "Clients/archive/drop",
+		"Clients/Guest.utm/disk", "Clients/Test.app/Contents/file", "Delivery/old", "Clients/Cloud/remote",
+		".claude/commands/plan.md", ".claude/history.jsonl", ".codex/AGENTS.md",
+		"Library/Keychains/login.keychain-db", "Library/Caches/cache", "Library/Mobile Documents/cloud",
+		appSupport + "Studio/Templates/test", appSupport + "Google/Chrome/Profile 2/Bookmarks",
+		appSupport + "Google/Chrome/Profile 2/Cookies",
+	} {
+		put(t, home, p, 5)
+	}
+	writeAt(t, home, ".dropbox/info.json", []byte(fmt.Sprintf(`{"personal":{"path":%q}}`, filepath.Join(home, "Clients/Cloud"))))
+	writeAt(t, state, "scan/choices.txt", []byte("skip\tClients/private\nskip\tClients/archive\nmove\tClients/archive/keep\nmove\tClients/node_modules/module/a\n"))
+	var preview bytes.Buffer
+	if err := stageHome(home, state, data, install, "", true, false, &preview); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "selected")
+	if err := stageHome(home, state, data, install, dest, false, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var result bytes.Buffer
+	if err := listSelected([]string{dest, "11"}, &result); err != nil {
+		t.Fatalf("%v: %q", err, result.String())
+	}
+	for _, rel := range []string{"notes.txt", "Clients/new", "Clients/package.json", "Clients/archive/keep", "Clients/node_modules/module/a", ".claude/commands/plan.md", ".codex/AGENTS.md", appSupport + "Google/Chrome/Profile 2/Bookmarks", appSupport + "Studio/Templates/test"} {
+		if !strings.Contains(result.String(), rel+"\x00") || !strings.Contains(preview.String(), shellTilde(rel)) {
+			t.Errorf("missing %q from capture or preview", rel)
+		}
+	}
+	if !strings.Contains(result.String(), "code/loose\x00") || !strings.Contains(result.String(), ".gitconfig\x00") ||
+		!strings.Contains(preview.String(), "11 file(s), 55 bytes") {
+		t.Fatal(preview.String())
+	}
+	if _, err := os.Stat(filepath.Join(dest, "Delivery")); !os.IsNotExist(err) {
+		t.Fatal("copied data folder")
+	}
+}
+
+func TestHomeNeedsEncryption(t *testing.T) {
+	if err := stageHome(t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "files"), false, true, io.Discard); err == nil || exitCode(err) != 2 {
+		t.Fatalf("expected refusal, got %v", err)
+	}
+}
