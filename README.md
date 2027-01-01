@@ -91,6 +91,7 @@ Both Macs on the same Wi-Fi (or joined by a Thunderbolt or USB-C cable):
 # Optional: ./migrate scan --move ~/Clients --skip ~/Clients/archive
 # Review just your selected files and sizes: ./migrate scan --preview
 # Saved file choices apply to the next capture or send. Reset with ./migrate scan --reset all.
+# For broader coverage, review ./migrate scan --preview --home and use ./migrate send --home below.
 
 # OLD Mac: find what a capture would miss, and fix it first
 ./migrate audit
@@ -184,17 +185,22 @@ cp manifests/example-homebrew.json manifests/local-mymac.json   # then edit it
 ```
 migrate scan [--all] [--json]                 old Mac: map your home folder and apps (read-only)
 migrate scan --preview                        list explicitly selected files and total bytes without copying
+migrate scan --preview --home                 review automatic additions and exclusions for home mode
+migrate certificate --export NAME             export one public certificate on an unmanaged Mac
 migrate scan --move|--skip|--reset PATH       ...and decide what moves (--reset all forgets every choice)
 migrate [--data DIR] audit [--root DIR]       old Mac: find what a capture would miss (read-only)
 migrate [--data DIR] receive [--no-bonjour]   NEW Mac: wait for the old Mac and receive its data
 migrate [--data DIR] receive --install        ...and install apps and tools while it arrives
 migrate [--data DIR] send [--to HOST:PORT]    OLD Mac: capture, verify, and send to the new Mac
 migrate [--data DIR] capture                  usual backup plus saved scan choices (OLD Mac)
+migrate [--data DIR] capture --home           include supported local home files in the encrypted bundle
+migrate [--data DIR] send --home              capture with home mode, verify and send
 migrate --data NEW_DIR capture --selected     encrypt chosen personal files, developer settings and agent skills
 migrate [--data DIR] verify [--secrets]       check the data folder is complete and untampered
 migrate [--data DIR] verify --fingerprint ID  ...and that it is the capture you noted down
 migrate [--data DIR] restore --plan [--diff]  NEW Mac: show what would change, change nothing
 migrate [--data DIR] restore [--yes]          add missing files and keep local versions
+migrate restore --rewrite-home /Users/oldname adapt home paths in supported new text settings
 migrate restore --only dotfiles --replace-existing  opt in to backed-up replacements in this phase
 migrate [--data DIR] restore --only PHASE     one phase: brew dotfiles config editors apps macos
                                               browser fonts extras toolchains secrets repos
@@ -240,7 +246,7 @@ A manifest is a `config` object plus an ordered list of `steps`, each with a `va
 ## What it does not do
 
 - Turn app permissions back on or sign you in by itself: Apple allows only you to do that. `migrate finish` takes you to each one and checks it. License keys, browser and other app sign-ins and the login Keychain stay manual: see [docs/RUNBOOK.md](docs/RUNBOOK.md).
-- Move your data (Documents, Photos) or databases and Docker volumes. Repositories move, but not their git-ignored build output and caches (`node_modules`, `.venv`, `dist`: rebuild them), the uncommitted changes inside linked worktrees and submodules (or a submodule's unpushed commits), bare repositories, or the Git LFS file contents their remote already has (`git lfs pull` fetches them again; contents only the old Mac has do travel). `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
+- Make a disk image of the whole Mac. [Home mode](docs/SCAN.md#home-mode) adds supported personal files, portable settings, agent files and bookmarks. It is not a live backup of databases, every app profile or Docker volumes. Repositories move, but not their git-ignored build output and caches (`node_modules`, `.venv`, `dist`: rebuild them), the uncommitted changes inside linked worktrees and submodules (or a submodule's unpushed commits), bare repositories, or the Git LFS file contents their remote already has (`git lfs pull` fetches them again; contents only the old Mac has do travel). `migrate audit` lists what lives only on the old Mac so you can move it deliberately.
 - Undo what it installed: `migrate undo` reverses files, preferences and the system files the admin steps changed (`/etc/hosts`, `/etc/pam.d`), but not Homebrew packages, editor extensions, language versions, or the Command Line Tools, Homebrew, MacPorts and swiftDialog themselves.
 
 ## Credit

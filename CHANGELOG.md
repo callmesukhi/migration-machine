@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- `scan --preview --home`, `capture --home` and `send --home` use the scan
+  catalog to add supported local files, app assets, bookmarks by profile and
+  agent instructions to the regular backup. Home mode requires encryption.
+- `restore --rewrite-home /Users/oldname` adjusts paths in newly added text
+  settings. `certificate --export NAME` exports one personal public certificate
+  on an unmanaged Mac. `finish` guides the manual Keychain and identity checks.
 - `migrate scan --all` lists local app storage by bundle ID or name and
   offers individual folders of templates, presets, snippets, themes, palettes
   and brushes for encrypted transfer without replacing existing files.

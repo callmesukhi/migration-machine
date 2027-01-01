@@ -53,6 +53,69 @@ and its report carries the warning to the new Mac. No unsynced file is
 automatically copied out of a cloud folder. Resolve errors, wait for sync,
 then confirm the latest files on the new Mac before erasing the old one.
 
+## Home mode
+
+Use the same updated build on both Macs. **Home mode is opt-in.** It adds
+supported local files to the regular configuration and repository backup.
+It is not a disk clone or live snapshot. Quit browsers and apps on both Macs
+and leave room for a private staging copy and the encrypted bundle.
+
+```bash
+# Old Mac
+./migrate scan --all
+./migrate scan --preview --home
+# Optional: ./migrate scan --skip ~/Downloads
+# Start ./migrate receive on the new Mac, then on the old Mac:
+./migrate send --home
+```
+
+For an external drive, use `./migrate --data /Volumes/Transfer/Mac capture --home`.
+Preview with the same `--data` path. Restore on the new Mac as usual, including
+the encrypted step. `send --skip-capture` does not recalculate choices.
+
+The preview lists the **additional encrypted files**, not the size of the
+regular backup, installed packages or Git history. It uses a fresh scan, not
+an old report. `SKIP` explains exclusions. `REVIEW` identifies locations
+that are not copied wholesale. Check these and `migrate audit` before wiping
+anything. A file added after preview can be included at capture time.
+
+Home mode includes loose files, ordinary local folders, non-repository work
+in known code folders, supported shell and Git settings, editor files, agent
+instructions and skills, app assets and bookmark files. Repositories found
+under code roots go through the Git collector. Automatic selections skip
+recognized cloud folders, links, other disks, apps, rebuildable dependencies,
+known caches and items the catalog leaves for your decision, such as VMs.
+Use `--move` and `--skip` for exceptions. Explicit moves include dependencies
+inside the selected folder. The most specific saved choice wins.
+
+The entire Library, hidden tool profiles, application databases, Mail,
+Messages, live browser sessions and the login keychain are **not** included
+automatically. Only supported locations inside those folders are portable.
+The selected-file path rejects Keychain databases, `.mobileconfig`, `.p12`
+and `.pfx` files. Use the [manual checklist](RUNBOOK.md) for identity data.
+
+## Browser profiles and agents
+
+`scan --all` lists Safari bookmarks, Firefox profile bookmark backups and
+`Default` or numbered profiles for Chrome (including Beta and Canary), Edge,
+Brave, Chromium and Vivaldi. A local file does not prove browser sync is on
+or off. To select a single profile instead of using home mode:
+
+```bash
+./migrate scan --move "$HOME/Library/Application Support/Google/Chrome/Profile 2/Bookmarks"
+./migrate scan --preview
+```
+
+Files return to their original relative paths. No profile is registered or
+merged. Existing files stay intact. For Firefox, use the browser's bookmark
+restore UI to choose a backup if needed. Use browser sync or the browser's
+own export for other data. Sign in again on the new Mac.
+
+Agent choices include Claude commands, agents and `CLAUDE.md`, Copilot
+agents and instructions, Codex prompts and `AGENTS.md`, Gemini commands and
+`GEMINI.md`, Cursor rules, OpenCode agents and commands, and `.agents/AGENTS.md`.
+Review local instructions before enabling an agent on the destination.
+
 ## Review local app data
 
 `./migrate scan --all` lists storage folders under `~/Library/Application Support`
@@ -157,7 +220,7 @@ You can select any of these paths or a file or folder inside a listed directory:
   of VS Code, Cursor and VSCodium. Xcode supports `KeyBindings`, `CodeSnippets`,
   `FontAndColorThemes` and `IDETemplateMacros.plist` under `~/Library/Developer/Xcode/UserData`.
 
-Only explicit `--move` choices are included. Whole agent profiles and the entire
+Without `--home`, only explicit `--move` choices supplement the backup. Whole agent profiles and the entire
 `~/.config` directory are not supported. This mode adds missing files, not
 installed tools or extensions. It never merges the contents of an existing
 settings file. The closest choice wins, including a move inside a skip.
@@ -225,12 +288,12 @@ Only problems in places that would be copied (Move or You decide) count. A prote
 
 ```
 migrate scan [--all] [--json]
-migrate scan --preview
+migrate scan --preview [--home]
 migrate scan --move PATH | --skip PATH | --reset PATH | --reset all
 ```
 
 - `--all` lists every item, not just the biggest in each group.
-- `--preview` runs separately after recording choices. It requires at least one selected file.
+- `--preview` runs separately after recording choices. Add `--home` to include automatic home selections without saving them.
 - `--json` prints the map as JSON on standard output, and nothing else there.
 
 Exit codes:
@@ -256,6 +319,7 @@ Exit codes:
 - `developer_selections`: available developer settings and skill paths relative to home, omitted when none were found. These are suggestions, not saved choices.
 - `local_folders`: selectable top-level folders, omitted when none were found. These are not automatically copied.
 - `app_data`: storage locations with `path`, `bytes`, `files`, optional `incomplete`, matched `app` and `match` (`bundle-id` or `name`) when known, and `selectable` asset folders when present. These sizes already count toward the home total.
+- `bookmarks`: `browser`, `profile`, home-relative `path` and `size` in bytes. Bookmark titles and URLs are not read by scan.
 - `uploads` (when cloud folders are detected): `icloud` and `other_providers` indicate which checks apply. `checked` counts iCloud items with a known status, including `pending` and `failed`. `unknown` counts items with no status. Zero checked items never confirms sync.
 - `problems`: `path` (relative to the home folder, or a full path for an apps folder outside it, like `/Applications`), `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count. An apps folder that cannot be read counts; one that does not exist does not.
 - `seconds`: how long the scan took.
