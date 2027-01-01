@@ -1,8 +1,8 @@
 class MigrationMachine < Formula
   desc "Move your Mac setup to a new machine without Migration Assistant"
   homepage "https://migration-machine.callmesukhi.com"
-  url "https://github.com/callmesukhi/migration-machine/releases/download/v0.6.0/migration-machine-v0.6.0.tar.gz"
-  sha256 "a19c87ee887cffb370ecbb0142c5f41f2fff93ba7e62fd065c08e4cc9048b5d5"
+  url "https://github.com/callmesukhi/migration-machine/releases/download/v0.7.0/migration-machine-v0.7.0.tar.gz"
+  sha256 "c60709be0ce8774f0fb3e6fa26e8e13fadc7170b705cd5bc0b246c6d66d78012"
   license "MIT"
 
   head do
