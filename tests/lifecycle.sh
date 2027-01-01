@@ -2182,6 +2182,16 @@ else
     echo incoming > "$H/Clients/existing"
     echo proposal > "$H/Clients/proposal"
     run "" scan --move "$H/Clients"
+    assets="$H/Library/Application Support/Studio/Templates"
+    mkdir -p "$assets"
+    echo report > "$assets/report"
+    echo original > "$assets/local"
+    echo excluded > "$assets/skip"
+    echo unrelated > "$assets/../other"
+    run "" scan --move "$assets" --skip "$assets/skip"
+    run "" scan --preview
+    check "Y6 preview includes app templates" out_has "Studio/Templates/report"
+    check "Y6 preview excludes unselected app files" out_lacks "Studio/other"
     echo document > "$H/Documents/note"
     echo instructions > "$H/.agents/skills/review/SKILL.md"
     echo plugin > "$H/.config/nvim/plugin.lua"
@@ -2195,7 +2205,9 @@ else
     check "Y6 usual config travels too" exists "$D/payload/dotfiles/.gitconfig"
     check "Y6 skipped repository is not carried" absent "$D/manifest/repos.tsv"
     check "Y6 selected editor files never published in plaintext" absent "$D/payload/config/nvim"
-    check "Y6 combined count excludes ordinary secrets" test "$(cat "$D/manifest/included-files")" = 6
+    check "Y6 combined count excludes ordinary secrets" test "$(cat "$D/manifest/included-files")" = 8
+    assets="$H/Library/Application Support/Studio/Templates"
+    mkdir -p "$assets"; echo destination > "$assets/local"
     mkdir -p "$H/Clients"; echo local > "$H/Clients/existing"
     mkdir -p "$H/.config/nvim"
     echo destination > "$H/.config/nvim/init.lua"
@@ -2211,11 +2223,17 @@ else
     check "Y6 custom folder fills gaps" file_has "$H/Clients/proposal" proposal
     check "Y6 custom folder preserves local files" file_has "$H/Clients/existing" local
     check "Y6 selected skill restored" exists "$H/.agents/skills/review/SKILL.md"
+    check "Y6 adds missing app template" file_has "$assets/report" report
+    check "Y6 keeps local app template" file_has "$assets/local" destination
+    check "Y6 skips excluded app template" absent "$assets/skip"
+    check "Y6 omits unrelated app data" absent "$assets/../other"
     check "Y6 no duplicate selection under metadata" absent "$H/.migration-machine/selected"
     run "" undo --yes
     check "Y6 undo removes added selection" absent "$H/Documents/note"
     check "Y6 undo removes new client files" absent "$H/Clients/proposal"
     check "Y6 undo leaves local client files" file_has "$H/Clients/existing" local
+    check "Y6 undo removes added template" absent "$assets/report"
+    check "Y6 undo preserves existing template" file_has "$assets/local" destination
     check "Y6 undo keeps local settings" file_has "$H/.config/nvim/init.lua" destination
   fi
 

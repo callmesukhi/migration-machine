@@ -41,6 +41,7 @@ type Map struct {
 	Choices       []Choice  `json:"choices"`
 	Developer     []string  `json:"developer_selections,omitempty"`
 	LocalFolders  []string  `json:"local_folders,omitempty"`
+	AppData       []AppData `json:"app_data,omitempty"`
 	Uploads       *Uploads  `json:"uploads,omitempty"`
 	Problems      []Problem `json:"problems"`
 	ProblemsTotal int       `json:"problems_total"`
@@ -79,6 +80,8 @@ type Item struct {
 
 	parts      map[string]*Part
 	localDir   bool
+	appDir     bool
+	assets     []string
 	unreadable bool
 	whole      bool           // matched by a part rule itself (a virtual environment, a Photos library): no rules inside
 	mu         sync.Mutex     // guards the counts and parts while folders are walked in parallel
@@ -296,6 +299,7 @@ func buildMap(o scanOptions) (*Map, error) {
 			s.problem(abs, err, Move)
 		}
 	})
+	m.AppData = appInventory(m.Items, m.Apps)
 	for i := range m.Apps {
 		a := &m.Apps[i]
 		if rel, ok := s.relOf(a.Path); ok {
@@ -767,8 +771,10 @@ func (s *scanner) measure(it *Item) {
 		return
 	}
 	it.localDir = it.Suggested == Move && !isOwn(it.Rule) && localFolder(it.Path)
+	it.appDir = !isOwn(it.Rule) && (strings.HasPrefix(it.Path, appSupport) || strings.HasPrefix(it.Path, appContainers))
 	s.walk(it, abs, it.Path, nil, 0)
 	it.wg.Wait()
+	sort.Strings(it.assets)
 }
 
 func (it *Item) trouble() {
@@ -834,6 +840,11 @@ func (s *scanner) walk(it *Item, abs, rel string, cur *Part, depth int) {
 				it.trouble()
 				s.problemReason(crel, "other-disk", "", labelOf(it, target))
 				continue
+			}
+			if it.appDir && (depth == 0 || depth == 3) && (target == nil || !isOwn(target.Rule)) && appAssetRoot(crel) == crel {
+				it.mu.Lock()
+				it.assets = append(it.assets, crel)
+				it.mu.Unlock()
 			}
 			select {
 			case s.helpers <- struct{}{}:

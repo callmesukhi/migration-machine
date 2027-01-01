@@ -53,6 +53,32 @@ and its report carries the warning to the new Mac. No unsynced file is
 automatically copied out of a cloud folder. Resolve errors, wait for sync,
 then confirm the latest files on the new Mac before erasing the old one.
 
+## Review local app data
+
+`./migrate scan --all` lists storage folders under `~/Library/Application Support`
+and `~/Library/Containers`. The size and file count describe the whole measured
+folder, not just the files you can select. A bundle ID matches an app even
+after a rename. A **name match** is a hint only. **Unmatched** folders can
+belong to apps that are no longer installed. Restore always uses the original
+relative path, never a guessed app name.
+
+For example, if your app stores templates here, quit it on both Macs and run:
+
+```bash
+./migrate scan --move "$HOME/Library/Application Support/Studio/Templates"
+./migrate scan --preview
+```
+
+You can select `Templates`, `Presets`, `Snippets`, `Themes`, `Palettes` and
+`Brushes` directly under an eligible app's support folder or under
+`~/Library/Containers/<bundle-id>/Data/Library/Application Support/`.
+Select individual files or use `--skip` for exceptions. These selections
+travel encrypted. Restore keeps existing files and undo removes additions.
+Preview checks names, not contents. Review the list before sending. If a
+known cache, session directory or database file blocks capture, exclude it
+and preview again. Whole profiles, shared group containers and arbitrary
+databases are not supported by this feature.
+
 ## Capture selected files, developer settings and skills
 
 Regular `migrate capture` and `migrate send` now apply saved file choices.
@@ -113,6 +139,7 @@ Neovim and a local skill called `review`:
 
 You can select any of these paths or a file or folder inside a listed directory:
 
+- The local app asset folders listed above.
 - Personal files under Desktop, Documents, Downloads, Movies, Music, Pictures,
   Public, Sites and ordinary local folders directly under your home, such as
   `~/Clients` or `~/Design work`. Choose a folder or a file inside one.
@@ -228,6 +255,7 @@ Exit codes:
 - `choices`: `path`, `choice`, `missing` when the path is gone, and `ignored` when it is at or inside one of migration-machine's own folders.
 - `developer_selections`: available developer settings and skill paths relative to home, omitted when none were found. These are suggestions, not saved choices.
 - `local_folders`: selectable top-level folders, omitted when none were found. These are not automatically copied.
+- `app_data`: storage locations with `path`, `bytes`, `files`, optional `incomplete`, matched `app` and `match` (`bundle-id` or `name`) when known, and `selectable` asset folders when present. These sizes already count toward the home total.
 - `uploads` (when cloud folders are detected): `icloud` and `other_providers` indicate which checks apply. `checked` counts iCloud items with a known status, including `pending` and `failed`. `unknown` counts items with no status. Zero checked items never confirms sync.
 - `problems`: `path` (relative to the home folder, or a full path for an apps folder outside it, like `/Applications`), `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count. An apps folder that cannot be read counts; one that does not exist does not.
 - `seconds`: how long the scan took.

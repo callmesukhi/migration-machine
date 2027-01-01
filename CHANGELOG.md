@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- `migrate scan --all` lists local app storage by bundle ID or name and
+  offers individual folders of templates, presets, snippets, themes, palettes
+  and brushes for encrypted transfer without replacing existing files.
 - Select local home folders such as `~/Clients` with `migrate scan --move`.
   `migrate scan --preview` lists the selected files and their total size
   before capture. Restore adds missing files and keeps local versions.

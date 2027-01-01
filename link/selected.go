@@ -105,6 +105,22 @@ func selectableUnder(rel string, dir, local bool) bool {
 	if developerDirs[rel] {
 		return dir
 	}
+	if asset := appAssetRoot(rel); asset != "" {
+		if rel == asset {
+			return dir
+		}
+		for _, part := range strings.Split(strings.ToLower(rel[len(asset)+1:]), "/") {
+			switch part {
+			case "cache", "caches", "logs", "sessions", "cookies", "local storage", "session storage", "indexeddb", "login data":
+				return false
+			}
+			switch filepath.Ext(part) {
+			case ".sqlite", ".sqlite3", ".db", ".sqlite-wal", ".sqlite-shm", ".sqlite3-wal", ".sqlite3-shm", ".db-wal", ".db-shm":
+				return false
+			}
+		}
+		return true
+	}
 	for p := filepath.Dir(rel); p != "."; p = filepath.Dir(p) {
 		if developerDirs[p] {
 			return true
@@ -288,7 +304,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 		}
 		root, _, _ := strings.Cut(c.Path, "/")
 		if !selectable(c.Path, true) && !selectable(c.Path, false) {
-			return refusef("unsupported selection ~/%s; choose personal files, developer settings or a skills folder, not a whole profile", c.Path)
+			return refusef("unsupported selection ~/%s; choose a folder listed by migrate scan --all, not a whole profile", c.Path)
 		}
 		if strings.EqualFold(root, "Desktop") && desktop || strings.EqualFold(root, "Documents") && documents || s.inDropbox(c.Path) {
 			return refusef("~/%s is in a synced folder; not copying it", c.Path)
@@ -402,7 +418,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 				return refusef("cannot journal a selected path with tabs or line breaks: %q", rel)
 			}
 			if move && !selectableUnder(rel, entry.IsDir(), local) {
-				return refusef("unexpected file or folder at ~/%s", rel)
+				return refusef("unsupported file or folder at ~/%s; exclude it with migrate scan --skip %s", rel, shellTilde(rel))
 			}
 			if entry.IsDir() {
 				for _, dir := range excluded {
