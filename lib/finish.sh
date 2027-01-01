@@ -137,14 +137,17 @@ signin_row_ok() {
 # load_items -> the items, in the order you do them: app permissions (Full Disk Access
 # first, so finish can check the rest), iCloud, the App Store, then the sign-ins.
 load_items() {
-  local k f1 f2 f3 f4 svc unread=0 mas
+  local k f1 f2 f3 f4 svc unread=0 keychain=0 mas
   if [ -f "$LIST" ]; then
     while IFS="$TAB" read -r k f1 f2 f3 f4; do
       case "$k" in
         ""|\#*) ;;
         perm)   { cl_service_known "$f1" && perm_row_ok "$f2" "$f3" "$f4"; } || N_BAD=$((N_BAD + 1)) ;;
         signin) signin_row_ok "$f1" "$f2" "$f3" || N_BAD=$((N_BAD + 1)) ;;
-        note)   [ "$f1" = permissions-unread ] && unread=1 ;;
+        note)   case "$f1" in
+                  permissions-unread) unread=1 ;;
+                  keychain-review) keychain=1 ;;
+                esac ;;
         *)      N_BAD=$((N_BAD + 1)) ;;
       esac
     done < "$LIST"
@@ -159,6 +162,7 @@ load_items() {
   fi
   [ "$unread" = 1 ] && add_item permreview permreview
   add_item icloud icloud
+  [ "$keychain" = 1 ] && add_item keychain keychain
   mas="$(grep -c '^[[:space:]]*mas[[:space:]]' "$MANIFEST/Brewfile" 2>/dev/null)"
   [ "${mas:-0}" -gt 0 ] && add_item appstore appstore "$mas"
   [ -f "$LIST" ] || return 0
@@ -206,6 +210,7 @@ item_label() {
     perm)       printf '%s for %s' "$(svc_label "${IT_A[$i]}")" "${IT_D[$i]}" ;;
     permreview) printf 'App permissions (the old Mac'"'"'s list could not be read)' ;;
     icloud)     printf 'iCloud: sign in with your Apple Account' ;;
+    keychain)   printf 'Keychain: confirm passwords and certificate identities' ;;
     appstore)   printf 'App Store: sign in (%s app(s) in your Brewfile come from it)' "${IT_A[$i]}" ;;
     gh)         printf 'GitHub CLI: sign in to %s%s' "${IT_A[$i]}" "${IT_B[$i]:+ as ${IT_B[$i]}}" ;;
     aws)        case "${IT_A[$i]}" in
@@ -226,6 +231,7 @@ item_cmd() {
     perm)       CMD=(open "x-apple.systempreferences:com.apple.preference.security?$(svc_anchor "$v")"); ACT=open ;;
     permreview) CMD=(open "x-apple.systempreferences:com.apple.preference.security"); ACT=open ;;
     icloud)     CMD=(open "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings"); ACT=open ;;
+    keychain)   CMD=(open -b com.apple.keychainaccess); ACT=open ;;
     appstore)   CMD=(open -b com.apple.AppStore); ACT=open ;;
     gh)         CMD=(gh auth login --hostname "$v"); ACT=run ;;
     aws)        case "$v" in
@@ -267,6 +273,12 @@ item_explain() {
     icloud)
       say "  Signing in brings back your iCloud Keychain passwords, iCloud Drive, Notes and Photos."
       say "  This opens System Settings > Apple Account." ;;
+    keychain)
+      say "  Check Passwords after iCloud Keychain finishes syncing. For local-only items use Apple Migration Assistant."
+      say "  Open Keychain Access and compare My Certificates with the old Mac."
+      say "  For personal certificates use Keychain Access > File > Export Items on the old Mac and Import Items here."
+      say "  Follow your organisation's policy. Ask IT to reissue managed or hardware-bound identities."
+      say "  Migration Machine does not copy the login keychain or change certificate trust." ;;
     appstore)
       say "  ${IT_A[$i]} app(s) in your Brewfile come from the Mac App Store. They install only once you are signed in."
       say "  This opens the App Store: choose Store > Sign In." ;;

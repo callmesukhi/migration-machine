@@ -25,6 +25,7 @@
 #   migrate restore               # interactive, confirm each phase
 #   migrate restore --yes         # run all phases without prompting
 #   migrate restore --replace-existing --only dotfiles  # explicitly replace conflicting files
+#   migrate restore --rewrite-home /Users/oldname  # adapt paths in new text settings only
 #   migrate restore --only PHASE  # one phase:
 #       brew dotfiles config editors apps macos browser fonts extras toolchains secrets repos
 #   migrate restore --fingerprint ID   # refuse unless the folder is the capture you noted
@@ -45,6 +46,7 @@ PLAN=0
 DIFF=0
 ASSUME_YES=0
 FILE_POLICY=add
+OLD_HOME=""
 ONLY=""
 SKIP_VERIFY=0
 FINGERPRINT=""
@@ -57,6 +59,14 @@ while [ $# -gt 0 ]; do
     --diff)           DIFF=1 ;;
     --yes|-y)         ASSUME_YES=1 ;;
     --replace-existing) FILE_POLICY=replace ;;
+    --rewrite-home)
+      shift
+      OLD_HOME="${1:-}"
+      if ! [[ "$OLD_HOME" =~ ^/Users/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] ||
+         ! [[ "$HOME" =~ ^/[A-Za-z0-9_./-]+$ ]]; then
+        echo "--rewrite-home needs the old /Users/shortname and a plain destination path" >&2
+        exit 2
+      fi ;;
     --skip-verify)    SKIP_VERIFY=1 ;;
     --fingerprint)    shift; FINGERPRINT="${1:-}" ;;
     --only)
@@ -270,6 +280,47 @@ keep_private() {
   [ -z "$m" ] || [ "$m" = "$(mode_of "$2")" ] || chmod "$m" "$2" 2>>"$LOG"
 }
 
+# Never edit the capture. Rewrite only complete home prefixes in new, known
+# text settings. The journal hashes the final bytes, not the source.
+rewrite_config() {
+  local file="$1" dest="$2" rc=0
+  [ -n "$OLD_HOME" ] && [ "$OLD_HOME" != "$HOME" ] && [ ! -L "$file" ] || return 0
+  case "${dest#"$HOME"/}" in
+    .zshrc|.zprofile|.zshenv|.bashrc|.bash_profile|.profile|.gitconfig|.tmux.conf|.vimrc|.ideavimrc|.wezterm.lua|\
+    .config/nvim/*.lua|.config/nvim/*.vim|.config/starship.toml|.config/helix/*.toml|\
+    "Library/Application Support/Code/User/settings.json"|"Library/Application Support/Cursor/User/settings.json"|"Library/Application Support/VSCodium/User/settings.json") ;;
+    *) return 0 ;;
+  esac
+  perl -e '
+    use strict;
+    use warnings;
+    my ($file, $old, $new, $plan) = @ARGV;
+    open my $in, "<:raw", $file or die "$!\n";
+    exit 0 if -s $in > 4*1024*1024;
+    my $text = "";
+    while (1) {
+      my $n = read($in, $text, 65536, length($text));
+      die "$!\n" unless defined $n;
+      last if !$n;
+      exit 0 if length($text) > 4*1024*1024;
+    }
+    close $in or die "$!\n";
+    exit 0 if index($text, "\0") >= 0;
+    exit 0 unless $text =~ s{(?<![A-Za-z0-9_./-])\Q$old\E(?=/|[\s"\x27:;,)]|$)}{$new}g;
+    if (!$plan) {
+      open my $out, ">:raw", $file or die "$!\n";
+      print {$out} $text or die "$!\n";
+      close $out or die "$!\n";
+    }
+    exit 10;
+  ' -- "$file" "$OLD_HOME" "$HOME" "$PLAN" 2>>"$LOG" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    10) plan_line PATH "$(tilde "$dest")" "$OLD_HOME -> $HOME" ;;
+    *) fail "could not adapt home paths in $(tilde "$dest")"; return 1 ;;
+  esac
+}
+
 add_file() {
   local src="$1" dest="$2" tmp
   # Both system calls fail if the destination appeared after the initial check.
@@ -278,7 +329,7 @@ add_file() {
     return
   fi
   tmp="$(mktemp "$(dirname "$dest")/.migrate.XXXXXX")" || return 1
-  if ! { cp -pP "$src" "$tmp" && keep_private "$src" "$tmp" "$dest" && link "$tmp" "$dest"; }; then
+  if ! { cp -pP "$src" "$tmp" && rewrite_config "$tmp" "$dest" && keep_private "$src" "$tmp" "$dest" && link "$tmp" "$dest"; }; then
     rm -f "$tmp"
     return 1
   fi
@@ -320,7 +371,7 @@ place_file() {
   if [ "$PLAN" = "1" ]; then
     plan_line "$kind" "$(tilde "$dest")" "$([ "$kind" != NEW ] && plan_detail "$src" "$dest")"
     case "$kind" in
-      NEW) N_NEW=$((N_NEW + 1)) ;;
+      NEW) N_NEW=$((N_NEW + 1)); rewrite_config "$src" "$dest" || return 1 ;;
       CHG) N_CHG=$((N_CHG + 1)) ;;
     esac
     if [ "$DIFF" = "1" ] && [ "$kind" != NEW ] && [ ! -L "$src" ] && [ ! -L "$dest" ] && [ -f "$src" ] && [ -f "$dest" ] \

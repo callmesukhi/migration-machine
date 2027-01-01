@@ -15,6 +15,7 @@
 #   signin  aws      KEY          START_URL      KEY is sso-session:NAME or profile:NAME
 #   signin  docker   REGISTRY                    Docker kept this login in the Keychain
 #   note    permissions-unread                   the old Mac's permission list could not be read
+#   note    keychain-review                      review passwords and certificate identities manually
 #
 # It never holds a token or a password: only names, hosts and URLs.
 
@@ -334,6 +335,9 @@ cl_write_list() {
     perms="note${TAB}permissions-unread$NL"
   fi
   signins="$(cl_capture_gh; cl_capture_aws; cl_capture_docker)"
+  if [ -d "$HOME/Library/Keychains" ]; then
+    perms="${perms}note${TAB}keychain-review$NL"
+  fi
   [ -z "$signins" ] || signins="$signins$NL"
   printf '%s\n%s%s' "$CL_LIST_HEADER" "$perms" "$signins" > "$out"
 }
