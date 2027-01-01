@@ -87,7 +87,8 @@ Both Macs on the same Wi-Fi (or joined by a Thunderbolt or USB-C cable):
 ```bash
 # OLD Mac: see everything this Mac has, and decide what moves
 ./migrate scan
-# Optional: ./migrate scan --move ~/Documents/Work --skip ~/Documents/Work/archive
+# Optional: ./migrate scan --move ~/Clients --skip ~/Clients/archive
+# Review just your selected files and sizes: ./migrate scan --preview
 # Saved file choices apply to the next capture or send. Reset with ./migrate scan --reset all.
 
 # OLD Mac: find what a capture would miss, and fix it first
@@ -181,6 +182,7 @@ cp manifests/example-homebrew.json manifests/local-mymac.json   # then edit it
 
 ```
 migrate scan [--all] [--json]                 old Mac: map your home folder and apps (read-only)
+migrate scan --preview                        list explicitly selected files and total bytes without copying
 migrate scan --move|--skip|--reset PATH       ...and decide what moves (--reset all forgets every choice)
 migrate [--data DIR] audit [--root DIR]       old Mac: find what a capture would miss (read-only)
 migrate [--data DIR] receive [--no-bonjour]   NEW Mac: wait for the old Mac and receive its data

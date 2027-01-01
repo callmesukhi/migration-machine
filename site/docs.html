@@ -155,6 +155,7 @@ $EDITOR manifests/local-mymac.json   # set dotfilesRepo + macportsPkgUrl</pre></
     <div class="tbl"><table class="ref">
       <tr><th>Command</th><th>What it does</th></tr>
       <tr><td><code>migrate scan [--all] [--json]</code></td><td>Map your home folder and apps, check available iCloud upload metadata and flag unverified sync. Read-only (OLD Mac).</td></tr>
+      <tr><td><code>migrate scan --preview</code></td><td>After selecting a local folder such as <code>~/Clients</code> with <code>scan --move</code>, review the selected files and total bytes without copying anything.</td></tr>
       <tr><td><code>migrate scan --move|--skip|--reset PATH</code></td><td>Record your decision for a file or folder in your home folder. <code>--reset all</code> forgets every choice.</td></tr>
       <tr><td><code>migrate audit</code></td><td>Find what exists only on this Mac: unpushed git work, secret-looking files, hand-installed apps. Read-only (OLD Mac).</td></tr>
       <tr><td><code>migrate receive [--no-bonjour]</code></td><td>Wait for the old Mac, receive its data folder, check it, and preview the restore (NEW Mac, start it first).</td></tr>

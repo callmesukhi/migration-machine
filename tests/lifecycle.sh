@@ -2111,6 +2111,23 @@ else
   lrun "$SB/scan.sh" scan --everything
   check "Y4 an unknown option is refused (exit 2)" rc_is 2
 
+  sandbox ypreview
+  mkdir -p "$H/Client work/old"
+  printf draft > "$H/Client work/report"
+  printf skip > "$H/Client work/old/private"
+  run "" scan --all
+  check "Preview discovers custom folders" out_has "scan --move ~/'Client work'"
+  run "" scan --move "$H/Client work" --skip "$H/Client work/old"
+  before="$(snap "$H"; snap "$S")"
+  run "" --data "$SB/future" scan --preview
+  check "Preview needs no existing data folder" rc_is 0
+  check "Preview shows the exact selected size" out_has "1 file(s), 5 bytes"
+  check "Preview omits skipped files" out_lacks "private"
+  check "Preview creates no capture" absent "$SB/future"
+  check "Preview changes no home or scan files" test "$before" = "$(snap "$H"; snap "$S")"
+  run "" scan --preview --reset all
+  check "Preview cannot edit choices" rc_is 2
+
   sandbox ygit; seed_home
   mkdir -p "$H/code" "$H/.config/nvim"
   echo private > "$H/.config/nvim/private.lua"
@@ -2161,7 +2178,10 @@ else
     run "" capture
     check "Y6 missing passphrase stops combined capture" rc_is 1
     check "Y6 encryption failure preserves previous backup" file_has "$D/payload/config/nvim/init.lua" keep
-    mkdir -p "$H/Documents" "$H/.agents/skills/review"
+    mkdir -p "$H/Documents" "$H/.agents/skills/review" "$H/Clients"
+    echo incoming > "$H/Clients/existing"
+    echo proposal > "$H/Clients/proposal"
+    run "" scan --move "$H/Clients"
     echo document > "$H/Documents/note"
     echo instructions > "$H/.agents/skills/review/SKILL.md"
     echo plugin > "$H/.config/nvim/plugin.lua"
@@ -2175,7 +2195,8 @@ else
     check "Y6 usual config travels too" exists "$D/payload/dotfiles/.gitconfig"
     check "Y6 skipped repository is not carried" absent "$D/manifest/repos.tsv"
     check "Y6 selected editor files never published in plaintext" absent "$D/payload/config/nvim"
-    check "Y6 combined count excludes ordinary secrets" test "$(cat "$D/manifest/included-files")" = 4
+    check "Y6 combined count excludes ordinary secrets" test "$(cat "$D/manifest/included-files")" = 6
+    mkdir -p "$H/Clients"; echo local > "$H/Clients/existing"
     mkdir -p "$H/.config/nvim"
     echo destination > "$H/.config/nvim/init.lua"
     run "$PASS1\n" restore --yes
@@ -2187,10 +2208,14 @@ else
     check "Y6 ordinary encrypted files restored" exists "$H/.ssh/id_ed25519"
     check "Y6 regular dotfiles restored" exists "$H/.gitconfig"
     check "Y6 selected personal file restored" file_has "$H/Documents/note" document
+    check "Y6 custom folder fills gaps" file_has "$H/Clients/proposal" proposal
+    check "Y6 custom folder preserves local files" file_has "$H/Clients/existing" local
     check "Y6 selected skill restored" exists "$H/.agents/skills/review/SKILL.md"
     check "Y6 no duplicate selection under metadata" absent "$H/.migration-machine/selected"
     run "" undo --yes
     check "Y6 undo removes added selection" absent "$H/Documents/note"
+    check "Y6 undo removes new client files" absent "$H/Clients/proposal"
+    check "Y6 undo leaves local client files" file_has "$H/Clients/existing" local
     check "Y6 undo keeps local settings" file_has "$H/.config/nvim/init.lua" destination
   fi
 

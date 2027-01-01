@@ -6,10 +6,12 @@
 #
 # Usage:
 #   migrate scan [--all] [--json]
+#   migrate scan --preview
 #   migrate scan --move PATH | --skip PATH | --reset PATH | --reset all
 #
 #   --all          list every item, not just the biggest in each group
 #   --json         print the map as JSON instead of the report
+#   --preview      list the files and bytes selected by saved moves and skips
 #   --move PATH    move PATH (a file or folder in your home folder) to the new Mac
 #   --skip PATH    leave PATH on this Mac
 #   --reset PATH   forget your choice for PATH; --reset all forgets every choice
@@ -127,12 +129,13 @@ make_scan_dir() {
   exit "$EXIT_FAIL"
 }
 
-all=0 json=0
+all=0 json=0 preview=0
 ops=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --all)  all=1 ;;
     --json) json=1 ;;
+    --preview) preview=1 ;;
     --move|--skip|--reset)
       need_value "$1" "${2:-}"
       ops+=("$1" "$2"); shift ;;
@@ -144,6 +147,15 @@ done
 
 SCAN_DIR="$(state_dir)/scan"
 CHOICES="$SCAN_DIR/choices.txt"
+
+if [ "$preview" = 1 ]; then
+  if [ "$all" = 1 ] || [ "$json" = 1 ] || [ "${#ops[@]}" -gt 0 ]; then
+    refuse "use migrate scan --preview on its own after recording choices"
+  fi
+  find_link >&2 || exit "$EXIT_FAIL"
+  exec "$LINK_BIN" stage-selected --preview --home "$HOME" --state "$(state_dir)" \
+    --data "$MIGRATION_DATA" --install "$MIGRATE_ROOT"
+fi
 
 # Check every path before recording any, so a mistake records nothing.
 rels=()

@@ -236,7 +236,7 @@ var unitRules = compileRules([]rule{
 	// Everything else is moved and shown, so nothing is dropped without a reason.
 	{ID: "library-other", Path: "Library/*", Last: true, Label: Move, Kind: kindAppData, Why: "an app's folder: moved"},
 	{ID: "dot-other", Path: ".*", Last: true, Label: Move, Kind: kindOther, Why: whyUnknown, Unknown: true},
-	{ID: "home-other", Path: "*", Last: true, Label: Move, Kind: kindFiles, Why: "in your home folder: moved"},
+	{ID: "home-other", Path: "*", Last: true, Label: Move, Kind: kindFiles, Why: "local item in your home folder"},
 })
 
 var partRules = compileRules([]rule{
