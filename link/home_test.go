@@ -11,6 +11,9 @@ import (
 )
 
 func TestHomePlan(t *testing.T) {
+	for _, name := range []string{"CAPTURE_DEV", "CAPTURE_APPS", "CAPTURE_BROWSER"} {
+		t.Setenv(name, "1")
+	}
 	home, state, install := t.TempDir(), t.TempDir(), t.TempDir()
 	data := filepath.Join(home, "Delivery")
 	for _, p := range []string{
@@ -20,6 +23,7 @@ func TestHomePlan(t *testing.T) {
 		"Clients/Guest.utm/disk", "Clients/Test.app/Contents/file", "Delivery/old", "Clients/Cloud/remote",
 		".claude/commands/plan.md", ".claude/history.jsonl", ".codex/AGENTS.md",
 		"Library/Keychains/login.keychain-db", "Library/Caches/cache", "Library/Mobile Documents/cloud",
+		"Downloads/work.mobileconfig", "Downloads/export.p12", "Downloads/login.keychain-db",
 		appSupport + "Studio/Templates/test", appSupport + "Google/Chrome/Profile 2/Bookmarks",
 		appSupport + "Google/Chrome/Profile 2/Cookies",
 	} {
@@ -36,6 +40,9 @@ func TestHomePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result bytes.Buffer
+	if b, err := os.ReadFile(dest + ".repos"); err != nil || string(b) != "code/project\n" {
+		t.Fatalf("missing Git handoff: %q (%v)", b, err)
+	}
 	if err := listSelected([]string{dest, "11"}, &result); err != nil {
 		t.Fatalf("%v: %q", err, result.String())
 	}

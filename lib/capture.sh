@@ -68,6 +68,9 @@ case "${1:-}" in
   --help|-h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
 esac
 if [ "$#" -ne 0 ]; then echo "Unknown capture argument: $1" >&2; exit 2; fi
+if [ "$WHOLE" = 1 ] && { [ "$CAPTURE_SECRETS" != 1 ] || ! command -v hdiutil >/dev/null; }; then
+  echo "Home capture requires macOS and an encrypted bundle (CAPTURE_SECRETS=1)." >&2; exit 2
+fi
 if [ "$SELECTED" = 1 ]; then
   if [ "$CAPTURE_SECRETS" != 1 ] || ! command -v hdiutil >/dev/null; then
     echo "Selected capture requires macOS and an encrypted bundle (CAPTURE_SECRETS=1)." >&2; exit 2
@@ -684,6 +687,10 @@ com.apple.dock.extra
 # ----------------------------------------------------------------------------
 capture_browser() {
   section "Browser setup"
+  if [ "$WHOLE" = 1 ]; then
+    log "Home mode uses encrypted profile bookmarks, not browser preferences or session files."
+    return 0
+  fi
   log "NOTE: signing into Chrome/Arc/Firefox on the new Mac restores bookmarks,"
   log "      history and extensions more reliably than copying files. This step keeps"
   log "      bookmarks and an extension inventory as a safety net."
@@ -1024,6 +1031,25 @@ capture_repos() {
   make_private_tmp tmp migrepo || { fail "could not create a temporary folder, so no repositories were carried"; return 1; }
   err="$tmp/find-errors"; list="$tmp/repos"; : > "$err"
   repo_list "$list" "$err"
+  if [ -s "$STAGE/selected.repos" ]; then
+    # Prefer the scan's spelling. ~/projects and ~/Projects can be the same
+    # directory on macOS, and a textual sort would schedule that repo twice.
+    local identity
+    mkdir "$tmp/seen" || exit "$EXIT_FAIL"
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      repo="$HOME/$rel"
+      identity="$(stat -f '%d-%i' "$repo")" || { fail "repository changed during capture: $rel"; exit "$EXIT_FAIL"; }
+      : > "$tmp/seen/$identity" || exit "$EXIT_FAIL"
+      printf '%s\n' "$repo" >> "$tmp/combined" || exit "$EXIT_FAIL"
+    done < "$STAGE/selected.repos"
+    while IFS= read -r repo; do
+      [ -n "$repo" ] || continue
+      identity="$(stat -f '%d-%i' "$repo")" || { fail "repository changed during capture: $repo"; exit "$EXIT_FAIL"; }
+      [ -f "$tmp/seen/$identity" ] || printf '%s\n' "$repo" >> "$tmp/combined" || exit "$EXIT_FAIL"
+    done < "$list"
+    list="$tmp/combined"
+  fi
   if [ -s "$err" ]; then
     warn "could not search everywhere for repositories, so some may be missing from this capture:"
     while IFS= read -r line; do log "     - ${line#find: }"; done < <(LC_ALL=C sort -u "$err" | head -n 5)
@@ -1251,6 +1277,7 @@ write_reports() {
     echo "shell=$(basename "${SHELL:-unknown}")"
     echo "host=$(hostname -s 2>/dev/null)"
     echo "tool_version=${MIGRATE_VERSION:-dev}"
+    if [ "$WHOLE" = 1 ]; then echo 'scope=home'; fi
   } > "$S_MANIFEST/machine.txt"
   {
     echo "Capture report"
@@ -1328,6 +1355,9 @@ main() {
     "$LINK_BIN" stage-selected --combined "${extra[@]}" --home "$HOME" --state "$(state_dir)" \
       --data "$BASE" --install "$MIGRATE_ROOT" --dest "$STAGE/selected" || exit $?
     [ -f "$STAGE/selected.exclude" ] || { fail "could not load scan choices"; exit "$EXIT_FAIL"; }
+    if [ "$WHOLE" = 1 ]; then
+      log "Home mode: supported local files only. Check migrate scan --preview --home for exclusions."
+    fi
     if [ -f "$STAGE/selected.incomplete" ]; then
       warn "The home scan was incomplete. Run migrate scan to check unreadable locations before retiring this Mac."
     fi
@@ -1358,6 +1388,8 @@ main() {
       fail "could not stage the selected files safely"; exit "$EXIT_FAIL"
     fi
     build_bundle && [ "$BUNDLE_STATE" = ok ] || exit "$EXIT_FAIL"
+  elif [ "$WHOLE" = 1 ]; then
+    build_bundle || exit "$EXIT_FAIL"
   elif [ "$CAPTURE_SECRETS" = "1" ]; then
     build_bundle
   fi

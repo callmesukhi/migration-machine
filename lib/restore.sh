@@ -1272,6 +1272,9 @@ main() {
     exit "$EXIT_FAIL"
   fi
   verify_data_folder || exit "$EXIT_FAIL"
+  if grep -qx 'scope=home' "$MANIFEST/machine.txt" 2>/dev/null; then
+    log "Home capture: local files, agent settings and browser bookmarks are in the encrypted step. Quit affected apps before restoring."
+  fi
   if [ -f "$MANIFEST/included-files" ] && { [ -f "$MANIFEST/selected-files" ] ||
      [ "$(bundle_state "$MANIFEST")" != ok ] || [ ! -s "$SECRETS_DIR/secrets.dmg" ] ||
      ! grep -Eq '^[1-9][0-9]*$' "$MANIFEST/included-files"; }; then

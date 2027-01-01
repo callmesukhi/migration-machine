@@ -247,6 +247,7 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 	}
 	info(w, "This scan changed nothing. Capture and send apply your saved file choices.")
 	info(w, "Review selected files and sizes first: %s --preview", ro.command)
+	info(w, "For broader coverage, review %s --preview --home before migrate send --home.", ro.command)
 	info(w, "For just the selected files, use migrate --data NEW_DIR capture --selected.")
 	switch {
 	case len(undecided) > 0 && unread > 0:

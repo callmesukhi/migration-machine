@@ -55,29 +55,38 @@ func stageHome(home, state, data, install, dest string, preview, noEncryption bo
 	for _, it := range m.Items {
 		switch {
 		case it.Choice != "":
+			if preview && it.Choice == choiceSkip {
+				fmt.Fprintf(out, "  SKIP %s: saved choice (nested moves still apply)\n", shellTilde(it.Path))
+			}
 			continue
 		case it.Suggested != Move || it.Link != "" || !it.Measured:
 			if preview {
 				fmt.Fprintf(out, "  SKIP %s: %s\n", shellTilde(it.Path), it.Why)
 			}
-		case it.localDir || localFolder(it.Path) || portableConfig(it.Path):
+		case localFolder(it.Path) && selectableUnder(it.Path, it.localDir, true):
 			add(it.Path)
-		case it.Rule == "code" && it.Kind == kindCode:
+		case os.Getenv("CAPTURE_DEV") != "0" && (portableConfig(it.Path) || it.Rule == "code"):
 			add(it.Path)
 		case preview:
 			fmt.Fprintf(out, "  REVIEW %s: not copied as a whole; check regular backup or app-specific choices\n", shellTilde(it.Path))
 		}
 	}
-	for _, rel := range m.Developer {
-		add(rel)
-	}
-	for _, app := range m.AppData {
-		for _, rel := range app.Folders {
+	if os.Getenv("CAPTURE_DEV") != "0" {
+		for _, rel := range m.Developer {
 			add(rel)
 		}
 	}
-	for _, b := range m.Bookmarks {
-		add(b.Path)
+	if os.Getenv("CAPTURE_APPS") != "0" {
+		for _, app := range m.AppData {
+			for _, rel := range app.Folders {
+				add(rel)
+			}
+		}
+	}
+	if os.Getenv("CAPTURE_BROWSER") != "0" {
+		for _, b := range m.Bookmarks {
+			add(b.Path)
+		}
 	}
 	if m.ProblemsCopy > 0 {
 		fmt.Fprintf(out, "REVIEW: scan could not check %d location(s). Run migrate scan for details.\n", m.ProblemsCopy)

@@ -101,6 +101,12 @@ func selectableUnder(rel string, dir, local bool) bool {
 	if !fs.ValidPath(rel) || strings.ContainsAny(rel, "\x00\t\r\n") {
 		return false
 	}
+	for _, component := range strings.Split(rel, "/") {
+		switch strings.ToLower(filepath.Ext(component)) {
+		case ".keychain", ".keychain-db", ".p12", ".pfx", ".mobileconfig":
+			return false
+		}
+	}
 	if local {
 		return true
 	}
@@ -291,6 +297,10 @@ func stagePlan(home, state, data, install, dest string, choices []Choice, noEncr
 		fmt.Fprintln(&exclusions, c.Path)
 	}
 	if dest == "" {
+		if !move {
+			fmt.Fprintln(out, "No additional home files to include.")
+			return nil
+		}
 		return stageChoices(home, state, data, install, dest, choices, out)
 	}
 	if move {
@@ -400,6 +410,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 	}
 	count := 0
 	var size int64
+	var repositories strings.Builder
 	parts := newPartIndex(partRules)
 	index := choiceIndex{}
 	for _, c := range choices {
@@ -446,20 +457,34 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 			if strings.ContainsAny(rel, "\t\r\n") {
 				return refusef("cannot journal a selected path with tabs or line breaks: %q", rel)
 			}
+			if entry.IsDir() {
+				for _, dir := range excluded {
+					if os.SameFile(info, dir) {
+						if choice.automatic {
+							delete(pending, rel)
+						}
+						return filepath.SkipDir
+					}
+				}
+			}
 			if move && choice.automatic {
 				reason := ""
-				if code && entry.IsDir() {
-					if _, err := os.Lstat(filepath.Join(name, ".git")); err == nil {
-						reason = "handled separately by repository capture; check migrate audit"
-					} else if !os.IsNotExist(err) {
-						return err
-					}
+				if !selectableUnder(rel, entry.IsDir(), local) {
+					reason = "not portable; review separately"
 				}
 				if r := parts.find(rel, entry.Name(), !entry.IsDir(), s.exists); r != nil && r.Label != Move {
 					reason = r.Why
 				}
 				if entry.IsDir() && strings.HasSuffix(strings.ToLower(entry.Name()), ".app") {
 					reason = "install the app separately"
+				}
+				if reason == "" && code && entry.IsDir() {
+					if _, err := os.Lstat(filepath.Join(name, ".git")); err == nil {
+						reason = "handled separately by repository capture; check migrate audit"
+						fmt.Fprintln(&repositories, rel)
+					} else if !os.IsNotExist(err) {
+						return err
+					}
 				}
 				if reason != "" {
 					delete(pending, rel)
@@ -468,7 +493,9 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 							delete(unseenSkips, skip)
 						}
 					}
-					fmt.Fprintf(out, "  SKIP %s: %s\n", shellTilde(rel), reason)
+					if preview {
+						fmt.Fprintf(out, "  SKIP %s: %s\n", shellTilde(rel), reason)
+					}
 					if parents[rel] {
 						index[rel] = Choice{Path: rel, Choice: choiceSkip}
 						return nil
@@ -479,22 +506,10 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 					return nil
 				}
 			}
-			if move && !selectableUnder(rel, entry.IsDir(), local) {
-				if choice.automatic && appAssetRoot(rel) != "" {
-					fmt.Fprintf(out, "  SKIP %s: not a portable app asset\n", shellTilde(rel))
-					if entry.IsDir() {
-						return filepath.SkipDir
-					}
-					return nil
-				}
+			if move && !choice.automatic && !selectableUnder(rel, entry.IsDir(), local) {
 				return refusef("unsupported file or folder at ~/%s; exclude it with migrate scan --skip %s", rel, shellTilde(rel))
 			}
 			if entry.IsDir() {
-				for _, dir := range excluded {
-					if os.SameFile(info, dir) {
-						return filepath.SkipDir
-					}
-				}
 				if strings.HasSuffix(strings.ToLower(entry.Name()), ".app") {
 					return refusef("app bundles are not supported in selected capture: ~/%s", rel)
 				}
@@ -533,6 +548,11 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 	}
 	for rel := range unseenSkips {
 		return refusef("could not confirm the skip for ~/%s; check its spelling or reset the choice", rel)
+	}
+	if !preview && repositories.Len() > 0 {
+		if err := os.WriteFile(dest+".repos", []byte(repositories.String()), 0600); err != nil {
+			return err
+		}
 	}
 	if count == 0 {
 		onlyAuto := true

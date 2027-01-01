@@ -2164,7 +2164,12 @@ SECURITY
   if [ "$MAC" = 1 ]; then
     sandbox homeold; seed_home
     profile="Library/Application Support/Google/Chrome/Profile 2"
-    mkdir -p "$H/$profile" "$H/.claude/commands" "$H/Clients" "$H/Library/Keychains"
+    mkdir -p "$H/$profile" "$H/.claude/commands" "$H/Clients" "$H/Library/Keychains" "$H/Projects/repo"
+    gitq "$H/Projects/repo" init
+    echo project > "$H/Projects/repo/README"
+    gitq "$H/Projects/repo" add README
+    gitq "$H/Projects/repo" commit -m initial
+    echo loose > "$H/Projects/todo"
     echo bookmark > "$H/$profile/Bookmarks"
     echo ignored > "$H/$profile/Cookies"
     echo local > "$H/loose.txt"
@@ -2185,11 +2190,15 @@ SECURITY
     pair encrypted send --home
     check "Home sends a combined backup" test "$ORC" = 0
     check "Home receives a combined backup" test "$NRC" = 0
+    check "Home sends discovered repositories through Git" file_has "$D/manifest/repos.tsv" "Projects/repo"
+    check "Home sends the repository only once using its relative path" test "$(cut -f1 "$D/manifest/repos.tsv")" = "Projects/repo"
     check "Home bookmark data not in plaintext" absent "$D/payload/browser/chrome/Default/Bookmarks"
     mkdir -p "$H/Clients"; echo destination > "$H/Clients/report"
     run "$PASS1\n" restore --yes --only secrets --rewrite-home /Users/old
     check "Home restore succeeds" rc_is 0
     check "Home includes loose file" file_has "$H/loose.txt" local
+    check "Home includes non-Git work beside repositories" file_has "$H/Projects/todo" loose
+    check "Home leaves repository creation to the repos phase" absent "$H/Projects/repo"
     check "Home preserves conflict" file_has "$H/Clients/report" destination
     check "Home excludes skip" absent "$H/Clients/skip"
     check "Home rewrites new settings" file_has "$H/.zshrc" "$H/bin"
@@ -2198,6 +2207,10 @@ SECURITY
     check "Home includes local agent commands" file_has "$H/.claude/commands/task.md" command
     check "Home excludes agent activity" absent "$H/.claude/history.jsonl"
     check "Home excludes the keychain database" absent "$H/Library/Keychains/login.keychain-db"
+    run "$PASS1\n" restore --yes --only repos
+    check "Home restores a discovered repository" file_has "$H/Projects/repo/README" project
+    run "" undo --yes
+    check "Home undo removes the new repository" absent "$H/Projects/repo"
     run "" undo --yes
     check "Home undo removes only additions" absent "$H/$profile/Bookmarks"
     check "Home undo leaves existing work" file_has "$H/Clients/report" destination
