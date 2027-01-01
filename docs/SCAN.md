@@ -22,13 +22,14 @@ Some things only you can decide, like an old OneDrive folder that no longer sync
 
 | Label | What happens on the new Mac | Examples |
 | --- | --- | --- |
-| Move | copied as it is | `~/.ssh`, `~/.zshrc`, `~/code`, editor settings, app data |
+| Move | recommended for migration, not a guarantee of inclusion | `~/.ssh`, `~/.zshrc`, `~/code`, editor settings, app data |
 | Make again | installed or downloaded again, not copied | `node_modules`, `.venv`, `~/.cargo/registry`, Homebrew and App Store apps |
 | Cloud-managed | skipped; confirm uploads before relying on the new Mac to download it | iCloud Drive, Dropbox, OneDrive, Google Drive |
 | Leave | not needed on the new Mac | caches, logs, crash reports, the Trash |
 | You decide | scan cannot tell, so it asks you | shell history, an old cloud folder that no longer syncs |
 
-Something scan has no rule for is labelled Move, so nothing is left behind by accident. The report lists those under "Not recognised yet".
+Scan suggests Move for unfamiliar items. Use `--move` to include a local folder
+and `--preview` to confirm the selection before copying.
 
 Cloud folders are recognised by what the cloud app itself says, not by their name:
 
@@ -58,16 +59,27 @@ Regular `migrate capture` and `migrate send` now apply saved file choices.
 Start `migrate receive` on the new Mac, then on the old Mac:
 
 ```bash
-./migrate scan --move ~/Documents/Work --skip ~/Documents/Work/archive
-./migrate scan
+./migrate scan --all
+./migrate scan --move ~/Clients --skip ~/Clients/archive
+./migrate scan --preview
 ./migrate send
 ```
+
+Use your own folder names. The preview lists every regular file selected by
+your saved moves, after nested skips, with its size and a total in bytes.
+It does not copy files, create a data folder or open an encrypted bundle.
+It excludes the usual backup, so it is not a total for the entire migration.
+Use the same `--data` location for preview and capture. Capture checks the
+current files again, so later edits can change the total.
 
 The usual backup and selected files travel together. The selected files go
 only in the encrypted bundle, even when a regular collector would copy them
 in plaintext. Restore adds them during the secrets step and keeps existing
 files at those paths, even with `--replace-existing`. Regular file copies also
 keep existing files by default.
+Restore refuses the selected set before writing it if a path would land inside
+the new Mac's detected Dropbox or iCloud Desktop/Documents folders, installation,
+state or transfer directory.
 `--skip` excludes matching paths from file copies, including encrypted ones.
 Generated inventories such as installed packages are not file copies.
 Git history can contain skipped files, so skip the entire repository or reset
@@ -101,7 +113,12 @@ Neovim and a local skill called `review`:
 
 You can select any of these paths or a file or folder inside a listed directory:
 
-- Personal files under Desktop, Documents, Downloads, Movies, Music and Pictures.
+- Personal files under Desktop, Documents, Downloads, Movies, Music, Pictures,
+  Public, Sites and ordinary local folders directly under your home, such as
+  `~/Clients` or `~/Design work`. Choose a folder or a file inside one.
+  Hidden profiles, Library, Applications, known sync roots, virtual machine
+  bundles and standard repository roots like `~/code` are not custom folders.
+  Use the regular repository migration for code. Links are not followed.
 - `skills/` under `~/.agents`, `~/.copilot`, `~/.claude`, `~/.codex`, `~/.cursor`,
   `~/.gemini`, `~/.config/opencode` or `~/.config/github-copilot`. Scan lists
   individual skills with a `SKILL.md` file. Select a skill folder to bring its
@@ -181,10 +198,12 @@ Only problems in places that would be copied (Move or You decide) count. A prote
 
 ```
 migrate scan [--all] [--json]
+migrate scan --preview
 migrate scan --move PATH | --skip PATH | --reset PATH | --reset all
 ```
 
 - `--all` lists every item, not just the biggest in each group.
+- `--preview` runs separately after recording choices. It requires at least one selected file.
 - `--json` prints the map as JSON on standard output, and nothing else there.
 
 Exit codes:
@@ -208,6 +227,7 @@ Exit codes:
 - `apps`: `name`, `path`, `id`, `version`, `source` (`app-store`, `iphone-app`, `homebrew`, `setapp`, `adobe`, `web-app`, `installer`, `by-hand`, `apple`), `label`, `why`, `cask` or `package` when known, and `choice` when one of your choices covers it.
 - `choices`: `path`, `choice`, `missing` when the path is gone, and `ignored` when it is at or inside one of migration-machine's own folders.
 - `developer_selections`: available developer settings and skill paths relative to home, omitted when none were found. These are suggestions, not saved choices.
+- `local_folders`: selectable top-level folders, omitted when none were found. These are not automatically copied.
 - `uploads` (when cloud folders are detected): `icloud` and `other_providers` indicate which checks apply. `checked` counts iCloud items with a known status, including `pending` and `failed`. `unknown` counts items with no status. Zero checked items never confirms sync.
 - `problems`: `path` (relative to the home folder, or a full path for an apps folder outside it, like `/Applications`), `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count. An apps folder that cannot be read counts; one that does not exist does not.
 - `seconds`: how long the scan took.

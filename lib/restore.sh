@@ -993,7 +993,7 @@ phase_secrets() {
     # shellcheck source=helper.sh
     . "$LIB_DIR/helper.sh"
     if link_above "$mnt" "$selected" >/dev/null || ! make_private_tmp list selected || ! find_link ||
-       ! "$LINK_BIN" list-selected "$selected" "$(cat "$count_file")" > "$list/files"; then
+       ! "$LINK_BIN" list-selected "$selected" "$(cat "$count_file")" "$BASE" "$(state_dir)" "$MIGRATE_ROOT" > "$list/files"; then
       fail "could not validate the selected files; nothing from the bundle was restored"; return 1
     fi
     KEEP_DIR_MODES=1; BUNDLE_ROOT="$selected"

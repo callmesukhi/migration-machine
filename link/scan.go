@@ -40,6 +40,7 @@ type Map struct {
 	Apps          []App     `json:"apps"`
 	Choices       []Choice  `json:"choices"`
 	Developer     []string  `json:"developer_selections,omitempty"`
+	LocalFolders  []string  `json:"local_folders,omitempty"`
 	Uploads       *Uploads  `json:"uploads,omitempty"`
 	Problems      []Problem `json:"problems"`
 	ProblemsTotal int       `json:"problems_total"`
@@ -77,6 +78,7 @@ type Item struct {
 	Problems  int     `json:"problems,omitempty"`
 
 	parts      map[string]*Part
+	localDir   bool
 	unreadable bool
 	whole      bool           // matched by a part rule itself (a virtual environment, a Photos library): no rules inside
 	mu         sync.Mutex     // guards the counts and parts while folders are walked in parallel
@@ -282,6 +284,11 @@ func buildMap(o scanOptions) (*Map, error) {
 		it.finishParts()
 	}
 	sort.Slice(m.Items, func(i, j int) bool { return m.Items[i].Path < m.Items[j].Path })
+	for _, it := range m.Items {
+		if it.localDir {
+			m.LocalFolders = append(m.LocalFolders, it.Path)
+		}
+	}
 	m.Totals = totalsOf(m.Items)
 	m.Apps = findApps(o, func(abs string) bool { return s.inCloud(abs, m.Items) }, func(abs string, err error) {
 		// Inside the home folder, the walk has already reported it.
@@ -759,6 +766,7 @@ func (s *scanner) measure(it *Item) {
 		s.problemReason(it.Path, "other-disk", "", it.Label)
 		return
 	}
+	it.localDir = it.Suggested == Move && !isOwn(it.Rule) && localFolder(it.Path)
 	s.walk(it, abs, it.Path, nil, 0)
 	it.wg.Wait()
 }

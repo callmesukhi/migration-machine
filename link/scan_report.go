@@ -124,7 +124,7 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 		l     Label
 		title string
 	}{
-		{Move, "Moves to the new Mac"},
+		{Move, "Suggested for migration (select local folders below)"},
 		{Rebuild, "Made again on the new Mac, not copied"},
 		{Leave, "Left behind: not needed on the new Mac"},
 	}
@@ -151,7 +151,7 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 	}
 
 	if len(unknown) > 0 {
-		section(w, fmt.Sprintf("Not recognised yet: %d (moved as they are)", len(unknown)))
+		section(w, fmt.Sprintf("Not recognised yet: %d (review before migration)", len(unknown)))
 		shown := unknown
 		if !ro.all && len(shown) > 3*ro.top {
 			shown = shown[:3*ro.top]
@@ -165,11 +165,14 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 
 	printApps(w, m, ro)
 
-	if len(m.Developer) > 0 {
-		section(w, "Developer settings and local skills available for selected capture")
-		for i, rel := range m.Developer {
+	printSelections := func(title string, paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		section(w, title)
+		for i, rel := range paths {
 			if !ro.all && i >= ro.top {
-				info(w, "and %d more: %s --all", len(m.Developer)-i, ro.command)
+				info(w, "and %d more: %s --all", len(paths)-i, ro.command)
 				break
 			}
 			if choice := choiceAbove(rel, m.Choices); choice != "" {
@@ -179,6 +182,8 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 			}
 		}
 	}
+	printSelections("Local folders available to select (not automatically included)", m.LocalFolders)
+	printSelections("Developer settings and local skills available for selected capture", m.Developer)
 
 	if len(m.Choices) > 0 {
 		section(w, fmt.Sprintf("Your choices: %d", len(m.Choices)))
@@ -224,6 +229,7 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 		info(w, "The full map is saved in %s (names and sizes only).", ro.mapFile)
 	}
 	info(w, "This scan changed nothing. Capture and send apply your saved file choices.")
+	info(w, "Review selected files and sizes first: %s --preview", ro.command)
 	info(w, "For just the selected files, use migrate --data NEW_DIR capture --selected.")
 	switch {
 	case len(undecided) > 0 && unread > 0:

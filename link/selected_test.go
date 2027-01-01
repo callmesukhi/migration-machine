@@ -11,6 +11,63 @@ import (
 	"testing"
 )
 
+func TestCustomFolderPreview(t *testing.T) {
+	home, state, install := t.TempDir(), t.TempDir(), t.TempDir()
+	data := filepath.Join(home, "Clients", "backup")
+	put(t, home, "Clients/active work/file", 12)
+	put(t, home, "Clients/archive/omit", 8)
+	put(t, home, "Clients/archive/keep", 3)
+	put(t, home, "Clients/backup/internal", 2)
+	put(t, home, "Clients/Cloud/remote", 10)
+	put(t, home, "loose.txt", 1)
+	link(t, install, home, "Clients/link")
+	writeAt(t, home, ".dropbox/info.json", []byte(fmt.Sprintf(`{"personal":{"path":%q}}`, filepath.Join(home, "Clients/Cloud"))))
+	m := scanHome(t, home, nil)
+	if !slices.Equal(m.LocalFolders, []string{"Clients"}) {
+		t.Fatalf("local choices: %v", m.LocalFolders)
+	}
+	writeAt(t, state, "scan/choices.txt", []byte("move\tClients\nskip\tClients/archive\nmove\tClients/archive/keep\n"))
+	var out, errs bytes.Buffer
+	args := []string{"stage-selected", "--preview", "--home", home, "--state", state, "--install", install, "--data", data}
+	if rc := run(args, nil, &out, &errs); rc != 0 {
+		t.Fatalf("preview: %d %s", rc, errs.String())
+	}
+	for _, want := range []string{"Clients/active work/file", "Clients/archive/keep", "2 file(s), 15 bytes"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q: %s", want, out.String())
+		}
+	}
+	for _, excluded := range []string{"archive/omit", "Cloud/remote", "backup/internal"} {
+		if strings.Contains(out.String(), excluded) {
+			t.Fatalf("unexpected %q: %s", excluded, out.String())
+		}
+	}
+	dest := filepath.Join(t.TempDir(), "selected")
+	if err := stageSelected(home, state, data, install, dest, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := listSelected([]string{dest, "2"}, &out); err != nil || out.String() != "Clients/active work/file\x00Clients/archive/keep\x00" {
+		t.Fatalf("restore disagrees: %q %v", out.String(), err)
+	}
+	t.Setenv("HOME", home)
+	if err := listSelected([]string{dest, "2", filepath.Join(home, "Clients/archive")}, io.Discard); err == nil {
+		t.Fatal("accepted a destination inside the receiving data folder")
+	}
+	writeAt(t, home, ".dropbox/info.json", []byte(fmt.Sprintf(`{"personal":{"path":%q}}`, filepath.Join(home, "Clients"))))
+	if err := listSelected([]string{dest, "2", data}, io.Discard); err == nil {
+		t.Fatal("accepted a local folder that syncs on the receiving Mac")
+	}
+}
+
+func TestCustomFolderBoundaries(t *testing.T) {
+	for _, root := range []string{"Library", "library", ".hidden", "Applications", "APPLICATIONS", "Dropbox", "OneDrive - Personal", "migration-data", "Demo.app", "Work.vmwarevm", "code"} {
+		if selectable(root+"/file", false) {
+			t.Errorf("unexpected custom root %q", root)
+		}
+	}
+}
+
 func TestSelectedDeveloperFiles(t *testing.T) {
 	home, state := t.TempDir(), t.TempDir()
 	paths := []string{".config/nvim/init.lua", ".tmux.conf", ".config/opencode/skills/Review/SKILL.md", ".copilot/skills/test/SKILL.md"}

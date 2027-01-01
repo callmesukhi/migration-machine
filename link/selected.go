@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -58,14 +60,44 @@ func (s *scanner) noteDeveloper(rel string, info fs.FileInfo) {
 	s.devMu.Unlock()
 }
 
-func selectable(rel string, dir bool) bool {
-	if !fs.ValidPath(rel) || strings.ContainsAny(rel, "\t\r\n") {
+// Match reserved names even on a case-insensitive destination. Only ordinary
+// home folders qualify; a profile or Library needs its specific rules below.
+func localFolder(root string) bool {
+	if strings.HasPrefix(root, ".") || strings.ContainsAny(root, "/\x00\t\r\n") {
 		return false
 	}
+	lower := strings.ToLower(root)
+	switch lower {
+	case "", "library", "applications", "migration-data", "icloud drive":
+		return false
+	}
+	switch filepath.Ext(lower) {
+	case ".app", ".photoslibrary", ".utm", ".pvm", ".vmwarevm":
+		return false
+	}
+	for i := range unitRules {
+		r := &unitRules[i]
+		if len(r.segs) != 1 {
+			continue
+		}
+		if ok, _ := filepath.Match(strings.ToLower(r.Path), lower); ok {
+			return r.ID == "home-other" || r.ID == "home-files" || r.ID == "icloud-archive"
+		}
+	}
+	return false
+}
+
+func selectable(rel string, dir bool) bool {
 	root, _, _ := strings.Cut(rel, "/")
-	switch root {
-	case "Desktop", "Documents", "Downloads", "Music", "Movies", "Pictures":
-		return dir || rel != root
+	return selectableUnder(rel, dir, localFolder(root))
+}
+
+func selectableUnder(rel string, dir, local bool) bool {
+	if !fs.ValidPath(rel) || strings.ContainsAny(rel, "\x00\t\r\n") {
+		return false
+	}
+	if local {
+		return dir || strings.Contains(rel, "/")
 	}
 	if developerFiles[rel] {
 		return !dir
@@ -83,14 +115,46 @@ func selectable(rel string, dir bool) bool {
 
 // Validate the complete mounted selection before the shell places the first file.
 func listSelected(args []string, out io.Writer) error {
-	if len(args) != 2 {
+	if len(args) < 2 {
 		return refusef("expected a selected folder and file count")
 	}
 	want, err := strconv.Atoi(args[1])
 	if err != nil || want <= 0 {
 		return refusef("invalid selected file count")
 	}
+	var protected []string
+	home := os.Getenv("HOME")
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil && len(args) > 2 {
+		return err
+	}
+	s := &scanner{o: scanOptions{home: home}, realHome: realHome}
+	for _, dir := range args[2:] {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = real
+		}
+		if rel, ok := s.relOf(abs); ok {
+			protected = append(protected, strings.ToLower(rel)+"/")
+		}
+	}
+	if len(args) > 2 {
+		for rel := range s.dropboxFolders() {
+			protected = append(protected, strings.ToLower(rel)+"/")
+		}
+		desktop, documents := s.icloudFolders()
+		if desktop {
+			protected = append(protected, "desktop/")
+		}
+		if documents {
+			protected = append(protected, "documents/")
+		}
+	}
 	count := 0
+	local := map[string]bool{}
 	err = filepath.WalkDir(args[0], func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -102,8 +166,18 @@ func listSelected(args []string, out io.Writer) error {
 			return nil
 		}
 		rel, err := filepath.Rel(args[0], name)
-		if err != nil || !entry.Type().IsRegular() || !selectable(rel, false) {
+		root, _, _ := strings.Cut(rel, "/")
+		if _, ok := local[root]; !ok {
+			local[root] = localFolder(root)
+		}
+		if err != nil || !entry.Type().IsRegular() || !selectableUnder(rel, false, local[root]) {
 			return refusef("unexpected path in the selected files: %q", rel)
+		}
+		lower := strings.ToLower(rel) + "/"
+		for _, prefix := range protected {
+			if strings.HasPrefix(lower, prefix) {
+				return refusef("selected file overlaps a synced or migration-machine folder on this Mac: %q", rel)
+			}
 		}
 		count++
 		_, err = fmt.Fprintf(out, "%s\x00", rel)
@@ -129,10 +203,15 @@ func cmdSelected(args []string, out, errw io.Writer) int {
 	dest := flags.String("dest", "", "")
 	combined := flags.Bool("combined", false, "")
 	noEncryption := flags.Bool("no-encryption", false, "")
+	preview := flags.Bool("preview", false, "")
 	err := parseFlags(flags, args)
 	if err == nil {
-		if *combined {
+		if *preview && (*combined || *dest != "") {
+			err = refusef("preview requires no staging destination")
+		} else if *combined {
 			err = stageCombined(*home, *state, *data, *install, *dest, *noEncryption, out)
+		} else if !*preview && *dest == "" {
+			err = refusef("expected a staging destination")
 		} else {
 			err = stageSelected(*home, *state, *data, *install, *dest, out)
 		}
@@ -188,8 +267,9 @@ func stageCombined(home, state, data, install, dest string, noEncryption bool, o
 }
 
 func stageChoices(home, state, data, install, dest string, choices []Choice, out io.Writer) error {
-	if !filepath.IsAbs(home) || state == "" || data == "" || install == "" || dest == "" {
-		return refusef("expected home, state, data, install and staging folders")
+	preview := dest == ""
+	if !filepath.IsAbs(home) || state == "" || data == "" || install == "" {
+		return refusef("expected home, state, data and install folders")
 	}
 	real, err := filepath.EvalSymlinks(home)
 	if err != nil {
@@ -210,10 +290,10 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 		if !selectable(c.Path, true) && !selectable(c.Path, false) {
 			return refusef("unsupported selection ~/%s; choose personal files, developer settings or a skills folder, not a whole profile", c.Path)
 		}
-		if root == "Desktop" && desktop || root == "Documents" && documents || s.inDropbox(c.Path) {
+		if strings.EqualFold(root, "Desktop") && desktop || strings.EqualFold(root, "Documents") && documents || s.inDropbox(c.Path) {
 			return refusef("~/%s is in a synced folder; not copying it", c.Path)
 		}
-		roots[root] = true
+		roots[root] = false
 		pending[c.Path] = true
 		moveNames[strings.ToLower(c.Path)] = c.Path
 		for p := filepath.Dir(c.Path); p != "."; p = filepath.Dir(p) {
@@ -244,19 +324,46 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 		return err
 	}
 	s.rootDev = statOf(fi).dev
+	// Walk the actual directory entry, not a differently cased alias that
+	// could bypass a saved skip or a Dropbox root on macOS.
+	entries, err := readDir(home)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if _, wanted := roots[e.Name()]; wanted {
+			roots[e.Name()] = true
+		}
+	}
+	for root, found := range roots {
+		if !found {
+			return refusef("missing folder or spelling mismatch: ~/%s; check migrate scan", root)
+		}
+	}
 	var excluded []fs.FileInfo
-	for _, dir := range []string{state, data, install, filepath.Dir(dest)} {
+	dirs := []string{state, data, install}
+	if !preview {
+		dirs = append(dirs, filepath.Dir(dest))
+	}
+	for _, dir := range dirs {
 		info, err := os.Stat(dir)
+		if preview && dir == data && os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		excluded = append(excluded, info)
 	}
-	if err := os.Mkdir(dest, 0700); err != nil {
+	if preview {
+		section(out, "Selected files only (preview, no files copied)")
+	} else if err := os.Mkdir(dest, 0700); err != nil {
 		return err
 	}
 	count := 0
-	for root := range roots {
+	var size int64
+	for _, root := range slices.Sorted(maps.Keys(roots)) {
+		local := localFolder(root)
 		err := filepath.WalkDir(s.abs(root), func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -294,7 +401,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 			if strings.ContainsAny(rel, "\t\r\n") {
 				return refusef("cannot journal a selected path with tabs or line breaks: %q", rel)
 			}
-			if move && !selectable(rel, entry.IsDir()) {
+			if move && !selectableUnder(rel, entry.IsDir(), local) {
 				return refusef("unexpected file or folder at ~/%s", rel)
 			}
 			if entry.IsDir() {
@@ -320,10 +427,15 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 			if !move || !info.Mode().IsRegular() || entry.Name() == ".DS_Store" {
 				return nil
 			}
-			if err := copySelected(name, filepath.Join(dest, rel), info); err != nil {
+			if preview {
+				if _, err := fmt.Fprintf(out, "  %12d bytes  %s\n", info.Size(), shellTilde(rel)); err != nil {
+					return err
+				}
+			} else if err := copySelected(name, filepath.Join(dest, rel), info); err != nil {
 				return err
 			}
 			count++
+			size += info.Size()
 			delete(pending, rel)
 			return nil
 		})
@@ -339,6 +451,10 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 	}
 	if count == 0 {
 		return refusef("no regular files selected; nothing was published")
+	}
+	if preview {
+		_, err := fmt.Fprintf(out, "Selected: %d file(s), %d bytes. Existing files on the new Mac will be kept.\n", count, size)
+		return err
 	}
 	fmt.Fprintf(out, "Staged %d selected file(s) for encryption.\n", count)
 	return nil

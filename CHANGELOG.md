@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Select local home folders such as `~/Clients` with `migrate scan --move`.
+  `migrate scan --preview` lists the selected files and their total size
+  before capture. Restore adds missing files and keeps local versions.
+
 ### Changed
 - The one-line installer and Homebrew formula now install v0.7.0 from the
   verified release archive for Apple silicon and Intel.
