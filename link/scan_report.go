@@ -165,6 +165,22 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 
 	printApps(w, m, ro)
 	printAppData(w, m, ro)
+	if len(m.Bookmarks) > 0 {
+		section(w, "Browser bookmarks by profile")
+		info(w, "Quit browsers on both Macs. Existing bookmarks stay; browser sign-ins are not transferred.")
+		for i, b := range m.Bookmarks {
+			if !ro.all && i >= ro.top {
+				info(w, "and %d more: %s --all", len(m.Bookmarks)-i, ro.command)
+				break
+			}
+			info(w, "%s (%s), %s", b.Browser, b.Profile, humanBytes(b.Size))
+			if c := choiceAbove(b.Path, m.Choices); c != "" {
+				info(w, "  %s: %s", c, shellTilde(b.Path))
+			} else {
+				info(w, "  %s --move %s", ro.command, shellTilde(b.Path))
+			}
+		}
+	}
 
 	printSelections := func(title string, paths []string) {
 		if len(paths) == 0 {

@@ -15,6 +15,9 @@ import (
 
 // A directory selection covers its descendants, never the enclosing agent profile.
 var developerDirs = map[string]bool{
+	".claude/commands": true, ".claude/agents": true, ".copilot/agents": true,
+	".copilot/instructions": true, ".codex/prompts": true, ".cursor/rules": true,
+	".gemini/commands": true, ".config/opencode/agents": true, ".config/opencode/commands": true,
 	".agents/skills": true, ".copilot/skills": true, ".claude/skills": true,
 	".codex/skills": true, ".cursor/skills": true, ".gemini/skills": true,
 	".config/opencode/skills": true, ".config/github-copilot/skills": true,
@@ -27,6 +30,8 @@ var developerDirs = map[string]bool{
 }
 
 var developerFiles = map[string]bool{
+	".claude/CLAUDE.md": true, ".codex/AGENTS.md": true, ".gemini/GEMINI.md": true,
+	".copilot/copilot-instructions.md": true, ".agents/AGENTS.md": true,
 	".vimrc": true, ".ideavimrc": true, ".tmux.conf": true, ".editorconfig": true,
 	".wezterm.lua": true, ".config/starship.toml": true, ".ripgreprc": true,
 	"Library/Developer/Xcode/UserData/IDETemplateMacros.plist": true,
@@ -100,6 +105,9 @@ func selectableUnder(rel string, dir, local bool) bool {
 		return dir || strings.Contains(rel, "/")
 	}
 	if developerFiles[rel] {
+		return !dir
+	}
+	if browser, _ := bookmark(rel); browser != "" {
 		return !dir
 	}
 	if developerDirs[rel] {
