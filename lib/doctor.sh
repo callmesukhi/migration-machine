@@ -120,7 +120,7 @@ phase_status() {
   local ph="$1" label="$2" out new chg same pend warns
   out="$(MIGRATE_VERIFIED=1 MIGRATE_NO_LOG=1 /bin/bash "$LIB_DIR/restore.sh" --plan --only "$ph" 2>&1)"
   new="$(printf '%s\n' "$out" | grep -c '^  NEW ')"
-  chg="$(printf '%s\n' "$out" | grep -c '^  CHG ')"
+  chg="$(printf '%s\n' "$out" | grep -Ec '^  (KEEP|CHG) ')"
   same="$(printf '%s\n' "$out" | sed -n 's/^Plan: .* changed, \([0-9]*\) already identical.*/\1/p' | head -1)"
   pend="$(printf '%s\n' "$out" | grep -E '^  (EXT|NODE|py|rb|NPM|PIPX|CARGO|ASDF) ' | grep -vc '^$')"
   warns="$(printf '%s\n' "$out" | grep '^WARN: ')"
@@ -136,7 +136,7 @@ phase_status() {
     return
   fi
   [ "$new" -gt 0 ] && check_warn "$label: $new missing. Run: migrate restore --only $ph"
-  [ "$chg" -gt 0 ] && check_warn "$label: $chg differ from the capture (edited since, or not restored yet). See: migrate restore --plan --diff --only $ph"
+  [ "$chg" -gt 0 ] && check_warn "$label: $chg differ from the capture and will be kept. Compare with: migrate restore --plan --diff --only $ph"
   [ "$pend" -gt 0 ] && check_warn "$label: $pend item(s) still to install. Run: migrate restore --only $ph"
   if [ -n "$warns" ]; then
     # A here-document, not a pipe: bash 3.2 would run a piped loop in a subshell and lose the warning count.

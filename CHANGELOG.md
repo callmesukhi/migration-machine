@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format is based on
   See [docs/SCAN.md](docs/SCAN.md).
 
 ### Changed
+- Restore keeps existing files and links by default, including with `--yes`.
+  `--plan --diff` compares kept files. Use `--replace-existing` to opt in to
+  backed-up replacements. Selected files and protected app data stay add-only.
 - Regular `capture` and `send` apply saved scan choices. Selected files join
   the encrypted bundle and restore only when missing. `capture --selected`
   still makes a separate transfer without the usual backup.

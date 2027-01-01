@@ -90,7 +90,7 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
    ```
 
    `verify` refuses a folder that is still syncing, has files missing or changed, or whose fingerprint differs. A missing `SHA256SUMS` (a capture from an older version) only warns.
-2. Look before you leap. `--plan` lists every file it would add (`NEW`) or change (`CHG`) and every preference domain it would import, and changes nothing. Add `--diff` to see the text changes (anything that looks like a credential is hidden):
+2. Look before you leap. `--plan` lists files to add (`NEW`), local versions to keep (`KEEP`) and preferences to import. It does not open the encrypted bundle. Add `--diff` to compare text files (anything that looks like a credential is hidden):
 
    ```bash
    ./migrate --data ~/Sync/migration restore --plan --diff
@@ -102,7 +102,7 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
 
 3. Restore. Whatever it replaces is copied to `~/.migration-machine-state/restores/<run>/backup` first, and the run can be undone:
 
-   For Alfred, Hammerspoon and espanso, `KEEP` means a different file already exists on the new Mac. Restore adds missing files only in those app folders. Other phases, including dotfiles, can still replace files.
+   `--yes` skips confirmations, not conflict checks. To replace ordinary files deliberately, preview with `migrate restore --only dotfiles --replace-existing --plan --diff`, then remove `--plan --diff` to apply. `CHG` marks replacements. Without `--only`, the flag applies across phases. Selected files and the protected Alfred, Hammerspoon and espanso folders always keep existing files. If a regular encrypted file conflicts, restore warns and does not mark the bundle fully restored. Check the `KEEP` lines before retrying.
 
    For captured app and macOS preferences, matching keys take the old Mac's value. Keys only on the new Mac stay, even inside nested dictionaries. Lists are one value, not combined. Quit the apps first. Merging existing preferences requires Python 3 (included with the Command Line Tools). If a merge fails, restore leaves that domain alone and reports the error.
 

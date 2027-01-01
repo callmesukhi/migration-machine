@@ -72,7 +72,7 @@ If you run it for real, a PR adding a row here is the most valuable contribution
 - **Captures** dotfiles, `~/.config`, a Homebrew `Brewfile`, editor settings and extensions, language toolchains (node, python, ruby, global packages), app preference plists, macOS system defaults, and browser bookmarks. Secrets (SSH/GPG keys, tokens, and any dotfile that holds a credential) go into an AES-256 encrypted disk image, never plaintext.
 - **Moves your code.** Each git repository in your code folders is cloned again on the new Mac from its remote, then gets back what only the old Mac had: commits on no remote, branches, tags, notes and other refs of its own, stashes, staged and unstaged changes, untracked files, git-ignored secret files such as `.env`, hooks (with their helper files) and `.git/info`. That work travels in the encrypted bundle. Restore checks that each repository matches the old Mac exactly, and `undo` moves a restored repository aside instead of deleting it.
 - **Verifies** the data folder before you trust it: complete, unchanged (`SHA256SUMS` plus a short fingerprint you note down), bundle encrypted, no plaintext credentials.
-- **Restores** without destroying anything: `--plan` shows every file it would add or change, an overwritten file is backed up on the new Mac first, and identical files are left alone.
+- **Restores** missing files and keeps existing ones, even with `--yes`. Preview conflicts with `restore --plan --diff`. Preference imports merge settings separately.
 - **Checks the result** with `doctor` instead of trusting that "it finished" means "it works".
 - **Walks you through the rest.** Apple lets only you turn app permissions back on and sign in again. `migrate finish` lists exactly what the old Mac had (Full Disk Access, Accessibility, Screen Recording and Input Monitoring per app, GitHub CLI, AWS SSO and Docker sign-ins kept in the Keychain, iCloud, the App Store), opens the right System Settings page or runs the sign-in command, checks that it worked, and saves a final report.
 - **Undoes** a restore from its journal (`migrate undo`).
@@ -101,7 +101,7 @@ Both Macs on the same Wi-Fi (or joined by a Thunderbolt or USB-C cable):
 ./migrate send
 
 # NEW Mac: receive already checked the data and showed the plan
-./migrate restore                                # backs up whatever it replaces
+./migrate restore                                # keeps existing files, merges preferences
 ./migrate doctor                                 # does the machine match the capture?
 ./migrate finish                                 # the permissions and sign-ins only you can do
 ./migrate undo --dry-run                         # changed your mind? see what undo would do
@@ -191,7 +191,8 @@ migrate --data NEW_DIR capture --selected     encrypt chosen personal files, dev
 migrate [--data DIR] verify [--secrets]       check the data folder is complete and untampered
 migrate [--data DIR] verify --fingerprint ID  ...and that it is the capture you noted down
 migrate [--data DIR] restore --plan [--diff]  NEW Mac: show what would change, change nothing
-migrate [--data DIR] restore [--yes]          restore captured config (backs up what it replaces)
+migrate [--data DIR] restore [--yes]          add missing files and keep local versions
+migrate restore --only dotfiles --replace-existing  opt in to backed-up replacements in this phase
 migrate [--data DIR] restore --only PHASE     one phase: brew dotfiles config editors apps macos
                                               browser fonts extras toolchains secrets repos
 migrate [--data DIR] doctor [--online]        NEW Mac: compare this machine with the capture

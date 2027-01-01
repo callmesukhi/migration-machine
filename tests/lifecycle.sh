@@ -269,7 +269,8 @@ reseal
 before="$(snap "$H")"; prefs_before="$(snap "$P")"
 run "" restore --plan
 check "R1 plan reports the missing nvm as a finding (exit 3)" rc_is 3
-check "R1 plan lists a changed file with its line counts" out_has "CHG"
+check "R1 plan keeps local dotfiles" out_has 'KEEP ~/.zshrc'
+check "R1 plan does not propose replacements" out_lacks '  CHG '
 check "R1 plan lists new files" out_has "NEW"
 check "R1 plan changes no files" test "$before" = "$(snap "$H")"
 check "R1 plan changes no preferences" test "$prefs_before" = "$(snap "$P")"
@@ -280,11 +281,12 @@ run "" restore --yes
 check "R2 restore with a failing extension exits 3 (warning, not silent)" rc_is 3
 check "R2 the failing extension is named" out_has "bad.broken-extension"
 check "R2 new dotfile is placed" file_has "$H/.gitconfig" "Test User"
-check "R2 changed file is overwritten" file_has "$H/.zshrc" "EDITOR=vim"
+check "R2 --yes keeps local dotfiles" file_has "$H/.zshrc" "old content"
+check "R2 --yes keeps local editor settings" file_has "$H/Library/Application Support/Code/User/settings.json" '"old": true'
 run_dir="$(ls -d "$S"/restores/restore-* 2>/dev/null | head -1)"
-check "R2 the old file is backed up on this Mac" file_has "$run_dir/backup/.zshrc" "old content"
+check "R2 kept files need no backup" absent "$run_dir/backup/.zshrc"
 check "R2 the backup lives outside the data folder" bash -c '! find "$1" -name "old content" | grep -q .' _ "$D"
-check "R2 the journal records the change" file_has "$run_dir/journal.tsv" "$H/.zshrc"
+check "R2 undo cannot remove kept files" bash -c '! grep -qF "$2" "$1"' _ "$run_dir/journal.tsv" "$H/.zshrc"
 check "R2 preferences were imported through the fake defaults" exists "$P/com.apple.dock.plist"
 check "R2 the Dock restart used the fake killall" file_has "$FL" "killall Dock"
 check "R2 the missing extension install was attempted" file_has "$FL" "--install-extension ms-python.python"
@@ -293,6 +295,12 @@ nruns_before="$(ls "$S/restores" | wc -l | tr -d ' ')"
 run "" restore --yes --only dotfiles
 check "R3 a second run changes nothing and says so" rc_is 0
 check "R3 a no-op run creates no new run folder" test "$nruns_before" = "$(ls "$S/restores" | wc -l | tr -d ' ')"
+run "" restore --plan --replace-existing --only dotfiles
+check "R3 explicit replacement is visible in the plan" out_has 'CHG  ~/.zshrc'
+run "" restore --yes --replace-existing --only dotfiles
+check "R3 explicit replacement installs captured content" file_has "$H/.zshrc" "EDITOR=vim"
+run "" undo --yes
+check "R3 explicit replacement can be undone" file_has "$H/.zshrc" "old content"
 
 # R4: --diff hides anything that looks like a credential.
 sandbox r4; seed_home; seed_token; XENV=(CAPTURE_SECRETS=0 CAPTURE_SCAN=0)
@@ -367,13 +375,20 @@ if [ "$MAC" = 1 ]; then
   check "S1 no mount or temp folder left behind" bash -c 'ls "$1"/migmnt.* >/dev/null 2>&1 && exit 1; mount | grep -q migmnt && exit 1; exit 0' _ "$TM"
 
   echo 'pre-existing' > "$H/.zprofile"
+  mkdir -m 700 "$H/.ssh"
+  echo local > "$H/.ssh/local.conf"; chmod 640 "$H/.ssh/local.conf"
   run "$PASS1\n" restore --yes --only secrets
+  check "S2 withheld config conflict is reported" rc_is 3
+  check "S2 the local profile stays" file_has "$H/.zprofile" pre-existing
+  check "S2 unrelated SSH files retain their modes" mode_is "$H/.ssh/local.conf" "-rw-r-----"
+  check "S2 partial secrets restore has no receipt" absent "$S/receipts/secrets"
+  run "$PASS1\n" restore --yes --only secrets --replace-existing
   check "S2 the right passphrase succeeds" rc_is 0
   check "S2 the key is restored" file_has "$H/.ssh/id_ed25519" "BEGIN OPENSSH"
   check "S2 the key is private (600)" mode_is "$H/.ssh/id_ed25519" "-rw-------"
   check "S2 ~/.ssh is private (700)" mode_is "$H/.ssh" "drwx------"
   check "S2 a withheld credential file is restored from the bundle" file_has "$H/.zprofile" "$FAKE_TOKEN"
-  check "S2 the file it replaced was backed up" file_has "$(ls -d "$S"/restores/restore-*/backup | head -1)/.zprofile" "pre-existing"
+  check "S2 the file it replaced was backed up" file_has "$(ls -d "$S"/restores/restore-*/backup | tail -1)/.zprofile" "pre-existing"
   check "S2 the receipt is written" exists "$S/receipts/secrets"
 
   # A key that was already on the machine must not make the step look done.
@@ -802,7 +817,7 @@ echo '<plist><dict><key>settings</key><dict><key>size</key><integer>10</integer>
 run "" restore --plan --only apps
 check "Apps plan keeps conflicting files" out_has "KEEP"
 check "Apps plan adds nothing" absent "$H/.hammerspoon/extra.lua"
-run "" restore --yes --only apps
+run "" restore --yes --only apps --replace-existing
 check "Apps merge succeeds" rc_is 0
 check "Apps keep the new Mac's files" file_has "$H/.hammerspoon/init.lua" destination
 check "Apps add missing files" file_has "$H/.hammerspoon/extra.lua" extra
@@ -824,7 +839,7 @@ check "Apps preserve the invalid original" file_has "$P/org.hammerspoon.Hammersp
 check "Apps do not add files through a linked folder" absent "$SB/elsewhere/extra.lua"
 
 undo_world u1
-run "" restore --yes
+run "" restore --yes --replace-existing
 check "U1 restore applied" bash -c '[ "$1" = 0 ] || [ "$1" = 3 ]' _ "$RC"
 check "U1 a new dotfile was added" file_has "$H/.gitconfig" "Test User"
 check "U1 an existing dotfile was replaced" file_has "$H/.zshrc" "EDITOR=vim"
@@ -899,9 +914,9 @@ check "U2 an unknown flag is a usage error (exit 2)" rc_is 2
 
 # Two runs: undo is a stack, and never clobbers a later run's result.
 undo_world u3
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 check "U3 two runs were journaled" test "$(nruns)" = 2
 R1="$(run_id 1)"; R2="$(run_id 2)"
 check "U3 the second run replaced the first run's file" file_has "$H/.zshrc" "second version"
@@ -918,9 +933,9 @@ check "U3 and the original file is back" file_has "$H/.zshrc" "old content"
 
 # --all walks every run newest first.
 undo_world u4
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 run "" undo --yes --all
 check "U4 --all undoes every run (exit 0)" rc_is 0
 check "U4 the original file is back" file_has "$H/.zshrc" "old content"
@@ -1036,6 +1051,8 @@ mkdir -p "$H/.config/nvim" "$H/themes-other"; echo keep > "$H/themes-other/b.vim
 ln -s "$H/themes-other" "$H/.config/nvim/colors"
 OTHER="$H/themes-other"
 run "" restore --yes --only extras
+check "F5 default restore leaves the local link alone" test "$(readlink "$H/.config/nvim/colors")" = "$OTHER"
+run "" restore --yes --only extras --replace-existing
 check "F5 the link itself is replaced" test "$(readlink "$H/.config/nvim/colors")" = "$OLDLINK"
 check "F5 nothing is left inside the folder the old link pointed at" bash -c 'ls "$1"/*.migrate-tmp.* >/dev/null 2>&1 && exit 1; exit 0' _ "$OTHER"
 check "F5 that folder is untouched" file_has "$OTHER/b.vim" keep
@@ -1140,6 +1157,8 @@ mkdir -p "$H/bin"; printf '#!/bin/sh\necho hi\n' > "$H/bin/tool"; chmod 644 "$H/
 run "" restore --plan --only extras
 check "G4 the plan lists the permission change" out_has "(permissions only)"
 run "" restore --yes --only extras
+check "G4 default restore preserves the local mode" test ! -x "$H/bin/tool"
+run "" restore --yes --only extras --replace-existing
 check "G4 restore makes the tool executable again" test -x "$H/bin/tool"
 run "" restore --plan --only extras
 check "G4 a second plan has nothing to change for it" out_lacks "bin/tool"
@@ -1491,9 +1510,9 @@ check "L1 and its check does not pass on a receipt for the earlier bundle" \
 
 # --- L2: --all --dry-run previews a file two runs changed as a real undo does it ---
 undo_world l2
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 echo 'second version' > "$D/payload/dotfiles/.zshrc"; reseal
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 check "L2 two runs changed .zshrc" test "$(nruns)" = 2
 before_h="$(snap "$H")"
 run "" undo --all --dry-run
@@ -1548,7 +1567,7 @@ if [ "$MAC" = 1 ]; then
   run "$GOODIN" capture
   newhome_for_restore
   mkdir -p "$H/.private-service"; echo 'api_key=abc' > "$H/.private-service/creds"; chmod 644 "$H/.private-service/creds"
-  run "$PASS1\n" restore --yes --only secrets
+  run "$PASS1\n" restore --yes --only secrets --replace-existing
   check "N2 restoring the bundle exits 0" rc_is 0
   check "N2 the credential is private again (600)" mode_is "$H/.private-service/creds" "-rw-------"
   check "N2 the change went through the journal" awk -F '\t' -v d="$H/.private-service/creds" '$1 == "CHG" && $3 == d {f = 1} END {exit !f}' "$(ls -d "$S"/restores/restore-*/journal.tsv | head -1)"
@@ -1565,7 +1584,7 @@ cat > "$SB/jcp/cp" <<'JCP'
 #!/bin/bash
 for a; do last="$a"; done
 case "$last" in
-  *.migrate-tmp.*)
+  *.migrate-tmp.*|*/.migrate.??????)
     for j in "$MIGRATE_STATE_DIR"/restores/*/journal.tsv; do
       [ -f "$j" ] && rm -f "$j" && mkdir "$j"
     done ;;
@@ -1575,7 +1594,7 @@ JCP
 chmod +x "$SB/jcp/cp"
 before_h="$(snap "$H")"
 XENV=(PATH="$SB/jcp:$FAKEBIN:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin")
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 XENV=()
 check "N3 a restore whose undo journal cannot be written fails (exit 1)" rc_is 1
 check "N3 it says why" out_has "could not write the undo journal"
@@ -1612,7 +1631,7 @@ sandbox p2; seed_home; chmod 600 "$H/.zshrc"
 XENV=(CAPTURE_SECRETS=0); run "" capture; XENV=()
 newhome_for_restore
 echo 'export EDITOR=vim' > "$H/.zshrc"; chmod 644 "$H/.zshrc"
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 check "P2 the restore made ~/.zshrc private" mode_is "$H/.zshrc" "-rw-------"
 run "" undo --all --dry-run
 check "P2 the preview says it will be restored" out_has "RESTORE"
@@ -1666,7 +1685,7 @@ if [ "$MAC" = 1 ]; then
   newhome_for_restore
   mkdir -p "$H/.private-service"; chmod 755 "$H/.private-service"
   echo 'shared=1' > "$H/.private-service/shared"; chmod 644 "$H/.private-service/shared"
-  run "$PASS1\n" restore --yes --only secrets
+  run "$PASS1\n" restore --yes --only secrets --replace-existing
   check "Q1 restoring the bundle exits 0" rc_is 0
   check "Q1 a new credential in an open folder is private (600)" mode_is "$H/.private-service/creds" "-rw-------"
   check "Q1 an identical file that others could read is made private too" mode_is "$H/.private-service/shared" "-rw-------"
@@ -1674,7 +1693,7 @@ if [ "$MAC" = 1 ]; then
   check "Q1 the public key keeps its usual 644" mode_is "$H/.ssh/id_ed25519.pub" "-rw-r--r--"
   run "$PASS1\n" restore --yes --only secrets
   check "Q1 a second restore finds nothing to change" bash -c '[ "$(ls -d "$1"/restores/restore-* | wc -l | tr -d " ")" = 1 ]' _ "$S"
-  # fix_secret_permissions changed the .pub file after it was journaled; that is not an edit.
+  # The journal should reflect the final public key mode.
   run "" undo --yes
   check "Q1 undo exits 0" rc_is 0
   check "Q1 undo keeps nothing it restored" out_has "0 kept"
@@ -1686,7 +1705,7 @@ fi
 
 # --- Q2: a chmod since the restore counts as an edit ---------------------------
 undo_world q2
-run "" restore --yes --only dotfiles
+run "" restore --yes --only dotfiles --replace-existing
 check "Q2 the restore replaced ~/.zshrc" file_has "$H/.zshrc" "EDITOR=vim"
 chmod 600 "$H/.zshrc"
 run "" undo --yes
@@ -1804,7 +1823,7 @@ printf '\n== review follow-ups, round 12 ==\n'
 # settled are the user's again: the retry must not overwrite or delete them.
 undo_world t1
 printf 'old git\n' > "$H/.gitconfig"
-run "" restore --yes
+run "" restore --yes --replace-existing
 RID="$(run_id 1)"
 echo 'edited later' >> "$H/.gitconfig"
 rm -f "$H/.config/starship.toml"
