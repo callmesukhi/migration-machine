@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- The one-line installer and Homebrew formula now install v0.7.0 from the
+  verified release archive for Apple silicon and Intel.
+
 ## [0.7.0] - 2027-01-01
 
 Use v0.7.0 on both Macs. Before sending, run `migrate scan` to review saved

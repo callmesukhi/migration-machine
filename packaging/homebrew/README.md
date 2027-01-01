@@ -26,7 +26,7 @@ setup you do on GitHub; this folder holds the source of truth.
 
 ## Releasing a new version
 
-The formula pins a stable release via `url` + `sha256` (currently `v0.6.0`, from its release asset).
+The formula pins a stable release via `url` + `sha256` (currently `v0.7.0`, from its release asset).
 `--HEAD` is still available for installing the latest `main`:
 
 ```bash
