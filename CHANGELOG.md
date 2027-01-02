@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- The one-line installer and Homebrew formula now install v0.8.0 from the
+  verified release archive for Apple silicon and Intel.
+
 ## [0.8.0] - 2027-01-02
 
 Use v0.8.0 on both Macs. Home mode is optional: review the additional files
