@@ -206,6 +206,11 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 		settings = append(settings, b.Path)
 	}
 	printSelections("Browser settings (portable display and download options only)", settings)
+	var dictionaries []string
+	for _, b := range m.Dictionaries {
+		dictionaries = append(dictionaries, b.Path)
+	}
+	printSelections("Browser spelling dictionaries", dictionaries)
 
 	if len(m.Choices) > 0 {
 		section(w, fmt.Sprintf("Your choices: %d", len(m.Choices)))

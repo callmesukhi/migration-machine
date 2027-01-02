@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
@@ -52,23 +53,38 @@ func stageHome(home, state, data, install, dest string, preview, noEncryption bo
 			return refusef("stale or protected scan choice: %s; reset it before home capture", shellTilde(c.Path))
 		}
 	}
+	var report *os.File
+	var buffer *bufio.Writer
+	if !preview {
+		report, err = os.OpenFile(dest+".coverage", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		defer report.Close()
+		buffer = bufio.NewWriter(report)
+		out = buffer
+	}
+	for _, c := range choices {
+		if c.Choice == choiceSkip {
+			fmt.Fprintf(out, "SKIP %q: saved choice (nested moves still apply)\n", c.Path)
+		}
+	}
 	for _, it := range m.Items {
 		switch {
 		case it.Choice != "":
-			if preview && it.Choice == choiceSkip {
-				fmt.Fprintf(out, "  SKIP %s: saved choice (nested moves still apply)\n", shellTilde(it.Path))
-			}
 			continue
+		case it.Suggested == Ask || it.Suggested == Cloud:
+			fmt.Fprintf(out, "REVIEW %q: %q\n", it.Path, it.Why)
+		case it.Suggested == Rebuild:
+			fmt.Fprintf(out, "REBUILD %q: %q\n", it.Path, it.Why)
 		case it.Suggested != Move || it.Link != "" || !it.Measured:
-			if preview {
-				fmt.Fprintf(out, "  SKIP %s: %s\n", shellTilde(it.Path), it.Why)
-			}
+			fmt.Fprintf(out, "SKIP %q: %q\n", it.Path, it.Why)
 		case localFolder(it.Path) && selectableUnder(it.Path, it.localDir, true):
 			add(it.Path)
 		case os.Getenv("CAPTURE_DEV") != "0" && (portableConfig(it.Path) || it.Rule == "code"):
 			add(it.Path)
-		case preview:
-			fmt.Fprintf(out, "  REVIEW %s: not copied as a whole; check regular backup or app-specific choices\n", shellTilde(it.Path))
+		default:
+			fmt.Fprintf(out, "REVIEW %q: not copied as a whole; check the regular backup or the app's export options\n", it.Path)
 		}
 	}
 	if os.Getenv("CAPTURE_DEV") != "0" {
@@ -90,9 +106,18 @@ func stageHome(home, state, data, install, dest string, preview, noEncryption bo
 		for _, b := range m.BrowserSettings {
 			add(b.Path)
 		}
+		for _, b := range m.Dictionaries {
+			add(b.Path)
+		}
 	}
-	if m.ProblemsCopy > 0 {
-		fmt.Fprintf(out, "REVIEW: scan could not check %d location(s). Run migrate scan for details.\n", m.ProblemsCopy)
+	for _, p := range m.Problems {
+		fmt.Fprintf(out, "UNRESOLVED %q: %s; check access on the old Mac and rescan\n", p.Path, p.Reason)
+	}
+	if more := m.ProblemsTotal - len(m.Problems); more > 0 {
+		fmt.Fprintf(out, "UNRESOLVED %d additional scan problems; check access and rescan\n", more)
+	}
+	if m.ProblemsTotal > 0 {
+		fmt.Fprintf(out, "REVIEW: scan could not check %d location(s). Run migrate scan for details.\n", m.ProblemsTotal)
 		if !preview {
 			if err := os.WriteFile(dest+".incomplete", []byte("incomplete\n"), 0600); err != nil {
 				return err
@@ -102,7 +127,13 @@ func stageHome(home, state, data, install, dest string, preview, noEncryption bo
 	if preview {
 		fmt.Fprintln(out, "Home additions to the regular backup. Review SKIP and REVIEW lines before sending.")
 	}
-	return stagePlan(home, state, data, install, dest, choices, noEncryption, out)
+	if err := stagePlan(home, state, data, install, dest, choices, noEncryption, out); err != nil {
+		return err
+	}
+	if buffer != nil {
+		return buffer.Flush()
+	}
+	return nil
 }
 
 func portableConfig(rel string) bool {

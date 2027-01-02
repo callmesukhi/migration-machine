@@ -119,6 +119,9 @@ func selectableUnder(rel string, dir, local bool) bool {
 	if browser, _ := browserSettings(rel); browser != "" {
 		return !dir
 	}
+	if browser, _ := browserDictionary(rel); browser != "" {
+		return !dir
+	}
 	if developerDirs[rel] {
 		return dir
 	}
@@ -449,7 +452,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 				return nil
 			}
 			if s.inDropbox(rel) {
-				fmt.Fprintf(out, "Skipping synced folder: ~/%s\n", rel)
+				fmt.Fprintf(out, "Skipping synced folder: %q\n", rel)
 				if entry.IsDir() {
 					return filepath.SkipDir
 				}
@@ -460,7 +463,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 				return err
 			}
 			if statOf(info).dev != s.rootDev || info.Mode()&os.ModeSymlink != 0 {
-				fmt.Fprintf(out, "Skipping link or other disk: ~/%s\n", rel)
+				fmt.Fprintf(out, "Skipping link or other disk: %q\n", rel)
 				if entry.IsDir() {
 					return filepath.SkipDir
 				}
@@ -505,9 +508,7 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 							delete(unseenSkips, skip)
 						}
 					}
-					if preview {
-						fmt.Fprintf(out, "  SKIP %s: %s\n", shellTilde(rel), reason)
-					}
+					fmt.Fprintf(out, "  SKIP %s: %s\n", shellTilde(rel), reason)
 					if parents[rel] {
 						index[rel] = Choice{Path: rel, Choice: choiceSkip}
 						return nil
@@ -537,6 +538,9 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 				return nil
 			}
 			if !move || !info.Mode().IsRegular() || entry.Name() == ".DS_Store" {
+				if move {
+					fmt.Fprintf(out, "SKIP %q: special file or Finder metadata\n", rel)
+				}
 				return nil
 			}
 			length := info.Size()

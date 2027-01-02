@@ -26,6 +26,9 @@ func TestHomePlan(t *testing.T) {
 		"Downloads/work.mobileconfig", "Downloads/export.p12", "Downloads/login.keychain-db",
 		appSupport + "Studio/Templates/test", appSupport + "Google/Chrome/Profile 2/Bookmarks",
 		appSupport + "Google/Chrome/Profile 2/Cookies",
+		appSupport + "Google/Chrome/Profile 2/Custom Dictionary.txt",
+		appSupport + "Firefox/Profiles/first.default/persdict.dat",
+		appSupport + "Studio/Keymaps/user.json",
 	} {
 		put(t, home, p, 5)
 	}
@@ -43,7 +46,7 @@ func TestHomePlan(t *testing.T) {
 	if b, err := os.ReadFile(dest + ".repos"); err != nil || string(b) != "code/project\n" {
 		t.Fatalf("missing Git handoff: %q (%v)", b, err)
 	}
-	if err := listSelected([]string{dest, "11"}, &result); err != nil {
+	if err := listSelected([]string{dest, "14"}, &result); err != nil {
 		t.Fatalf("%v: %q", err, result.String())
 	}
 	for _, rel := range []string{"notes.txt", "Clients/new", "Clients/package.json", "Clients/archive/keep", "Clients/node_modules/module/a", ".claude/commands/plan.md", ".codex/AGENTS.md", appSupport + "Google/Chrome/Profile 2/Bookmarks", appSupport + "Studio/Templates/test"} {
@@ -51,8 +54,13 @@ func TestHomePlan(t *testing.T) {
 			t.Errorf("missing %q from capture or preview", rel)
 		}
 	}
+	for _, p := range []string{"Custom Dictionary.txt", "persdict.dat", "Keymaps/user.json"} {
+		if !strings.Contains(result.String(), p+"\x00") {
+			t.Errorf("not carried: %s", p)
+		}
+	}
 	if !strings.Contains(result.String(), "code/loose\x00") || !strings.Contains(result.String(), ".gitconfig\x00") ||
-		!strings.Contains(preview.String(), "11 file(s), 55 bytes") {
+		!strings.Contains(preview.String(), "14 file(s), 70 bytes") {
 		t.Fatal(preview.String())
 	}
 	if _, err := os.Stat(filepath.Join(dest, "Delivery")); !os.IsNotExist(err) {

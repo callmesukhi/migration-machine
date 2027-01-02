@@ -508,6 +508,11 @@ write_report() {
       say "  (the data folder has no capture report)"
     fi
     say ""
+    if [ "$(report_value home_coverage)" = 1 ]; then
+      say "Home files (checked by migrate doctor)"
+      printf '%s\n' "$doc" | grep -E 'Home: [0-9]+ verified|Home report: ' || say "  No complete home check available. Run migrate doctor."
+      say ""
+    fi
     say "Not in place yet (from migrate doctor)"
     line="$(printf '%s\n' "$doc" | grep -E '^  \[(warn|FAIL)\] ')"
     if [ -n "$line" ]; then printf '%s\n' "$line"; else say "  nothing: doctor found this Mac matches the capture"; fi

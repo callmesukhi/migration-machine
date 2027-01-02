@@ -1277,6 +1277,7 @@ write_reports() {
     echo "host=$(hostname -s 2>/dev/null)"
     echo "tool_version=${MIGRATE_VERSION:-dev}"
     if [ "$WHOLE" = 1 ]; then echo 'scope=home'; fi
+    if [ "$WHOLE" = 1 ]; then echo 'home_coverage=1'; fi
   } > "$S_MANIFEST/machine.txt"
   {
     echo "Capture report"
@@ -1378,6 +1379,13 @@ main() {
     log "Full log:    $LOG"
     finish_code
     exit $?
+  fi
+  if [ "$WHOLE" = 1 ]; then
+    local coverage_dir="$S_SECRETS/.migration-machine"
+    if [ -L "$coverage_dir" ] || [ -e "$coverage_dir/home-coverage.txt" ] || [ -L "$coverage_dir/home-coverage.txt" ] ||
+       ! mkdir -p "$coverage_dir" || ! mv "$STAGE/selected.coverage" "$coverage_dir/home-coverage.txt"; then
+      fail "could not include the encrypted home coverage report"; exit "$EXIT_FAIL"
+    fi
   fi
   if [ -d "$STAGE/selected" ]; then
     local meta="$S_SECRETS/.migration-machine"

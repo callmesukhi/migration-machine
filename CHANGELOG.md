@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- Home mode includes browser spelling dictionaries and more app assets.
+  Restore records file outcomes privately. `doctor` rechecks restored
+  content and `finish` links the coverage report to the capture fingerprint.
 - Home mode includes portable Chromium display and download settings by
   profile. Existing profile files stay untouched. Home-path rewriting now
   handles read-only settings without changing the source or final permissions.

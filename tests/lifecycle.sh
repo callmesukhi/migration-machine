@@ -2195,7 +2195,7 @@ SECURITY
     run "" scan --preview --home
     check "Home preview succeeds" rc_is 0
     check "Home preview shows the second profile" out_has "Profile 2/Bookmarks"
-    check "Home preview omits skipped work" out_lacks "Clients/skip"
+    check "Home preview explains skipped work" out_has 'SKIP "Clients/skip"'
     check "Home preview excludes session data" out_lacks "Profile 2/Cookies"
     OLDSB="$SB"; side old
     sandbox homenew; NEWSB="$SB"; D="$SB/received"; side new
@@ -2226,6 +2226,20 @@ SECURITY
     check "Home includes local agent commands" file_has "$H/.claude/commands/task.md" command
     check "Home excludes agent activity" absent "$H/.claude/history.jsonl"
     check "Home excludes the keychain database" absent "$H/Library/Keychains/login.keychain-db"
+    report="$(find "$S" -name 'home-*.txt' | head -1)"
+    check "Home report stays private" mode_is "$report" "-rw-------"
+    check "Home report lists skipped paths" file_has "$report" 'SKIP "Clients/skip"'
+    check "Home report distinguishes local conflicts" file_has "$report" "$(printf 'KEPT\t-\tClients/report')"
+    check "Home report never becomes user content" absent "$H/.migration-machine/home-coverage.txt"
+    run "" doctor
+    check "Home doctor checks final rewritten bytes" out_has "0 changed or missing"
+    echo edited > "$H/loose.txt"
+    run "" doctor
+    check "Home doctor names changes after restore" out_has 'Check "loose.txt"'
+    run "q\n" finish --offline
+    check "Home final report includes the live check" file_has "$S/finish-report.txt" "1 changed or missing"
+    check "Home final report locates the coverage file" file_has "$S/finish-report.txt" "$report"
+    echo local > "$H/loose.txt"
     run "$PASS1\n" restore --yes --only repos
     check "Home restores a discovered repository" file_has "$H/Projects/repo/README" project
     run "" undo --yes

@@ -94,6 +94,24 @@ automatically. Only supported locations inside those folders are portable.
 The selected-file path rejects Keychain databases, `.mobileconfig`, `.p12`
 and `.pfx` files. Use the [manual checklist](RUNBOOK.md) for identity data.
 
+### Check what arrived
+
+Home capture puts its coverage notes inside the encrypted bundle. After
+unlocking it, restore saves a private `home-<fingerprint>.txt` under
+`~/.migration-machine-state/` on the new Mac. Treat it as private: it names
+your files. It records scan exclusions by path or subtree and the outcome for
+each file in the home selection. Regular backup phases and Git have their own
+checks. The report is a record of that restore, not a live inventory.
+
+Run `migrate doctor` before retiring the old Mac. It checks the final bytes
+of `VERIFIED` additions and `IDENTICAL` files against the saved hashes, including
+rewritten settings. `KEPT` means a local version won, not that it matches.
+Check `SKIP` and `REBUILD` against your choices, use the app's export or the
+regular backup for `REVIEW`, and fix access on the old Mac for `UNRESOLVED`.
+Doctor flags changed or missing files, incomplete reports and items needing
+review. After undo, removed additions will appear missing. `migrate finish`
+includes the summary and report path.
+
 ## Browser profiles and agents
 
 `scan --all` lists Safari bookmarks, Firefox profile bookmark backups and
@@ -106,6 +124,8 @@ or off. To select a single profile instead of using home mode:
 ./migrate scan --preview
 ```
 
+Home mode also includes Chromium `Custom Dictionary.txt` and Firefox
+`persdict.dat` spelling dictionaries where present.
 For Chromium browsers, home mode also includes supported display and download
 options. To select them separately, use the profile's `Preferences` path
 instead of `Bookmarks`. The normal scan reads names and sizes only. Preview
@@ -140,8 +160,9 @@ For example, if your app stores templates here, quit it on both Macs and run:
 ./migrate scan --preview
 ```
 
-You can select `Templates`, `Presets`, `Snippets`, `Themes`, `Palettes` and
-`Brushes` directly under an eligible app's support folder or under
+You can select `Templates`, `Presets`, `Snippets`, `Themes`, `Palettes`,
+`Brushes`, `Keymaps`, `KeyBindings`, `Color Schemes`, `Dictionaries`,
+`Swatches`, `Styles` and `Layouts` directly under an eligible app's support folder or under
 `~/Library/Containers/<bundle-id>/Data/Library/Application Support/`.
 Select individual files or use `--skip` for exceptions. These selections
 travel encrypted. Restore keeps existing files and undo removes additions.
@@ -329,6 +350,7 @@ Exit codes:
 - `app_data`: storage locations with `path`, `bytes`, `files`, optional `incomplete`, matched `app` and `match` (`bundle-id` or `name`) when known, and `selectable` asset folders when present. These sizes already count toward the home total.
 - `bookmarks`: `browser`, `profile`, home-relative `path` and `size` in bytes. Bookmark titles and URLs are not read by scan.
 - `browser_settings`: the same fields for supported Chromium preference sources. Preview reports the filtered size, not the original size.
+- `browser_dictionaries`: the same fields for per-profile spelling dictionaries.
 - `uploads` (when cloud folders are detected): `icloud` and `other_providers` indicate which checks apply. `checked` counts iCloud items with a known status, including `pending` and `failed`. `unknown` counts items with no status. Zero checked items never confirms sync.
 - `problems`: `path` (relative to the home folder, or a full path for an apps folder outside it, like `/Applications`), `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count. An apps folder that cannot be read counts; one that does not exist does not.
 - `seconds`: how long the scan took.

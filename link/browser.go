@@ -11,8 +11,17 @@ import (
 	"strings"
 )
 
-// A deliberately small set of typed settings. Never copy the original
-// Preferences document: it can contain account and device-specific data.
+func browserDictionary(rel string) (string, string) {
+	if path.Base(rel) == "Custom Dictionary.txt" {
+		return bookmark(path.Dir(rel) + "/Bookmarks")
+	}
+	if strings.HasPrefix(rel, appSupport+"Firefox/Profiles/") && path.Base(rel) == "persdict.dat" &&
+		path.Dir(path.Dir(rel)) == appSupport+"Firefox/Profiles" {
+		return "Firefox", path.Base(path.Dir(rel))
+	}
+	return "", ""
+}
+
 func browserSettings(rel string) (string, string) {
 	if path.Base(rel) != "Preferences" {
 		return "", ""
@@ -20,6 +29,8 @@ func browserSettings(rel string) (string, string) {
 	return bookmark(path.Dir(rel) + "/Bookmarks")
 }
 
+// A deliberately small set of typed settings. Never copy the original
+// Preferences document: it can contain account and device-specific data.
 func portableSettings(file string, before os.FileInfo) ([]byte, error) {
 	const limit = 16 << 20
 	f, err := openRegular(file)

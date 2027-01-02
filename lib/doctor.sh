@@ -39,6 +39,8 @@ SECRETS_DIR="$BASE/secrets"
 
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+# shellcheck source=integrity.sh
+. "$LIB_DIR/integrity.sh"
 # shellcheck source=repos.sh
 . "$LIB_DIR/repos.sh"
 
@@ -190,6 +192,30 @@ doctor_hosts() {
 # ----------------------------------------------------------------------------
 # Secrets: restored, usable, and not readable by other users
 # ----------------------------------------------------------------------------
+doctor_home() {
+  grep -qx 'home_coverage=1' "$MANIFEST/machine.txt" 2>/dev/null || return 0
+  local fp report
+  if ! fp="$(integrity_fingerprint "$BASE")" || ! [[ "$fp" =~ ^[0-9a-f]{64}$ ]]; then
+    check_fail "cannot identify the home capture"; return
+  fi
+  report="$(state_dir)/home-$fp.txt"
+  if [ ! -f "$report" ] || [ -L "$report" ]; then
+    check_warn "no home report for this capture. Run: migrate restore --only secrets"; return
+  fi
+  # shellcheck source=helper.sh
+  . "$LIB_DIR/helper.sh"
+  local result rc=0 count=0
+  if [ -f "$MANIFEST/included-files" ]; then count="$(cat "$MANIFEST/included-files")"; fi
+  if ! find_link; then check_fail "cannot check home files without the helper"; return; fi
+  result="$("$LINK_BIN" check-home "$report" "$count" 2>&1)" || rc=$?
+  case "$rc" in
+    0) check_pass "$result" ;;
+    3) check_warn "$result" ;;
+    *) check_fail "cannot check restored home files: $result" ;;
+  esac
+  check_info "Home report: $report"
+}
+
 doctor_secrets() {
   section "Keys and credentials"
   local dmg="$SECRETS_DIR/secrets.dmg" f p bad=0 n=0
@@ -337,6 +363,7 @@ main() {
     doctor_files
     doctor_prefs
     doctor_hosts
+    doctor_home
   else
     section "Captured data"
     check_warn "no data folder at $BASE: only the checks that do not need it ran. To compare with a capture: migrate --data PATH doctor"

@@ -109,6 +109,7 @@ N_NEW=0
 N_CHG=0
 N_SAME=0
 N_KEPT=0
+COVERAGE_FILE=""
 N_DEF=0
 N_SKIP=0   # files place_file left alone (a folder in the way, an unsafe name)
 KEEP_DIR_MODES=0   # 1 in the secrets phase: new folders keep the bundle's privacy
@@ -332,7 +333,9 @@ add_file() {
     return
   fi
   tmp="$(mktemp "$(dirname "$dest")/.migrate.XXXXXX")" || return 1
-  if ! { cp -pP "$src" "$tmp" && rewrite_config "$tmp" "$dest" && keep_private "$src" "$tmp" "$dest" && link "$tmp" "$dest"; }; then
+  if ! { cp -pP "$src" "$tmp" && { [ -z "$COVERAGE_FILE" ] || cmp -s "$src" "$tmp"; } &&
+         rewrite_config "$tmp" "$dest" && keep_private "$src" "$tmp" "$dest" &&
+         { [ -z "$COVERAGE_FILE" ] || expected_sha="$(sha256_of "$tmp")"; } && link "$tmp" "$dest"; }; then
     rm -f "$tmp"
     return 1
   fi
@@ -417,6 +420,13 @@ place_file() {
         return 1
       fi
       N_NEW=$((N_NEW + 1))
+      if [ -n "${COVERAGE_FILE:-}" ]; then
+        if [ -z "$sha" ] || [ "$sha" != "$expected_sha" ]; then
+          fail "could not verify $(tilde "$dest") against the staged copy"
+          return 1
+        fi
+        verified_sha="$sha"
+      fi
     else
       if ! journal_add "CHG$TAB$sha$TAB$dest$TAB$rel$TAB$mode"; then
         if cp -pP "$b" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
@@ -969,6 +979,7 @@ place_bundle_meta() {
     case "$rel" in
       .migration-machine/withheld/manifest/app-prefs-*.plist|.migration-machine/withheld/manifest/macos-defaults/*.plist) continue ;;
       .migration-machine/repos/*) continue ;;   # the repos phase rebuilds these
+      .migration-machine/home-coverage.txt) continue ;;
       .migration-machine/selected/*) if [ -f "$MANIFEST/included-files" ]; then continue; fi ;;
     esac
     is_junk_name "$(basename "$f")" && continue
@@ -994,6 +1005,18 @@ close_bundle() {
   [ -n "$BUNDLE_MNT" ] || return 0
   detach_bundle "$BUNDLE_MNT" || warn "could not detach the bundle; it will be retried on exit"
   BUNDLE_MNT=""
+}
+
+save_home_report() {
+  local src="$1" digest="$2" target
+  target="$(state_dir)/home-$digest.txt"
+  if ! ensure_private_state || [ -L "$target" ] || [ -d "$target" ] ||
+     ! mv -f "$src" "$target"; then
+    fail "could not save the private home report"
+    return 1
+  fi
+  log "Home report: $target"
+  log "Check REVIEW and UNRESOLVED entries before erasing the old Mac."
 }
 
 phase_secrets() {
@@ -1038,6 +1061,17 @@ phase_secrets() {
     *) fail "could not open the secrets bundle (wrong passphrase, or the file is damaged). Nothing was restored from it."; return 1 ;;
   esac
   mnt="$BUNDLE_MNT"
+  local COVERAGE_FILE="" coverage_dir="" fingerprint="" expected_sha="" verified_sha="" outcome
+  if grep -qx 'home_coverage=1' "$MANIFEST/machine.txt" 2>/dev/null; then
+    local source_report="$mnt/.migration-machine/home-coverage.txt"
+    if ! fingerprint="$(integrity_fingerprint "$BASE")" || ! [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] ||
+       [ -L "$mnt/.migration-machine" ] || [ -L "$source_report" ] || [ ! -f "$source_report" ] ||
+       ! make_private_tmp coverage_dir migcoverage ||
+       ! (umask 077; cat "$source_report" > "$coverage_dir/report" && printf '\n--- Destination files ---\n' >> "$coverage_dir/report"); then
+      fail "cannot read the home coverage report"; return 1
+    fi
+    COVERAGE_FILE="$coverage_dir/report"
+  fi
   if [ -f "$MANIFEST/selected-files" ] || [ -f "$MANIFEST/included-files" ]; then
     local list rel selected="$mnt/selected" count_file="$MANIFEST/selected-files"
     if [ -f "$MANIFEST/included-files" ]; then
@@ -1052,10 +1086,27 @@ phase_secrets() {
     fi
     KEEP_DIR_MODES=1; BUNDLE_ROOT="$selected"
     while IFS= read -r -d '' rel; do
+      local old_same="$N_SAME" old_kept="$N_KEPT"
+      verified_sha=""; expected_sha=""
       place_file "$BUNDLE_ROOT/$rel" "$HOME/$rel" add
+      if [ -n "$COVERAGE_FILE" ]; then
+        outcome=UNRESOLVED
+        if [ -n "$verified_sha" ]; then outcome=VERIFIED
+        elif [ "$N_KEPT" -gt "$old_kept" ]; then outcome=KEPT
+        elif [ "$N_SAME" -gt "$old_same" ]; then
+          if verified_sha="$(sha256_of "$BUNDLE_ROOT/$rel")" && [ -n "$verified_sha" ]; then outcome=IDENTICAL
+          else fail "could not verify the existing copy of $rel"; fi
+        fi
+        printf '%s\t%s\t%s\n' "$outcome" "${verified_sha:--}" "$rel" >> "$COVERAGE_FILE" ||
+          { fail "could not record the outcome for $rel"; return 1; }
+      fi
     done < "$list/files"
     KEEP_DIR_MODES=0; BUNDLE_ROOT=""
     if [ -f "$MANIFEST/selected-files" ]; then return 0; fi
+  fi
+  if [ -n "$COVERAGE_FILE" ]; then
+    save_home_report "$COVERAGE_FILE" "$fingerprint" || return 1
+    COVERAGE_FILE=""
   fi
   log "  Bundle opened. Restoring secret material into your home folder..."
   local kept_before="$N_KEPT"
