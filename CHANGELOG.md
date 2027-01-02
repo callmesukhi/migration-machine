@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-02
+
+Use v0.8.0 on both Macs. Home mode is optional: review the additional files
+with `migrate scan --preview --home` before running `migrate send --home`.
+Quit affected apps first. This is not a live snapshot. Check `migrate doctor`
+and `migrate finish` before erasing the old Mac.
+
 ### Added
 - Home mode includes browser spelling dictionaries and more app assets.
   Restore records file outcomes privately. `doctor` rechecks restored
@@ -25,10 +32,6 @@ All notable changes to this project are documented here. The format is based on
 - Select local home folders such as `~/Clients` with `migrate scan --move`.
   `migrate scan --preview` lists the selected files and their total size
   before capture. Restore adds missing files and keeps local versions.
-
-### Changed
-- The one-line installer and Homebrew formula now install v0.7.0 from the
-  verified release archive for Apple silicon and Intel.
 
 ## [0.7.0] - 2027-01-01
 
