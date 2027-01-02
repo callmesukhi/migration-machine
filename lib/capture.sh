@@ -688,7 +688,7 @@ com.apple.dock.extra
 capture_browser() {
   section "Browser setup"
   if [ "$WHOLE" = 1 ]; then
-    log "Home mode uses encrypted profile bookmarks, not browser preferences or session files."
+    log "Home mode encrypts profile bookmarks and portable settings, not browser sessions."
     return 0
   fi
   log "NOTE: signing into Chrome/Arc/Firefox on the new Mac restores bookmarks,"
@@ -698,7 +698,6 @@ capture_browser() {
   local chrome="$HOME/Library/Application Support/Google/Chrome"
   if [ -d "$chrome" ]; then
     copy_file "$chrome/Default/Bookmarks" "browser/chrome/Default"
-    copy_file "$chrome/Default/Preferences" "browser/chrome/Default"
     [ -d "$chrome/Default/Extensions" ] && \
       ls -1 "$chrome/Default/Extensions" > "$S_MANIFEST/chrome-extension-ids.txt" 2>/dev/null
   fi

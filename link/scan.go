@@ -30,24 +30,25 @@ import (
 const scanSchema = 1
 
 type Map struct {
-	Schema        int            `json:"schema"`
-	Tool          string         `json:"tool"`
-	Created       string         `json:"created"`
-	Home          string         `json:"home"`
-	Mac           MacInfo        `json:"mac"`
-	Totals        Totals         `json:"totals"`
-	Items         []*Item        `json:"items"`
-	Apps          []App          `json:"apps"`
-	Choices       []Choice       `json:"choices"`
-	Developer     []string       `json:"developer_selections,omitempty"`
-	LocalFolders  []string       `json:"local_folders,omitempty"`
-	AppData       []AppData      `json:"app_data,omitempty"`
-	Bookmarks     []BookmarkFile `json:"bookmarks,omitempty"`
-	Uploads       *Uploads       `json:"uploads,omitempty"`
-	Problems      []Problem      `json:"problems"`
-	ProblemsTotal int            `json:"problems_total"`
-	ProblemsCopy  int            `json:"problems_copied"` // problems inside things that would be copied
-	Seconds       float64        `json:"seconds"`
+	Schema          int            `json:"schema"`
+	Tool            string         `json:"tool"`
+	Created         string         `json:"created"`
+	Home            string         `json:"home"`
+	Mac             MacInfo        `json:"mac"`
+	Totals          Totals         `json:"totals"`
+	Items           []*Item        `json:"items"`
+	Apps            []App          `json:"apps"`
+	Choices         []Choice       `json:"choices"`
+	Developer       []string       `json:"developer_selections,omitempty"`
+	LocalFolders    []string       `json:"local_folders,omitempty"`
+	AppData         []AppData      `json:"app_data,omitempty"`
+	Bookmarks       []BookmarkFile `json:"bookmarks,omitempty"`
+	BrowserSettings []BookmarkFile `json:"browser_settings,omitempty"`
+	Uploads         *Uploads       `json:"uploads,omitempty"`
+	Problems        []Problem      `json:"problems"`
+	ProblemsTotal   int            `json:"problems_total"`
+	ProblemsCopy    int            `json:"problems_copied"` // problems inside things that would be copied
+	Seconds         float64        `json:"seconds"`
 }
 
 type MacInfo struct {
@@ -84,6 +85,7 @@ type Item struct {
 	appDir     bool
 	assets     []string
 	bookmarks  []BookmarkFile
+	settings   []BookmarkFile
 	unreadable bool
 	whole      bool           // matched by a part rule itself (a virtual environment, a Photos library): no rules inside
 	mu         sync.Mutex     // guards the counts and parts while folders are walked in parallel
@@ -292,12 +294,14 @@ func buildMap(o scanOptions) (*Map, error) {
 	sort.Slice(m.Items, func(i, j int) bool { return m.Items[i].Path < m.Items[j].Path })
 	for _, it := range m.Items {
 		m.Bookmarks = append(m.Bookmarks, it.bookmarks...)
+		m.BrowserSettings = append(m.BrowserSettings, it.settings...)
 		if it.localDir {
 			m.LocalFolders = append(m.LocalFolders, it.Path)
 		}
 	}
 	m.Totals = totalsOf(m.Items)
 	sort.Slice(m.Bookmarks, func(i, j int) bool { return m.Bookmarks[i].Path < m.Bookmarks[j].Path })
+	sort.Slice(m.BrowserSettings, func(i, j int) bool { return m.BrowserSettings[i].Path < m.BrowserSettings[j].Path })
 	m.Apps = findApps(o, func(abs string) bool { return s.inCloud(abs, m.Items) }, func(abs string, err error) {
 		// Inside the home folder, the walk has already reported it.
 		if _, ok := s.relOf(abs); !ok {
@@ -841,6 +845,10 @@ func (s *scanner) walk(it *Item, abs, rel string, cur *Part, depth int) {
 			if browser, profile := bookmark(crel); browser != "" {
 				it.mu.Lock()
 				it.bookmarks = append(it.bookmarks, BookmarkFile{browser, profile, crel, fi.Size()})
+				it.mu.Unlock()
+			} else if browser, profile := browserSettings(crel); browser != "" {
+				it.mu.Lock()
+				it.settings = append(it.settings, BookmarkFile{browser, profile, crel, fi.Size()})
 				it.mu.Unlock()
 			}
 		}

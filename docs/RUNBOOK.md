@@ -173,7 +173,7 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - [ ] Re-enter license keys for paid, non-subscription apps.
 - [ ] Keychain. Use iCloud Keychain or Apple Migration Assistant for local-only items. `migrate finish` prompts you to confirm the result. The tool never replaces the login keychain.
 - [ ] Personal public certificates. On an unmanaged Mac, `./migrate certificate --export "Personal certificate name"` requires one matching login certificate and writes a public DER file under `~/Certificates` without overwriting an existing file. Compare its SHA-256 fingerprint in Keychain Access before selecting it for transfer. Review import manually. No private key or trust setting is exported. A public certificate alone cannot sign or authenticate. Ask IT to reissue managed and hardware-bound identities.
-- [ ] Browser profiles. Sign into your browser account to restore extensions and history; the captured bookmarks are a safety net, not the primary path.
+- [ ] Browser profiles. Home mode brings supported bookmarks and portable Chromium settings, not active sessions. `migrate finish` prompts you to check each profile. If an existing bookmark file was kept, use the old browser's HTML bookmark export and import it on the new Mac. Use browser sync for extensions, tabs and history.
 - [ ] Check the personal files in your preview. Handle excluded libraries, Mail, Messages and other unsupported app data separately.
 - [ ] Verify keys: `ssh-add -l` and a test `git fetch`; `gpg --list-secret-keys`.
 

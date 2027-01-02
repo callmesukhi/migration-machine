@@ -308,6 +308,9 @@ rewrite_config() {
     exit 0 if index($text, "\0") >= 0;
     exit 0 unless $text =~ s{(?<![A-Za-z0-9_./-])\Q$old\E(?=/|[\s"\x27:;,)]|$)}{$new}g;
     if (!$plan) {
+      # cp -p may have made this private staging copy read-only. keep_private
+      # reapplies the destination mode before the file is linked into place.
+      chmod 0600, $file or die "$!\n";
       open my $out, ">:raw", $file or die "$!\n";
       print {$out} $text or die "$!\n";
       close $out or die "$!\n";

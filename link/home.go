@@ -87,6 +87,9 @@ func stageHome(home, state, data, install, dest string, preview, noEncryption bo
 		for _, b := range m.Bookmarks {
 			add(b.Path)
 		}
+		for _, b := range m.BrowserSettings {
+			add(b.Path)
+		}
 	}
 	if m.ProblemsCopy > 0 {
 		fmt.Fprintf(out, "REVIEW: scan could not check %d location(s). Run migrate scan for details.\n", m.ProblemsCopy)

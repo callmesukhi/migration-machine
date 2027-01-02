@@ -106,6 +106,14 @@ or off. To select a single profile instead of using home mode:
 ./migrate scan --preview
 ```
 
+For Chromium browsers, home mode also includes supported display and download
+options. To select them separately, use the profile's `Preferences` path
+instead of `Bookmarks`. The normal scan reads names and sizes only. Preview
+and capture parse selected JSON (up to 16 MiB) to extract only the bookmark
+bar, home and forward button visibility, download prompt and default font
+sizes. No account information, cookies or saved sessions are part of this export.
+Restore validates that same list before writing.
+
 Files return to their original relative paths. No profile is registered or
 merged. Existing files stay intact. For Firefox, use the browser's bookmark
 restore UI to choose a backup if needed. Use browser sync or the browser's
@@ -320,6 +328,7 @@ Exit codes:
 - `local_folders`: selectable top-level folders, omitted when none were found. These are not automatically copied.
 - `app_data`: storage locations with `path`, `bytes`, `files`, optional `incomplete`, matched `app` and `match` (`bundle-id` or `name`) when known, and `selectable` asset folders when present. These sizes already count toward the home total.
 - `bookmarks`: `browser`, `profile`, home-relative `path` and `size` in bytes. Bookmark titles and URLs are not read by scan.
+- `browser_settings`: the same fields for supported Chromium preference sources. Preview reports the filtered size, not the original size.
 - `uploads` (when cloud folders are detected): `icloud` and `other_providers` indicate which checks apply. `checked` counts iCloud items with a known status, including `pending` and `failed`. `unknown` counts items with no status. Zero checked items never confirms sync.
 - `problems`: `path` (relative to the home folder, or a full path for an apps folder outside it, like `/Applications`), `reason`, `error`, `label`; `problems_total`, and `problems_copied` for the ones that count. An apps folder that cannot be read counts; one that does not exist does not.
 - `seconds`: how long the scan took.

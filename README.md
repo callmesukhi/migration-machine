@@ -185,7 +185,7 @@ cp manifests/example-homebrew.json manifests/local-mymac.json   # then edit it
 ```
 migrate scan [--all] [--json]                 old Mac: map your home folder and apps (read-only)
 migrate scan --preview                        list explicitly selected files and total bytes without copying
-migrate scan --preview --home                 review automatic additions and exclusions for home mode
+migrate scan --preview --home                 review home files and filtered browser settings before sending
 migrate certificate --export NAME             export one public certificate on an unmanaged Mac
 migrate scan --move|--skip|--reset PATH       ...and decide what moves (--reset all forgets every choice)
 migrate [--data DIR] audit [--root DIR]       old Mac: find what a capture would miss (read-only)

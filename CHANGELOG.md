@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- Home mode includes portable Chromium display and download settings by
+  profile. Existing profile files stay untouched. Home-path rewriting now
+  handles read-only settings without changing the source or final permissions.
 - `scan --preview --home`, `capture --home` and `send --home` use the scan
   catalog to add supported local files, app assets, bookmarks by profile and
   agent instructions to the regular backup. Home mode requires encryption.

@@ -116,6 +116,9 @@ func selectableUnder(rel string, dir, local bool) bool {
 	if browser, _ := bookmark(rel); browser != "" {
 		return !dir
 	}
+	if browser, _ := browserSettings(rel); browser != "" {
+		return !dir
+	}
 	if developerDirs[rel] {
 		return dir
 	}
@@ -207,6 +210,15 @@ func listSelected(args []string, out io.Writer) error {
 		for _, prefix := range protected {
 			if strings.HasPrefix(lower, prefix) {
 				return refusef("selected file overlaps a synced or migration-machine folder on this Mac: %q", rel)
+			}
+		}
+		if browser, _ := browserSettings(rel); browser != "" {
+			fi, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if err := validateBrowserSettings(name, fi); err != nil {
+				return err
 			}
 		}
 		count++
@@ -527,15 +539,35 @@ func stageChoices(home, state, data, install, dest string, choices []Choice, out
 			if !move || !info.Mode().IsRegular() || entry.Name() == ".DS_Store" {
 				return nil
 			}
-			if preview {
-				if _, err := fmt.Fprintf(out, "  %12d bytes  %s\n", info.Size(), shellTilde(rel)); err != nil {
+			length := info.Size()
+			if browser, _ := browserSettings(rel); browser != "" {
+				clean, err := portableSettings(name, info)
+				if err != nil {
 					return err
 				}
-			} else if err := copySelected(name, filepath.Join(dest, rel), info); err != nil {
-				return err
+				if len(clean) == 0 {
+					delete(pending, rel)
+					fmt.Fprintf(out, "  SKIP %s: no portable preferences\n", shellTilde(rel))
+					return nil
+				}
+				length = int64(len(clean))
+				if !preview {
+					if err := writeSettings(dest, rel, clean); err != nil {
+						return err
+					}
+				}
+			} else if !preview {
+				if err := copySelected(name, filepath.Join(dest, rel), info); err != nil {
+					return err
+				}
+			}
+			if preview {
+				if _, err := fmt.Fprintf(out, "  %12d bytes  %s\n", length, shellTilde(rel)); err != nil {
+					return err
+				}
 			}
 			count++
-			size += info.Size()
+			size += length
 			delete(pending, rel)
 			return nil
 		})

@@ -2140,6 +2140,8 @@ SECURITY
 
   sandbox paths; seed_home
   printf 'export PATH=/Users/old/bin:/Users/older/bin\n' > "$H/.zshrc"
+  printf '[core]\n\texcludesfile = /Users/old/ignore\n' > "$H/.gitconfig"
+  chmod 444 "$H/.gitconfig"
   mkdir -p "$H/Library/Keychains"
   echo placeholder > "$H/Library/Keychains/login.keychain-db"
   XENV=(CAPTURE_SECRETS=0)
@@ -2151,11 +2153,18 @@ SECURITY
   run "" restore --plan --only dotfiles --rewrite-home /Users/old
   check "Paths plan names the rewrite" out_has "PATH ~/.zshrc"
   check "Paths preview does not write" absent "$H/.zshrc"
+  check "Paths preview leaves read-only capture alone" mode_is "$D/payload/dotfiles/.gitconfig" "-r--r--r--"
   run "" restore --yes --only dotfiles --rewrite-home /Users/old
+  check "Paths read-only settings restore succeeds" rc_is 0
+  check "Paths read-only Git settings rewritten" file_has "$H/.gitconfig" "$H/ignore"
+  check "Paths read-only mode preserved" mode_is "$H/.gitconfig" "-r--r--r--"
+  check "Paths capture still read-only" mode_is "$D/payload/dotfiles/.gitconfig" "-r--r--r--"
+  check "Paths capture still uses old home" file_has "$D/payload/dotfiles/.gitconfig" /Users/old/ignore
   check "Paths change only the complete prefix" file_has "$H/.zshrc" "$H/bin:/Users/older/bin"
   check "Paths original capture unchanged" file_has "$D/payload/dotfiles/.zshrc" /Users/old/bin
   run "" undo --yes
   check "Paths undo uses final bytes" absent "$H/.zshrc"
+  check "Paths undo removes the read-only addition" absent "$H/.gitconfig"
   run "" restore --yes --rewrite-home /
   check "Paths unsafe prefix refused" rc_is 2
   run "" send --home --skip-capture
@@ -2171,6 +2180,9 @@ SECURITY
     gitq "$H/Projects/repo" commit -m initial
     echo loose > "$H/Projects/todo"
     echo bookmark > "$H/$profile/Bookmarks"
+    echo '{"browser":{"show_home_button":true},"other":"omit me"}' > "$H/$profile/Preferences"
+    mkdir -p "$H/Library/Application Support/Google/Chrome/Default"
+    echo '{"download":{"prompt_for_download":true}}' > "$H/Library/Application Support/Google/Chrome/Default/Preferences"
     echo ignored > "$H/$profile/Cookies"
     echo local > "$H/loose.txt"
     echo report > "$H/Clients/report"
@@ -2190,10 +2202,15 @@ SECURITY
     pair encrypted send --home
     check "Home sends a combined backup" test "$ORC" = 0
     check "Home receives a combined backup" test "$NRC" = 0
+    run "" finish --list
+    check "Home lists identity handoff" out_has "Keychain: confirm passwords"
+    check "Home lists browser handoff" out_has "Browsers: confirm each profile"
     check "Home sends discovered repositories through Git" file_has "$D/manifest/repos.tsv" "Projects/repo"
     check "Home sends the repository only once using its relative path" test "$(cut -f1 "$D/manifest/repos.tsv")" = "Projects/repo"
     check "Home bookmark data not in plaintext" absent "$D/payload/browser/chrome/Default/Bookmarks"
     mkdir -p "$H/Clients"; echo destination > "$H/Clients/report"
+    mkdir -p "$H/Library/Application Support/Google/Chrome/Default"
+    echo '{"local":true}' > "$H/Library/Application Support/Google/Chrome/Default/Preferences"
     run "$PASS1\n" restore --yes --only secrets --rewrite-home /Users/old
     check "Home restore succeeds" rc_is 0
     check "Home includes loose file" file_has "$H/loose.txt" local
@@ -2203,6 +2220,8 @@ SECURITY
     check "Home excludes skip" absent "$H/Clients/skip"
     check "Home rewrites new settings" file_has "$H/.zshrc" "$H/bin"
     check "Home includes second profile bookmarks" file_has "$H/$profile/Bookmarks" bookmark
+    check "Home transfers only portable browser options" test "$(cat "$H/$profile/Preferences")" = '{"browser":{"show_home_button":true}}'
+    check "Home preserves the local default profile" file_has "$H/Library/Application Support/Google/Chrome/Default/Preferences" '"local":true'
     check "Home does not migrate sessions" absent "$H/$profile/Cookies"
     check "Home includes local agent commands" file_has "$H/.claude/commands/task.md" command
     check "Home excludes agent activity" absent "$H/.claude/history.jsonl"

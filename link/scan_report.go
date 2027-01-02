@@ -201,6 +201,11 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 	}
 	printSelections("Local folders available to select (not automatically included)", m.LocalFolders)
 	printSelections("Developer settings and local skills available for selected capture", m.Developer)
+	var settings []string
+	for _, b := range m.BrowserSettings {
+		settings = append(settings, b.Path)
+	}
+	printSelections("Browser settings (portable display and download options only)", settings)
 
 	if len(m.Choices) > 0 {
 		section(w, fmt.Sprintf("Your choices: %d", len(m.Choices)))
