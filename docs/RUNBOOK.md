@@ -7,6 +7,9 @@ The end-to-end procedure, plus the parts no script can do for you. Read the manu
 Use this when both Macs are awake and on the same Wi-Fi, or joined by a Thunderbolt or USB-C cable. It replaces carrying a folder; everything else in this runbook still applies.
 
 1. On the old Mac, do steps 1 and 2 of section 1 (Full Disk Access, then `audit` until it is quiet).
+   To include supported personal files, bookmarks and agent settings, review
+   `./migrate scan --preview --home` and use `./migrate send --home` in step 3.
+   See [Home mode](SCAN.md#home-mode) for exclusions.
 2. On the **new** Mac, start listening:
 
    ```bash
@@ -104,6 +107,14 @@ A repository whose git folder is kept apart (`git init --separate-git-dir`, so i
 
    `--yes` skips confirmations, not conflict checks. To replace ordinary files deliberately, preview with `migrate restore --only dotfiles --replace-existing --plan --diff`, then remove `--plan --diff` to apply. `CHG` marks replacements. Without `--only`, the flag applies across phases. Selected files and the protected Alfred, Hammerspoon and espanso folders always keep existing files. If a regular encrypted file conflicts, restore warns and does not mark the bundle fully restored. Check the `KEEP` lines before retrying.
 
+   If your short username changed, add `--rewrite-home /Users/oldname` to both
+   preview and restore. `PATH` lines name the files adjusted. Only missing,
+   recognized text settings up to 4 MiB are eligible: common shell startup
+   files, Git, Vim, tmux, WezTerm, Neovim, Helix, Starship and VS Code-family
+   settings. Not binary files, links, existing files or arbitrary documents.
+   Encrypted files can only be reported after unlocking. The original capture
+   stays unchanged and undo checks the final file contents.
+
    For captured app and macOS preferences, matching keys take the old Mac's value. Keys only on the new Mac stay, even inside nested dictionaries. Lists are one value, not combined. Quit the apps first. Merging existing preferences requires Python 3 (included with the Command Line Tools). If a merge fails, restore leaves that domain alone and reports the error.
 
    ```bash
@@ -160,9 +171,10 @@ Run from a Terminal, not a pure GUI launch: secrets restore prompts for the pass
 - [ ] Automation and other permissions (Camera, Microphone, Files and Folders): macOS asks again the first time an app needs one. Say yes to the apps you trust.
 - [ ] Sign back into apps (Slack, 1Password, browsers, Spotify, Zoom). Preferences restore; sessions do not.
 - [ ] Re-enter license keys for paid, non-subscription apps.
-- [ ] Keychain. Passwords, Wi-Fi, and certificates do not move with these scripts. Turn on iCloud Keychain on both Macs and let it sync, or export specific items from Keychain Access. Much of "why is this not working" traces back to a missing Keychain entry.
-- [ ] Browser profiles. Sign into your browser account to restore extensions and history; the captured bookmarks are a safety net, not the primary path.
-- [ ] Your data: Documents, Photos, Mail, Messages. This tool moves config and your git repositories, not other files. Move data separately.
+- [ ] Keychain. Use iCloud Keychain or Apple Migration Assistant for local-only items. `migrate finish` prompts you to confirm the result. The tool never replaces the login keychain.
+- [ ] Personal public certificates. On an unmanaged Mac, `./migrate certificate --export "Personal certificate name"` requires one matching login certificate and writes a public DER file under `~/Certificates` without overwriting an existing file. Compare its SHA-256 fingerprint in Keychain Access before selecting it for transfer. Review import manually. No private key or trust setting is exported. A public certificate alone cannot sign or authenticate. Ask IT to reissue managed and hardware-bound identities.
+- [ ] Browser profiles. Home mode brings supported bookmarks and portable Chromium settings, not active sessions. `migrate finish` prompts you to check each profile. If an existing bookmark file was kept, use the old browser's HTML bookmark export and import it on the new Mac. Use browser sync for extensions, tabs and history.
+- [ ] Check the personal files in your preview. Handle excluded libraries, Mail, Messages and other unsupported app data separately.
 - [ ] Verify keys: `ssh-add -l` and a test `git fetch`; `gpg --list-secret-keys`.
 
 ## Troubleshooting

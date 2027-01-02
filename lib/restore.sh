@@ -25,6 +25,7 @@
 #   migrate restore               # interactive, confirm each phase
 #   migrate restore --yes         # run all phases without prompting
 #   migrate restore --replace-existing --only dotfiles  # explicitly replace conflicting files
+#   migrate restore --rewrite-home /Users/oldname  # adapt paths in new text settings only
 #   migrate restore --only PHASE  # one phase:
 #       brew dotfiles config editors apps macos browser fonts extras toolchains secrets repos
 #   migrate restore --fingerprint ID   # refuse unless the folder is the capture you noted
@@ -45,6 +46,7 @@ PLAN=0
 DIFF=0
 ASSUME_YES=0
 FILE_POLICY=add
+OLD_HOME=""
 ONLY=""
 SKIP_VERIFY=0
 FINGERPRINT=""
@@ -57,6 +59,14 @@ while [ $# -gt 0 ]; do
     --diff)           DIFF=1 ;;
     --yes|-y)         ASSUME_YES=1 ;;
     --replace-existing) FILE_POLICY=replace ;;
+    --rewrite-home)
+      shift
+      OLD_HOME="${1:-}"
+      if ! [[ "$OLD_HOME" =~ ^/Users/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] ||
+         ! [[ "$HOME" =~ ^/[A-Za-z0-9_./-]+$ ]]; then
+        echo "--rewrite-home needs the old /Users/shortname and a plain destination path" >&2
+        exit 2
+      fi ;;
     --skip-verify)    SKIP_VERIFY=1 ;;
     --fingerprint)    shift; FINGERPRINT="${1:-}" ;;
     --only)
@@ -99,6 +109,7 @@ N_NEW=0
 N_CHG=0
 N_SAME=0
 N_KEPT=0
+COVERAGE_FILE=""
 N_DEF=0
 N_SKIP=0   # files place_file left alone (a folder in the way, an unsafe name)
 KEEP_DIR_MODES=0   # 1 in the secrets phase: new folders keep the bundle's privacy
@@ -270,6 +281,50 @@ keep_private() {
   [ -z "$m" ] || [ "$m" = "$(mode_of "$2")" ] || chmod "$m" "$2" 2>>"$LOG"
 }
 
+# Never edit the capture. Rewrite only complete home prefixes in new, known
+# text settings. The journal hashes the final bytes, not the source.
+rewrite_config() {
+  local file="$1" dest="$2" rc=0
+  [ -n "$OLD_HOME" ] && [ "$OLD_HOME" != "$HOME" ] && [ ! -L "$file" ] || return 0
+  case "${dest#"$HOME"/}" in
+    .zshrc|.zprofile|.zshenv|.bashrc|.bash_profile|.profile|.gitconfig|.tmux.conf|.vimrc|.ideavimrc|.wezterm.lua|\
+    .config/nvim/*.lua|.config/nvim/*.vim|.config/starship.toml|.config/helix/*.toml|\
+    "Library/Application Support/Code/User/settings.json"|"Library/Application Support/Cursor/User/settings.json"|"Library/Application Support/VSCodium/User/settings.json") ;;
+    *) return 0 ;;
+  esac
+  perl -e '
+    use strict;
+    use warnings;
+    my ($file, $old, $new, $plan) = @ARGV;
+    open my $in, "<:raw", $file or die "$!\n";
+    exit 0 if -s $in > 4*1024*1024;
+    my $text = "";
+    while (1) {
+      my $n = read($in, $text, 65536, length($text));
+      die "$!\n" unless defined $n;
+      last if !$n;
+      exit 0 if length($text) > 4*1024*1024;
+    }
+    close $in or die "$!\n";
+    exit 0 if index($text, "\0") >= 0;
+    exit 0 unless $text =~ s{(?<![A-Za-z0-9_./-])\Q$old\E(?=/|[\s"\x27:;,)]|$)}{$new}g;
+    if (!$plan) {
+      # cp -p may have made this private staging copy read-only. keep_private
+      # reapplies the destination mode before the file is linked into place.
+      chmod 0600, $file or die "$!\n";
+      open my $out, ">:raw", $file or die "$!\n";
+      print {$out} $text or die "$!\n";
+      close $out or die "$!\n";
+    }
+    exit 10;
+  ' -- "$file" "$OLD_HOME" "$HOME" "$PLAN" 2>>"$LOG" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    10) plan_line PATH "$(tilde "$dest")" "$OLD_HOME -> $HOME" ;;
+    *) fail "could not adapt home paths in $(tilde "$dest")"; return 1 ;;
+  esac
+}
+
 add_file() {
   local src="$1" dest="$2" tmp
   # Both system calls fail if the destination appeared after the initial check.
@@ -278,7 +333,9 @@ add_file() {
     return
   fi
   tmp="$(mktemp "$(dirname "$dest")/.migrate.XXXXXX")" || return 1
-  if ! { cp -pP "$src" "$tmp" && keep_private "$src" "$tmp" "$dest" && link "$tmp" "$dest"; }; then
+  if ! { cp -pP "$src" "$tmp" && { [ -z "$COVERAGE_FILE" ] || cmp -s "$src" "$tmp"; } &&
+         rewrite_config "$tmp" "$dest" && keep_private "$src" "$tmp" "$dest" &&
+         { [ -z "$COVERAGE_FILE" ] || expected_sha="$(sha256_of "$tmp")"; } && link "$tmp" "$dest"; }; then
     rm -f "$tmp"
     return 1
   fi
@@ -320,7 +377,7 @@ place_file() {
   if [ "$PLAN" = "1" ]; then
     plan_line "$kind" "$(tilde "$dest")" "$([ "$kind" != NEW ] && plan_detail "$src" "$dest")"
     case "$kind" in
-      NEW) N_NEW=$((N_NEW + 1)) ;;
+      NEW) N_NEW=$((N_NEW + 1)); rewrite_config "$src" "$dest" || return 1 ;;
       CHG) N_CHG=$((N_CHG + 1)) ;;
     esac
     if [ "$DIFF" = "1" ] && [ "$kind" != NEW ] && [ ! -L "$src" ] && [ ! -L "$dest" ] && [ -f "$src" ] && [ -f "$dest" ] \
@@ -363,6 +420,13 @@ place_file() {
         return 1
       fi
       N_NEW=$((N_NEW + 1))
+      if [ -n "${COVERAGE_FILE:-}" ]; then
+        if [ -z "$sha" ] || [ "$sha" != "$expected_sha" ]; then
+          fail "could not verify $(tilde "$dest") against the staged copy"
+          return 1
+        fi
+        verified_sha="$sha"
+      fi
     else
       if ! journal_add "CHG$TAB$sha$TAB$dest$TAB$rel$TAB$mode"; then
         if cp -pP "$b" "$tmp" 2>>"$LOG" && swap_in "$tmp" "$dest" 2>>"$LOG"; then
@@ -915,6 +979,7 @@ place_bundle_meta() {
     case "$rel" in
       .migration-machine/withheld/manifest/app-prefs-*.plist|.migration-machine/withheld/manifest/macos-defaults/*.plist) continue ;;
       .migration-machine/repos/*) continue ;;   # the repos phase rebuilds these
+      .migration-machine/home-coverage.txt) continue ;;
       .migration-machine/selected/*) if [ -f "$MANIFEST/included-files" ]; then continue; fi ;;
     esac
     is_junk_name "$(basename "$f")" && continue
@@ -940,6 +1005,18 @@ close_bundle() {
   [ -n "$BUNDLE_MNT" ] || return 0
   detach_bundle "$BUNDLE_MNT" || warn "could not detach the bundle; it will be retried on exit"
   BUNDLE_MNT=""
+}
+
+save_home_report() {
+  local src="$1" digest="$2" target
+  target="$(state_dir)/home-$digest.txt"
+  if ! ensure_private_state || [ -L "$target" ] || [ -d "$target" ] ||
+     ! mv -f "$src" "$target"; then
+    fail "could not save the private home report"
+    return 1
+  fi
+  log "Home report: $target"
+  log "Check REVIEW and UNRESOLVED entries before erasing the old Mac."
 }
 
 phase_secrets() {
@@ -984,6 +1061,17 @@ phase_secrets() {
     *) fail "could not open the secrets bundle (wrong passphrase, or the file is damaged). Nothing was restored from it."; return 1 ;;
   esac
   mnt="$BUNDLE_MNT"
+  local COVERAGE_FILE="" coverage_dir="" fingerprint="" expected_sha="" verified_sha="" outcome
+  if grep -qx 'home_coverage=1' "$MANIFEST/machine.txt" 2>/dev/null; then
+    local source_report="$mnt/.migration-machine/home-coverage.txt"
+    if ! fingerprint="$(integrity_fingerprint "$BASE")" || ! [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] ||
+       [ -L "$mnt/.migration-machine" ] || [ -L "$source_report" ] || [ ! -f "$source_report" ] ||
+       ! make_private_tmp coverage_dir migcoverage ||
+       ! (umask 077; cat "$source_report" > "$coverage_dir/report" && printf '\n--- Destination files ---\n' >> "$coverage_dir/report"); then
+      fail "cannot read the home coverage report"; return 1
+    fi
+    COVERAGE_FILE="$coverage_dir/report"
+  fi
   if [ -f "$MANIFEST/selected-files" ] || [ -f "$MANIFEST/included-files" ]; then
     local list rel selected="$mnt/selected" count_file="$MANIFEST/selected-files"
     if [ -f "$MANIFEST/included-files" ]; then
@@ -998,10 +1086,27 @@ phase_secrets() {
     fi
     KEEP_DIR_MODES=1; BUNDLE_ROOT="$selected"
     while IFS= read -r -d '' rel; do
+      local old_same="$N_SAME" old_kept="$N_KEPT"
+      verified_sha=""; expected_sha=""
       place_file "$BUNDLE_ROOT/$rel" "$HOME/$rel" add
+      if [ -n "$COVERAGE_FILE" ]; then
+        outcome=UNRESOLVED
+        if [ -n "$verified_sha" ]; then outcome=VERIFIED
+        elif [ "$N_KEPT" -gt "$old_kept" ]; then outcome=KEPT
+        elif [ "$N_SAME" -gt "$old_same" ]; then
+          if verified_sha="$(sha256_of "$BUNDLE_ROOT/$rel")" && [ -n "$verified_sha" ]; then outcome=IDENTICAL
+          else fail "could not verify the existing copy of $rel"; fi
+        fi
+        printf '%s\t%s\t%s\n' "$outcome" "${verified_sha:--}" "$rel" >> "$COVERAGE_FILE" ||
+          { fail "could not record the outcome for $rel"; return 1; }
+      fi
     done < "$list/files"
     KEEP_DIR_MODES=0; BUNDLE_ROOT=""
     if [ -f "$MANIFEST/selected-files" ]; then return 0; fi
+  fi
+  if [ -n "$COVERAGE_FILE" ]; then
+    save_home_report "$COVERAGE_FILE" "$fingerprint" || return 1
+    COVERAGE_FILE=""
   fi
   log "  Bundle opened. Restoring secret material into your home folder..."
   local kept_before="$N_KEPT"
@@ -1221,6 +1326,9 @@ main() {
     exit "$EXIT_FAIL"
   fi
   verify_data_folder || exit "$EXIT_FAIL"
+  if grep -qx 'scope=home' "$MANIFEST/machine.txt" 2>/dev/null; then
+    log "Home capture: local files, agent settings and browser bookmarks are in the encrypted step. Quit affected apps before restoring."
+  fi
   if [ -f "$MANIFEST/included-files" ] && { [ -f "$MANIFEST/selected-files" ] ||
      [ "$(bundle_state "$MANIFEST")" != ok ] || [ ! -s "$SECRETS_DIR/secrets.dmg" ] ||
      ! grep -Eq '^[1-9][0-9]*$' "$MANIFEST/included-files"; }; then

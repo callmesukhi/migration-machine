@@ -60,7 +60,8 @@ func appAssetRoot(rel string) string {
 	}
 	folder, _, _ := strings.Cut(rest, "/")
 	switch strings.ToLower(folder) {
-	case "templates", "presets", "snippets", "themes", "palettes", "brushes":
+	case "templates", "presets", "snippets", "themes", "palettes", "brushes",
+		"keymaps", "keybindings", "color schemes", "dictionaries", "swatches", "styles", "layouts":
 	default:
 		return ""
 	}

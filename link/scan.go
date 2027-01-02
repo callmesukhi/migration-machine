@@ -30,23 +30,26 @@ import (
 const scanSchema = 1
 
 type Map struct {
-	Schema        int       `json:"schema"`
-	Tool          string    `json:"tool"`
-	Created       string    `json:"created"`
-	Home          string    `json:"home"`
-	Mac           MacInfo   `json:"mac"`
-	Totals        Totals    `json:"totals"`
-	Items         []*Item   `json:"items"`
-	Apps          []App     `json:"apps"`
-	Choices       []Choice  `json:"choices"`
-	Developer     []string  `json:"developer_selections,omitempty"`
-	LocalFolders  []string  `json:"local_folders,omitempty"`
-	AppData       []AppData `json:"app_data,omitempty"`
-	Uploads       *Uploads  `json:"uploads,omitempty"`
-	Problems      []Problem `json:"problems"`
-	ProblemsTotal int       `json:"problems_total"`
-	ProblemsCopy  int       `json:"problems_copied"` // problems inside things that would be copied
-	Seconds       float64   `json:"seconds"`
+	Schema          int            `json:"schema"`
+	Tool            string         `json:"tool"`
+	Created         string         `json:"created"`
+	Home            string         `json:"home"`
+	Mac             MacInfo        `json:"mac"`
+	Totals          Totals         `json:"totals"`
+	Items           []*Item        `json:"items"`
+	Apps            []App          `json:"apps"`
+	Choices         []Choice       `json:"choices"`
+	Developer       []string       `json:"developer_selections,omitempty"`
+	LocalFolders    []string       `json:"local_folders,omitempty"`
+	AppData         []AppData      `json:"app_data,omitempty"`
+	Bookmarks       []BookmarkFile `json:"bookmarks,omitempty"`
+	BrowserSettings []BookmarkFile `json:"browser_settings,omitempty"`
+	Dictionaries    []BookmarkFile `json:"browser_dictionaries,omitempty"`
+	Uploads         *Uploads       `json:"uploads,omitempty"`
+	Problems        []Problem      `json:"problems"`
+	ProblemsTotal   int            `json:"problems_total"`
+	ProblemsCopy    int            `json:"problems_copied"` // problems inside things that would be copied
+	Seconds         float64        `json:"seconds"`
 }
 
 type MacInfo struct {
@@ -78,14 +81,17 @@ type Item struct {
 	Parts     []*Part `json:"parts,omitempty"`
 	Problems  int     `json:"problems,omitempty"`
 
-	parts      map[string]*Part
-	localDir   bool
-	appDir     bool
-	assets     []string
-	unreadable bool
-	whole      bool           // matched by a part rule itself (a virtual environment, a Photos library): no rules inside
-	mu         sync.Mutex     // guards the counts and parts while folders are walked in parallel
-	wg         sync.WaitGroup // folders of this item being walked by helpers
+	parts        map[string]*Part
+	localDir     bool
+	appDir       bool
+	assets       []string
+	bookmarks    []BookmarkFile
+	settings     []BookmarkFile
+	dictionaries []BookmarkFile
+	unreadable   bool
+	whole        bool           // matched by a part rule itself (a virtual environment, a Photos library): no rules inside
+	mu           sync.Mutex     // guards the counts and parts while folders are walked in parallel
+	wg           sync.WaitGroup // folders of this item being walked by helpers
 }
 
 // Part is a group of folders (or files) inside an item that get another label. Parts
@@ -119,10 +125,11 @@ type Tally struct {
 
 // Choice is one line of the choices file: the user's decision for a path.
 type Choice struct {
-	Path    string `json:"path"`
-	Choice  string `json:"choice"`
-	Missing bool   `json:"missing,omitempty"`
-	Ignored bool   `json:"ignored,omitempty"` // at or inside one of migration-machine's own folders
+	Path      string `json:"path"`
+	Choice    string `json:"choice"`
+	Missing   bool   `json:"missing,omitempty"`
+	Ignored   bool   `json:"ignored,omitempty"` // at or inside one of migration-machine's own folders
+	automatic bool
 }
 
 // Problem is a place the scan could not look into.
@@ -288,11 +295,17 @@ func buildMap(o scanOptions) (*Map, error) {
 	}
 	sort.Slice(m.Items, func(i, j int) bool { return m.Items[i].Path < m.Items[j].Path })
 	for _, it := range m.Items {
+		m.Bookmarks = append(m.Bookmarks, it.bookmarks...)
+		m.BrowserSettings = append(m.BrowserSettings, it.settings...)
+		m.Dictionaries = append(m.Dictionaries, it.dictionaries...)
 		if it.localDir {
 			m.LocalFolders = append(m.LocalFolders, it.Path)
 		}
 	}
 	m.Totals = totalsOf(m.Items)
+	sort.Slice(m.Bookmarks, func(i, j int) bool { return m.Bookmarks[i].Path < m.Bookmarks[j].Path })
+	sort.Slice(m.BrowserSettings, func(i, j int) bool { return m.BrowserSettings[i].Path < m.BrowserSettings[j].Path })
+	sort.Slice(m.Dictionaries, func(i, j int) bool { return m.Dictionaries[i].Path < m.Dictionaries[j].Path })
 	m.Apps = findApps(o, func(abs string) bool { return s.inCloud(abs, m.Items) }, func(abs string, err error) {
 		// Inside the home folder, the walk has already reported it.
 		if _, ok := s.relOf(abs); !ok {
@@ -784,7 +797,7 @@ func (it *Item) trouble() {
 }
 
 func (it *Item) partsAllowed() bool {
-	return it.Label == Move || it.Label == Ask || it.Label == Rebuild
+	return it.Label == Move || it.Label == Ask || it.Label == Rebuild || it.Rule == "keychains"
 }
 
 // walk counts everything under the folder abs (rel inside home). cur is the part the
@@ -831,6 +844,22 @@ func (s *scanner) walk(it *Item, abs, rel string, cur *Part, depth int) {
 			}
 		}
 		st := statOf(fi)
+		if it.Kind == kindBrowser && fi.Mode().IsRegular() && st.dev == s.rootDev &&
+			(target == nil || !isOwn(target.Rule)) && !strings.ContainsAny(crel, "\t\r\n") {
+			if browser, profile := bookmark(crel); browser != "" {
+				it.mu.Lock()
+				it.bookmarks = append(it.bookmarks, BookmarkFile{browser, profile, crel, fi.Size()})
+				it.mu.Unlock()
+			} else if browser, profile := browserSettings(crel); browser != "" {
+				it.mu.Lock()
+				it.settings = append(it.settings, BookmarkFile{browser, profile, crel, fi.Size()})
+				it.mu.Unlock()
+			} else if browser, profile := browserDictionary(crel); browser != "" {
+				it.mu.Lock()
+				it.dictionaries = append(it.dictionaries, BookmarkFile{browser, profile, crel, fi.Size()})
+				it.mu.Unlock()
+			}
+		}
 		if (it.Kind == kindAgents || it.Path == "Library/Developer" || strings.HasPrefix(it.Path, "Library/Application Support/")) &&
 			depth <= 3 && st.dev == s.rootDev && !isOwn(it.Rule) && (target == nil || !isOwn(target.Rule)) {
 			s.noteDeveloper(crel, fi)

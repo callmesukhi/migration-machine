@@ -8,7 +8,7 @@
 #
 # Usage:
 #   migrate receive [--install] [--no-bonjour] [--port N] [--wait 30m]
-#   migrate send    [--to HOST:PORT] [--skip-capture] [--wait 2m]
+#   migrate send    [--to HOST:PORT] [--home | --skip-capture] [--wait 2m]
 #
 #   --install         install apps and tools while the files arrive: the Command
 #                     Line Tools and Homebrew first (your password is asked once,
@@ -85,11 +85,13 @@ link_exit() {
 
 send_main() {
   local to="" skip=0 wait="" rc=0 fp warned=0
+  local capture_args=()
   local args=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --to)           need_value "$1" "${2:-}"; to="$2"; shift ;;
       --skip-capture) skip=1 ;;
+      --home) capture_args=(--home) ;;
       --wait)         need_value "$1" "${2:-}"; wait="$2"; shift ;;
       -h|--help)      usage; exit 0 ;;
       *) echo "Unknown argument: $1 (see migrate send --help)" >&2; exit "$EXIT_USAGE" ;;
@@ -99,6 +101,9 @@ send_main() {
   if [ -n "$wait" ] && ! valid_duration "$wait"; then
     echo "--wait needs a duration like 90s, 10m or 1h" >&2; exit "$EXIT_USAGE"
   fi
+  if [ "$skip" = 1 ] && [ "${#capture_args[@]}" -gt 0 ]; then
+    echo "--home needs a fresh capture; remove --skip-capture" >&2; exit "$EXIT_USAGE"
+  fi
   # Check the helper first, so a missing one is found before a long capture.
   find_link || exit "$EXIT_FAIL"
 
@@ -106,7 +111,7 @@ send_main() {
     log "Sending the data folder as it is: $(tilde "$MIGRATION_DATA")"
   else
     section "Step 1 of 3: capture this Mac"
-    MIGRATE_NO_NEXT=1 /bin/bash "$LIB_DIR/capture.sh" || rc=$?
+    MIGRATE_NO_NEXT=1 /bin/bash "$LIB_DIR/capture.sh" "${capture_args[@]}" || rc=$?
     case "$rc" in
       0) ;;
       3) warned=1 ;;

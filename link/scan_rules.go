@@ -108,7 +108,7 @@ func matchSegs(ps, ss []string) bool {
 
 const (
 	whyKeys      = "keys and sign-ins: moved, encrypted"
-	whyAgent     = "a coding agent's settings, skills and history: moved"
+	whyAgent     = "coding agent: select skills, commands and instructions, not the whole profile"
 	whyShell     = "shell settings: moved"
 	whySettings  = "settings: moved"
 	whyMacOS     = "macOS keeps its own working data here: made again on the new Mac"
@@ -116,7 +116,7 @@ const (
 	whyBuild     = "build output: made again the next time you build"
 	whyHistory   = "a tool's command history: left behind, like shell history, because it can hold passwords"
 	whyCode      = "code: moved with its git history; dependency folders inside are made again"
-	whyBrowser   = "a browser's profiles: bookmarks, history, extensions and sign-ins"
+	whyBrowser   = "browser profile: select bookmark files; use browser sync for other data"
 	whyEditor    = "an editor's settings, history and open workspaces"
 	whyExtension = "editor extensions: installed again from the list"
 	whyOldCloud  = "looks like a folder of an older cloud app: if that app still syncs it, skip it; if not, its files may exist only on this Mac"
@@ -203,7 +203,7 @@ var unitRules = compileRules([]rule{
 	{ID: "crash-reports", Path: "Library/*Crashes", Label: Leave, Kind: kindSystem, Why: "crash reports: not needed on the new Mac"},
 
 	// Library: yours.
-	{ID: "keychains", Path: "Library/Keychains", Label: Move, Kind: kindKeys, Why: "your login keychain: moved (the part tied to this Mac's hardware cannot move)"},
+	{ID: "keychains", Path: "Library/Keychains", Label: Leave, Kind: kindKeys, Why: "use iCloud Keychain or Apple Migration Assistant; ask IT to reissue managed identities"},
 	{ID: "preferences", Path: "Library/Preferences", Label: Move, Kind: kindSettings, Why: "app and macOS settings: moved"},
 	{ID: "launch-agents", Path: "Library/LaunchAgents", Label: Move, Kind: kindSettings, Why: "things that start when you log in: moved"},
 	{ID: "fonts", Path: "Library/Fonts", Label: Move, Kind: kindSettings, Why: "fonts you installed: moved"},
@@ -211,7 +211,7 @@ var unitRules = compileRules([]rule{
 	{ID: "apple-app-library", Path: "Library/{Shortcuts,Passes,Stickers,Maps,News,Weather,Finance,FinanceBackup,iTunes,HomeKit,Translation,ScreenRecordings,WebKit}", Label: Move, Kind: kindApple, Why: "data macOS and Apple apps keep for you: moved, like Migration Assistant does"},
 	{ID: "autosave", Path: "Library/Autosave Information", Label: Move, Kind: kindFiles, Why: "unsaved documents apps are keeping for you: moved"},
 	{ID: "mail", Path: "Library/{Mail,Messages}", Label: Move, Kind: kindMail, Why: "mail and messages kept on this Mac: moved (mail on a server downloads again)"},
-	{ID: "safari", Path: "Library/{Safari,Cookies}", Label: Move, Kind: kindBrowser, Why: "Safari's bookmarks, history and sign-ins: moved"},
+	{ID: "safari", Path: "Library/{Safari,Cookies}", Label: Move, Kind: kindBrowser, Why: whyBrowser},
 	{ID: "apple-pim", Path: "Library/{Calendars,Reminders,Contacts}", Label: Move, Kind: kindApple, Why: "calendars, reminders and contacts kept on this Mac: moved"},
 	{ID: "developer", Path: "Library/Developer", Label: Move, Kind: kindDev, Why: "Xcode's settings, archives and simulators"},
 	{ID: "android-sdk", Path: "Library/Android", Label: Rebuild, Kind: kindDev, Why: "the Android SDK: install it again with Android Studio"},

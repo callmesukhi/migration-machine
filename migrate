@@ -8,10 +8,12 @@
 #   scan         Map everything in your home folder and what the move does
 #                with each item; you decide what is unclear. Changes
 #                nothing.                                                   (OLD Mac)
+#                scan --preview --home lists supported home additions.
+#   certificate  Export one personal public certificate, never its private key.
 #   audit        List what exists only on this Mac: unpushed git work,
 #                local-only branches, apps outside Homebrew, launch agents.  (OLD Mac)
 #   capture      Export config, keys and git work with saved scan choices.
-#                Use --selected with a new --data folder for just the
+#                Use --home for wider coverage or --selected for just the
 #                files, developer settings and skills marked --move.       (OLD Mac)
 #   receive      Wait for the old Mac and receive its data folder over the
 #                network: no drive needed. Start this first. Add --install
@@ -78,6 +80,7 @@ cmd="${1:-help}"
 
 case "$cmd" in
   scan)      exec /bin/bash "$MIGRATE_ROOT/lib/survey.sh"    "$@" ;;
+  certificate) exec /bin/bash "$MIGRATE_ROOT/lib/certificate.sh" "$@" ;;
   audit)     exec /bin/bash "$MIGRATE_ROOT/lib/audit.sh"     "$@" ;;
   capture)   exec /bin/bash "$MIGRATE_ROOT/lib/capture.sh"   "$@" ;;
   send)      exec /bin/bash "$MIGRATE_ROOT/lib/link.sh" send    "$@" ;;

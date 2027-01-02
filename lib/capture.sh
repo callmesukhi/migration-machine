@@ -23,6 +23,7 @@
 #
 # Usage:
 #   migrate capture                       # usual backup plus saved scan choices
+#   migrate capture --home                # also include supported local home files
 #   migrate --data NEW_DIR capture --selected  # encrypt chosen files, developer settings and skills
 #   CAPTURE_SECRETS=0 migrate capture     # skip the encrypted secrets bundle (and your repositories' work)
 #   CAPTURE_SCAN=0 migrate capture        # skip the credential scan (not advised)
@@ -60,11 +61,16 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${MIGRATION_DATA:=$HOME/migration-data}"
 BASE="$MIGRATION_DATA"
 SELECTED=0
+WHOLE=0
 case "${1:-}" in
   --selected) SELECTED=1; shift ;;
+  --home) WHOLE=1; shift ;;
   --help|-h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
 esac
 if [ "$#" -ne 0 ]; then echo "Unknown capture argument: $1" >&2; exit 2; fi
+if [ "$WHOLE" = 1 ] && { [ "$CAPTURE_SECRETS" != 1 ] || ! command -v hdiutil >/dev/null; }; then
+  echo "Home capture requires macOS and an encrypted bundle (CAPTURE_SECRETS=1)." >&2; exit 2
+fi
 if [ "$SELECTED" = 1 ]; then
   if [ "$CAPTURE_SECRETS" != 1 ] || ! command -v hdiutil >/dev/null; then
     echo "Selected capture requires macOS and an encrypted bundle (CAPTURE_SECRETS=1)." >&2; exit 2
@@ -681,6 +687,10 @@ com.apple.dock.extra
 # ----------------------------------------------------------------------------
 capture_browser() {
   section "Browser setup"
+  if [ "$WHOLE" = 1 ]; then
+    log "Home mode encrypts profile bookmarks and portable settings, not browser sessions."
+    return 0
+  fi
   log "NOTE: signing into Chrome/Arc/Firefox on the new Mac restores bookmarks,"
   log "      history and extensions more reliably than copying files. This step keeps"
   log "      bookmarks and an extension inventory as a safety net."
@@ -688,7 +698,6 @@ capture_browser() {
   local chrome="$HOME/Library/Application Support/Google/Chrome"
   if [ -d "$chrome" ]; then
     copy_file "$chrome/Default/Bookmarks" "browser/chrome/Default"
-    copy_file "$chrome/Default/Preferences" "browser/chrome/Default"
     [ -d "$chrome/Default/Extensions" ] && \
       ls -1 "$chrome/Default/Extensions" > "$S_MANIFEST/chrome-extension-ids.txt" 2>/dev/null
   fi
@@ -1021,6 +1030,25 @@ capture_repos() {
   make_private_tmp tmp migrepo || { fail "could not create a temporary folder, so no repositories were carried"; return 1; }
   err="$tmp/find-errors"; list="$tmp/repos"; : > "$err"
   repo_list "$list" "$err"
+  if [ -s "$STAGE/selected.repos" ]; then
+    # Prefer the scan's spelling. ~/projects and ~/Projects can be the same
+    # directory on macOS, and a textual sort would schedule that repo twice.
+    local identity
+    mkdir "$tmp/seen" || exit "$EXIT_FAIL"
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      repo="$HOME/$rel"
+      identity="$(stat -f '%d-%i' "$repo")" || { fail "repository changed during capture: $rel"; exit "$EXIT_FAIL"; }
+      : > "$tmp/seen/$identity" || exit "$EXIT_FAIL"
+      printf '%s\n' "$repo" >> "$tmp/combined" || exit "$EXIT_FAIL"
+    done < "$STAGE/selected.repos"
+    while IFS= read -r repo; do
+      [ -n "$repo" ] || continue
+      identity="$(stat -f '%d-%i' "$repo")" || { fail "repository changed during capture: $repo"; exit "$EXIT_FAIL"; }
+      [ -f "$tmp/seen/$identity" ] || printf '%s\n' "$repo" >> "$tmp/combined" || exit "$EXIT_FAIL"
+    done < "$list"
+    list="$tmp/combined"
+  fi
   if [ -s "$err" ]; then
     warn "could not search everywhere for repositories, so some may be missing from this capture:"
     while IFS= read -r line; do log "     - ${line#find: }"; done < <(LC_ALL=C sort -u "$err" | head -n 5)
@@ -1248,6 +1276,8 @@ write_reports() {
     echo "shell=$(basename "${SHELL:-unknown}")"
     echo "host=$(hostname -s 2>/dev/null)"
     echo "tool_version=${MIGRATE_VERSION:-dev}"
+    if [ "$WHOLE" = 1 ]; then echo 'scope=home'; fi
+    if [ "$WHOLE" = 1 ]; then echo 'home_coverage=1'; fi
   } > "$S_MANIFEST/machine.txt"
   {
     echo "Capture report"
@@ -1316,16 +1346,23 @@ main() {
     fail "cannot safely read scan choices at $choices; nothing was published"
     exit "$EXIT_FAIL"
   fi
-  if [ -f "$choices" ]; then
+  if [ -f "$choices" ] || [ "$WHOLE" = 1 ]; then
     # shellcheck source=helper.sh
     . "$LIB_DIR/helper.sh"
     find_link || exit "$EXIT_FAIL"
     [ "$CAPTURE_SECRETS" = 1 ] || extra+=(--no-encryption)
+    [ "$WHOLE" = 0 ] || extra+=(--whole-home)
     "$LINK_BIN" stage-selected --combined "${extra[@]}" --home "$HOME" --state "$(state_dir)" \
       --data "$BASE" --install "$MIGRATE_ROOT" --dest "$STAGE/selected" || exit $?
     [ -f "$STAGE/selected.exclude" ] || { fail "could not load scan choices"; exit "$EXIT_FAIL"; }
+    if [ "$WHOLE" = 1 ]; then
+      log "Home mode: supported local files only. Check migrate scan --preview --home for exclusions."
+    fi
+    if [ -f "$STAGE/selected.incomplete" ]; then
+      warn "The home scan was incomplete. Run migrate scan to check unreadable locations before retiring this Mac."
+    fi
     while IFS= read -r p; do CHOICE_PATHS+=("$HOME/$p"); done < "$STAGE/selected.exclude" || exit "$EXIT_FAIL"
-    log "Applying ${#CHOICE_PATHS[@]} saved scan choice(s) to this capture."
+    log "Applying ${#CHOICE_PATHS[@]} scan choice(s) to this capture."
   fi
 
   [ "$CAPTURE_DEV" = "1" ]     && capture_dev
@@ -1343,6 +1380,13 @@ main() {
     finish_code
     exit $?
   fi
+  if [ "$WHOLE" = 1 ]; then
+    local coverage_dir="$S_SECRETS/.migration-machine"
+    if [ -L "$coverage_dir" ] || [ -e "$coverage_dir/home-coverage.txt" ] || [ -L "$coverage_dir/home-coverage.txt" ] ||
+       ! mkdir -p "$coverage_dir" || ! mv "$STAGE/selected.coverage" "$coverage_dir/home-coverage.txt"; then
+      fail "could not include the encrypted home coverage report"; exit "$EXIT_FAIL"
+    fi
+  fi
   if [ -d "$STAGE/selected" ]; then
     local meta="$S_SECRETS/.migration-machine"
     if [ -L "$meta" ] || [ -e "$meta/selected" ] || [ -L "$meta/selected" ] ||
@@ -1351,6 +1395,8 @@ main() {
       fail "could not stage the selected files safely"; exit "$EXIT_FAIL"
     fi
     build_bundle && [ "$BUNDLE_STATE" = ok ] || exit "$EXIT_FAIL"
+  elif [ "$WHOLE" = 1 ]; then
+    build_bundle || exit "$EXIT_FAIL"
   elif [ "$CAPTURE_SECRETS" = "1" ]; then
     build_bundle
   fi

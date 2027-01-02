@@ -2111,6 +2111,144 @@ else
   lrun "$SB/scan.sh" scan --everything
   check "Y4 an unknown option is refused (exit 2)" rc_is 2
 
+  sandbox publiccert
+  mkdir -p "$SB/tools"
+  cat > "$SB/tools/profiles" <<'PROFILES'
+#!/bin/sh
+printf 'Enrolled via DEP: No\nMDM enrollment: %s\n' "${FAKE_MDM:-No}"
+PROFILES
+  cat > "$SB/tools/security" <<'SECURITY'
+#!/bin/sh
+[ "$1" = find-certificate ] && [ "$2" = -a ] && [ "$3" = -c ] && [ "$5" = -p ] || exit 1
+cat "$FAKE_CERT"
+SECURITY
+  chmod +x "$SB/tools/profiles" "$SB/tools/security"
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$SB/test.pem" -subj /CN=Fixture -days 1 2>/dev/null || exit 1
+  XENV=(PATH="$SB/tools:$FAKEBIN:/usr/bin:/bin" FAKE_CERT="$SB/test.pem")
+  run "" certificate --export Fixture
+  check "Certificate public export succeeds" rc_is 0
+  check "Certificate output is DER" openssl x509 -inform DER -in "$(find "$H/Certificates" -name '*.cer' | head -1)" -noout
+  run "" certificate --export Fixture
+  check "Certificate export refuses overwrite" rc_is 1
+  cat "$SB/test.pem" "$SB/test.pem" > "$SB/matches.pem"
+  XENV[1]="FAKE_CERT=$SB/matches.pem"
+  run "" certificate --export Fixture
+  check "Certificate ambiguous name refused" out_has "Expected one matching"
+  XENV+=(FAKE_MDM=Yes)
+  run "" certificate --export Fixture
+  check "Certificate managed Mac requires IT" rc_is 2
+
+  sandbox paths; seed_home
+  printf 'export PATH=/Users/old/bin:/Users/older/bin\n' > "$H/.zshrc"
+  printf '[core]\n\texcludesfile = /Users/old/ignore\n' > "$H/.gitconfig"
+  chmod 444 "$H/.gitconfig"
+  mkdir -p "$H/Library/Keychains"
+  echo placeholder > "$H/Library/Keychains/login.keychain-db"
+  XENV=(CAPTURE_SECRETS=0)
+  run "" capture
+  check "Paths keychain review on finish list" file_has "$D/manifest/finish-list.tsv" keychain-review
+  newhome_for_restore
+  run "" finish --list
+  check "Paths manual identity handoff" out_has "Keychain: confirm passwords and certificate identities"
+  run "" restore --plan --only dotfiles --rewrite-home /Users/old
+  check "Paths plan names the rewrite" out_has "PATH ~/.zshrc"
+  check "Paths preview does not write" absent "$H/.zshrc"
+  check "Paths preview leaves read-only capture alone" mode_is "$D/payload/dotfiles/.gitconfig" "-r--r--r--"
+  run "" restore --yes --only dotfiles --rewrite-home /Users/old
+  check "Paths read-only settings restore succeeds" rc_is 0
+  check "Paths read-only Git settings rewritten" file_has "$H/.gitconfig" "$H/ignore"
+  check "Paths read-only mode preserved" mode_is "$H/.gitconfig" "-r--r--r--"
+  check "Paths capture still read-only" mode_is "$D/payload/dotfiles/.gitconfig" "-r--r--r--"
+  check "Paths capture still uses old home" file_has "$D/payload/dotfiles/.gitconfig" /Users/old/ignore
+  check "Paths change only the complete prefix" file_has "$H/.zshrc" "$H/bin:/Users/older/bin"
+  check "Paths original capture unchanged" file_has "$D/payload/dotfiles/.zshrc" /Users/old/bin
+  run "" undo --yes
+  check "Paths undo uses final bytes" absent "$H/.zshrc"
+  check "Paths undo removes the read-only addition" absent "$H/.gitconfig"
+  run "" restore --yes --rewrite-home /
+  check "Paths unsafe prefix refused" rc_is 2
+  run "" send --home --skip-capture
+  check "Home cannot silently send an old backup" rc_is 2
+
+  if [ "$MAC" = 1 ]; then
+    sandbox homeold; seed_home
+    profile="Library/Application Support/Google/Chrome/Profile 2"
+    mkdir -p "$H/$profile" "$H/.claude/commands" "$H/Clients" "$H/Library/Keychains" "$H/Projects/repo"
+    gitq "$H/Projects/repo" init
+    echo project > "$H/Projects/repo/README"
+    gitq "$H/Projects/repo" add README
+    gitq "$H/Projects/repo" commit -m initial
+    echo loose > "$H/Projects/todo"
+    echo bookmark > "$H/$profile/Bookmarks"
+    echo '{"browser":{"show_home_button":true},"other":"omit me"}' > "$H/$profile/Preferences"
+    mkdir -p "$H/Library/Application Support/Google/Chrome/Default"
+    echo '{"download":{"prompt_for_download":true}}' > "$H/Library/Application Support/Google/Chrome/Default/Preferences"
+    echo ignored > "$H/$profile/Cookies"
+    echo local > "$H/loose.txt"
+    echo report > "$H/Clients/report"
+    echo omit > "$H/Clients/skip"
+    echo command > "$H/.claude/commands/task.md"
+    echo unrelated > "$H/.claude/history.jsonl"
+    echo placeholder > "$H/Library/Keychains/login.keychain-db"
+    echo 'export PATH=/Users/old/bin' > "$H/.zshrc"
+    run "" scan --skip "$H/Clients/skip"
+    run "" scan --preview --home
+    check "Home preview succeeds" rc_is 0
+    check "Home preview shows the second profile" out_has "Profile 2/Bookmarks"
+    check "Home preview explains skipped work" out_has 'SKIP "Clients/skip"'
+    check "Home preview excludes session data" out_lacks "Profile 2/Cookies"
+    OLDSB="$SB"; side old
+    sandbox homenew; NEWSB="$SB"; D="$SB/received"; side new
+    pair encrypted send --home
+    check "Home sends a combined backup" test "$ORC" = 0
+    check "Home receives a combined backup" test "$NRC" = 0
+    run "" finish --list
+    check "Home lists identity handoff" out_has "Keychain: confirm passwords"
+    check "Home lists browser handoff" out_has "Browsers: confirm each profile"
+    check "Home sends discovered repositories through Git" file_has "$D/manifest/repos.tsv" "Projects/repo"
+    check "Home sends the repository only once using its relative path" test "$(cut -f1 "$D/manifest/repos.tsv")" = "Projects/repo"
+    check "Home bookmark data not in plaintext" absent "$D/payload/browser/chrome/Default/Bookmarks"
+    mkdir -p "$H/Clients"; echo destination > "$H/Clients/report"
+    mkdir -p "$H/Library/Application Support/Google/Chrome/Default"
+    echo '{"local":true}' > "$H/Library/Application Support/Google/Chrome/Default/Preferences"
+    run "$PASS1\n" restore --yes --only secrets --rewrite-home /Users/old
+    check "Home restore succeeds" rc_is 0
+    check "Home includes loose file" file_has "$H/loose.txt" local
+    check "Home includes non-Git work beside repositories" file_has "$H/Projects/todo" loose
+    check "Home leaves repository creation to the repos phase" absent "$H/Projects/repo"
+    check "Home preserves conflict" file_has "$H/Clients/report" destination
+    check "Home excludes skip" absent "$H/Clients/skip"
+    check "Home rewrites new settings" file_has "$H/.zshrc" "$H/bin"
+    check "Home includes second profile bookmarks" file_has "$H/$profile/Bookmarks" bookmark
+    check "Home transfers only portable browser options" test "$(cat "$H/$profile/Preferences")" = '{"browser":{"show_home_button":true}}'
+    check "Home preserves the local default profile" file_has "$H/Library/Application Support/Google/Chrome/Default/Preferences" '"local":true'
+    check "Home does not migrate sessions" absent "$H/$profile/Cookies"
+    check "Home includes local agent commands" file_has "$H/.claude/commands/task.md" command
+    check "Home excludes agent activity" absent "$H/.claude/history.jsonl"
+    check "Home excludes the keychain database" absent "$H/Library/Keychains/login.keychain-db"
+    report="$(find "$S" -name 'home-*.txt' | head -1)"
+    check "Home report stays private" mode_is "$report" "-rw-------"
+    check "Home report lists skipped paths" file_has "$report" 'SKIP "Clients/skip"'
+    check "Home report distinguishes local conflicts" file_has "$report" "$(printf 'KEPT\t-\tClients/report')"
+    check "Home report never becomes user content" absent "$H/.migration-machine/home-coverage.txt"
+    run "" doctor
+    check "Home doctor checks final rewritten bytes" out_has "0 changed or missing"
+    echo edited > "$H/loose.txt"
+    run "" doctor
+    check "Home doctor names changes after restore" out_has 'Check "loose.txt"'
+    run "q\n" finish --offline
+    check "Home final report includes the live check" file_has "$S/finish-report.txt" "1 changed or missing"
+    check "Home final report locates the coverage file" file_has "$S/finish-report.txt" "$report"
+    echo local > "$H/loose.txt"
+    run "$PASS1\n" restore --yes --only repos
+    check "Home restores a discovered repository" file_has "$H/Projects/repo/README" project
+    run "" undo --yes
+    check "Home undo removes the new repository" absent "$H/Projects/repo"
+    run "" undo --yes
+    check "Home undo removes only additions" absent "$H/$profile/Bookmarks"
+    check "Home undo leaves existing work" file_has "$H/Clients/report" destination
+  fi
+
   sandbox ypreview
   mkdir -p "$H/Client work/old"
   printf draft > "$H/Client work/report"

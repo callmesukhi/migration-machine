@@ -165,6 +165,22 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 
 	printApps(w, m, ro)
 	printAppData(w, m, ro)
+	if len(m.Bookmarks) > 0 {
+		section(w, "Browser bookmarks by profile")
+		info(w, "Quit browsers on both Macs. Existing bookmarks stay; browser sign-ins are not transferred.")
+		for i, b := range m.Bookmarks {
+			if !ro.all && i >= ro.top {
+				info(w, "and %d more: %s --all", len(m.Bookmarks)-i, ro.command)
+				break
+			}
+			info(w, "%s (%s), %s", b.Browser, b.Profile, humanBytes(b.Size))
+			if c := choiceAbove(b.Path, m.Choices); c != "" {
+				info(w, "  %s: %s", c, shellTilde(b.Path))
+			} else {
+				info(w, "  %s --move %s", ro.command, shellTilde(b.Path))
+			}
+		}
+	}
 
 	printSelections := func(title string, paths []string) {
 		if len(paths) == 0 {
@@ -185,6 +201,16 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 	}
 	printSelections("Local folders available to select (not automatically included)", m.LocalFolders)
 	printSelections("Developer settings and local skills available for selected capture", m.Developer)
+	var settings []string
+	for _, b := range m.BrowserSettings {
+		settings = append(settings, b.Path)
+	}
+	printSelections("Browser settings (portable display and download options only)", settings)
+	var dictionaries []string
+	for _, b := range m.Dictionaries {
+		dictionaries = append(dictionaries, b.Path)
+	}
+	printSelections("Browser spelling dictionaries", dictionaries)
 
 	if len(m.Choices) > 0 {
 		section(w, fmt.Sprintf("Your choices: %d", len(m.Choices)))
@@ -231,6 +257,7 @@ func printReport(w io.Writer, m *Map, ro reportOptions) int {
 	}
 	info(w, "This scan changed nothing. Capture and send apply your saved file choices.")
 	info(w, "Review selected files and sizes first: %s --preview", ro.command)
+	info(w, "For broader coverage, review %s --preview --home before migrate send --home.", ro.command)
 	info(w, "For just the selected files, use migrate --data NEW_DIR capture --selected.")
 	switch {
 	case len(undecided) > 0 && unread > 0:
